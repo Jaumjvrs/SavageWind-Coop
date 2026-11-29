@@ -133,7 +133,7 @@ static bool dish_start(const CoopDish *dish, int pid) {
     dish_status_set(DISH_QUEUED);
     char who[COOP_NAME_LEN] = "";
     coop_net_player_name(pid, who, sizeof who);
-    LOG("[coop] dishgive: %s for player %d \"%s\"\n", dish->name, pid, who);
+    LOG("[coop] dishgive: %s for player %d \"%s\"\n", dish->name, pid, coop_log_name(who));
     return true;
 }
 

@@ -8,11 +8,16 @@ set -euo pipefail
 
 COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAME_DIR="$(dirname "$COOP_DIR")"
-XDG_SW="${SAVAGEWIND_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/savagewind}"
+XDG_DEFAULT="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
+XDG_SW="${SAVAGEWIND_DATA_ROOT:-$XDG_DEFAULT}"
 
 ROMFS="${SAVAGEWIND_ROMFS:-}"
 OUT_DIR="${COOP_OVERLAY_DIR:-$COOP_DIR/local/overlay}"
+PROFILE="play"
 EXCLUSIVE=0
+EXPLICIT_MODS=0
+MOD_ARGS=()
+MODS_STAMP=""
 
 usage() {
     cat <<'EOF'
@@ -24,6 +29,10 @@ own Savage Wind game files (extracted/romfs).
 Options:
   --game <dir>       Path to extracted/romfs (or parent folder containing extracted/romfs)
   --out <dir>        Output directory for the overlay (default: local/overlay next to this script)
+  --profile <name>   Co-op data folder name next to this script (default: play)
+  --mods <dir>       Optional SWMM overlay folder to build on top of
+  --mods-root <dir>  Optional Savage Wind 0.7.0 Mods-tab root (repeatable; <dir>/mods.txt + mods/)
+  --mods-stamp <fp>  Optional fingerprint written to coop_mods_stamp.txt
   --exclusive        Do not force fullscreen_mode = borderless in play/savagewind.ini
   -h, --help         Show this help message
 EOF
@@ -35,6 +44,14 @@ while [[ $# -gt 0 ]]; do
             ROMFS="$2"; shift 2 ;;
         --out|-Out)
             OUT_DIR="$2"; shift 2 ;;
+        --profile|-Profile)
+            PROFILE="$2"; shift 2 ;;
+        --mods|-Mods)
+            EXPLICIT_MODS=1; MOD_ARGS+=(--mods "$2"); shift 2 ;;
+        --mods-root|-ModsRoot)
+            EXPLICIT_MODS=1; MOD_ARGS+=(--mods-root "$2"); shift 2 ;;
+        --mods-stamp|-ModsStamp)
+            MODS_STAMP="$2"; shift 2 ;;
         --exclusive|-Exclusive)
             EXCLUSIVE=1; shift ;;
         -h|--help|-Help)
@@ -57,7 +74,8 @@ if [[ -z "$ROMFS" ]]; then
         "$GAME_DIR/extracted/romfs" \
         "$COOP_DIR/upstream/extracted/romfs" \
         "$COOP_DIR/upstream-avatar/extracted/romfs" \
-        "$XDG_SW/extracted/romfs"; do
+        "$XDG_SW/extracted/romfs" \
+        "$XDG_DEFAULT/extracted/romfs"; do
         if [[ -f "$candidate/Pack/TitleBG.pack" ]]; then
             ROMFS="$candidate"
             break
@@ -125,6 +143,42 @@ find_or_create_python() {
     echo "$py"
 }
 
+if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
+    if [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
+        swmm_en=1; swmm_ov=""
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            if [[ "$line" =~ ^[[:space:]]*([^=]+?)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
+                k="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+                v="$(printf '%s' "${BASH_REMATCH[2]}" | sed -e 's/[[:space:]]*$//')"
+                if [[ "$k" == "enabled" ]]; then
+                    vl="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+                    [[ "$vl" == "0" || "$vl" == "false" || "$vl" == "off" || "$vl" == "no" ]] && swmm_en=0 || swmm_en=1
+                elif [[ "$k" == "overlay" ]]; then
+                    swmm_ov="${v%/}"
+                fi
+            fi
+        done < "${SAVAGEWIND_COOP_SWMM_INI}"
+        if [[ "$swmm_en" -eq 1 && -n "$swmm_ov" && -d "$swmm_ov" ]]; then
+            MOD_ARGS+=(--mods "$swmm_ov")
+        fi
+    fi
+    if [[ "${SAVAGEWIND_COOP_MODSTAB:-}" != "0" ]]; then
+        romfs_root=""
+        [[ "$(basename "$(dirname "$ROMFS")")" == "extracted" ]] && romfs_root="$(dirname "$(dirname "$ROMFS")")"
+        seen_roots=()
+        for cand in "$COOP_DIR/$PROFILE" "$GAME_DIR" "$XDG_SW" "$XDG_DEFAULT" "$romfs_root"; do
+            [[ -n "$cand" && -f "$cand/mods.txt" ]] || continue
+            canon="$(realpath -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+            dup=0
+            for s in "${seen_roots[@]:-}"; do [[ "$s" == "$canon" ]] && dup=1 && break; done
+            (( dup )) && continue
+            seen_roots+=("$canon")
+            MOD_ARGS+=(--mods-root "$cand")
+        done
+    fi
+fi
+
 if [[ -x "$COOP_DIR/overlay-builder/coop-overlay" ]]; then
     # (the ready-made package: the builder with its own Python)
     BUILDER=("$COOP_DIR/overlay-builder/coop-overlay")
@@ -132,7 +186,10 @@ else
     PY="$(find_or_create_python)"
     BUILDER=("$PY" "$COOP_DIR/build_overlay.py")
 fi
+BUILD_ARGS=(--play --game "$ROMFS" --out "$OUT_DIR")
+(( ${#MOD_ARGS[@]} )) && BUILD_ARGS+=("${MOD_ARGS[@]}")
+[[ -n "$MODS_STAMP" ]] && BUILD_ARGS+=(--mods-stamp "$MODS_STAMP")
 echo "Building the co-op files from your game files (about a minute)..."
-"${BUILDER[@]}" --play --game "$ROMFS" --out "$OUT_DIR"
-init_coop_ini "$COOP_DIR/play"
+"${BUILDER[@]}" "${BUILD_ARGS[@]}"
+init_coop_ini "$COOP_DIR/$PROFILE"
 echo 'Co-op setup done. Start the game with play_coop.sh (next to this script).'

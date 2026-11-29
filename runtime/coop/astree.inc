@@ -454,7 +454,7 @@ static void astree_publish(Cpu *c, uint64_t pa) {
     if (memcmp(last, t.as, sizeof last)) {
         char names[400];
         astree_names(&t, names, sizeof names);
-        LOG("[coop] tree sent:%s\n", names);
+        if (coop_log_detail()) LOG("[coop] tree sent:%s\n", names);
         memcpy(last, t.as, sizeof last);
     }
     astree_sent = t;
@@ -1089,7 +1089,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     if (changed || enter) {
         char names[400];
         astree_names(&t, names, sizeof names);
-        LOG("[coop] tree avatar:%s\n", names);
+        if (coop_log_detail()) LOG("[coop] tree avatar:%s\n", names);
     }
     astree.active = true;
     return true;

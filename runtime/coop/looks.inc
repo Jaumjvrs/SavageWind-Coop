@@ -79,6 +79,13 @@ static int looks_cur_tint(void) {
 static void looks_publish(void) {
     static int sent = -1;
     int t = g_settings.coop_tint >= 0 && g_settings.coop_tint < COOP_TINT_COUNT ? g_settings.coop_tint : 0;
+    static bool look_sent;
+    if (!look_sent) {  // (104) our look: what this game loaded (fs.c), the same all session
+        extern bool fs_coop_look_active(void);
+        look_sent = true;
+        coop_net_set_look(fs_coop_look_active());
+        LOG("[coop] looks: our look %s\n", fs_coop_look_active() ? "the mods' look" : "Link");
+    }
     if (t == sent) return;
     sent = t;
     coop_net_set_tint(t);
@@ -93,7 +100,7 @@ static void looks_publish(void) {
 // while the game's own hurt flash (`+0x1da4` / `+0xe60`) or status tint (`+0xb94`) is active, and re-applies on end.
 #define PLAYER_STATUS_COLOR 0xb94
 #define PLAYER_DMG_COLOR_V 0xe60
-#define ARMOR_STAIN_COLOR 0x858
+// (ARMOR_STAIN_COLOR, the armor actor's StainColor: coop/avatar.inc)
 static struct {
     uint64_t pa, model;
     uint32_t pa_id;
@@ -407,6 +414,7 @@ int coop_name_tags(CoopNameTag *out, int max) {
     return 0;
 }
 
+static int downed_tag_secs(int pid);  // (downed.inc)
 // Game thread, after rav_update
 static void looks_tags_frame(Cpu *c) {
     CoopNameTag t[COOP_MAX_PLAYERS];
@@ -460,7 +468,7 @@ static void looks_tags_frame(Cpu *c) {
                 if ((!looks_occ[ra->pid].have && blocked) ||
                     (looks_occ[ra->pid].have && looks_occ[ra->pid].occluded != blocked)) {
                     if (looks_occ_logs++ < 40 || coop_look_log())
-                        LOG("[coop] looks: tag \"%s\" (player %d) %s (%.1f m, hit %.1f m, rb %llx)\n", pname, ra->pid,
+                        LOG("[coop] looks: tag \"%s\" (player %d) %s (%.1f m, hit %.1f m, rb %llx)\n", coop_log_name(pname), ra->pid,
                             blocked ? "hidden behind obstacle" : "visible", dist, hdist, (unsigned long long)hrb);
                 }
                 looks_occ[ra->pid].have = true;
@@ -476,10 +484,13 @@ static void looks_tags_frame(Cpu *c) {
         g->size = dist <= 8 ? 1.0f : dist >= LOOKS_TAG_FAR ? 0.7f : 1.0f - 0.3f * (dist - 8) / (LOOKS_TAG_FAR - 8);
         g->aspect = proj[1];
         g->tint = looks_tint_on() ? coop_net_player_tint(ra->pid) : 0;
-        snprintf(g->name, sizeof g->name, "%s", pname);
+        g->talking = coop_voice_player_talking(ra->pid);
+        int dsecs = downed_tag_secs(ra->pid);  // (103) a downed partner: how long is left to revive them
+        if (dsecs > 0) snprintf(g->name, sizeof g->name, "%s - hold A (%d)", pname, dsecs);
+        else snprintf(g->name, sizeof g->name, "%s", pname);
         if (looks_tag_logs < 6) {
             looks_tag_logs++;
-            LOG("[coop] looks: name tag \"%s\" (player %d, colour %d) at %.3f %.3f, %.1f m\n", g->name, ra->pid, g->tint,
+            LOG("[coop] looks: name tag \"%s\" (player %d, colour %d) at %.3f %.3f, %.1f m\n", coop_log_name(g->name), ra->pid, g->tint,
                 g->x, g->y, dist);
         }
         n++;
@@ -508,7 +519,7 @@ static int looks_dev_log(void) {
     int n = coop_name_tags(t, COOP_MAX_PLAYERS);
     LOG("[coop] looks: our colour %d, names %s, %d tag(s)\n", g_settings.coop_tint, g_settings.coop_names ? "on" : "off", n);
     for (int i = 0; i < n; i++)
-        LOG("[coop] looks: tag \"%s\" colour %d at %.3f %.3f alpha %.2f\n", t[i].name, t[i].tint, t[i].x, t[i].y, t[i].alpha);
+        LOG("[coop] looks: tag \"%s\" colour %d at %.3f %.3f alpha %.2f\n", coop_log_name(t[i].name), t[i].tint, t[i].x, t[i].y, t[i].alpha);
     return n;
 }
 

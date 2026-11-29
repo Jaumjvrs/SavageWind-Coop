@@ -8,7 +8,7 @@
 
 [![Download](https://img.shields.io/badge/download-latest%20release-2EA44F?style=for-the-badge)](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest)
 &nbsp;
-![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=for-the-badge)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20(exp)-0078D6?style=for-the-badge)
 &nbsp;
 ![Players](https://img.shields.io/badge/players-2%E2%80%938-5DA130?style=for-the-badge)
 &nbsp;
@@ -35,10 +35,11 @@
 |   |   |
 |---|---|
 | 🌍 **Online co-op** | Up to 8 players over the internet. One hosts, the others join with the host's address and a private room code. |
-| 🎮 **Split screen** | Two players on one PC, in one window, side by side or top and bottom, each with their own controller. Player 2 can hear their game on headphones. |
-| 🧝 **See each other** | The other Link appears in your world with their gear, armor colors, animations, aim, bow, paraglider, horse and Master Cycle, with a name tag and a marker on your map. |
-| ⚔️ **Fight together** | Enemies are in the same place for everyone, with one shared health bar, and go after whoever is nearer. Bosses work the same way. |
-| 🏹 **Hits reach each other** | Enemy arrows, rocks, fireballs and Guardian lasers aimed at your partner hurt them, with fire, ice and shock effects. Your own hits on each other are friendly: small and never deadly. |
+| 🎮 **Split screen** | Up to 4 players on one PC, in one window (halves for two, quarters for three or four, with a live map in the fourth quarter for three), each with their own controller. Player 2 can hear their game on headphones. |
+| 🎙️ **Proximity voice chat** | Optional, off by default. Voices get quieter with distance in the game (push to talk or open mic), with no microphone opened while off. |
+| 🧝 **See each other & mods** | The other Link appears in your world with their gear, armor colors, animations, aim, bow, paraglider, horse and Master Cycle, with a name tag and a marker on your map. Works with mods (Mods tab and SWMM) and per-player looks (e.g. Linkle). |
+| ⚔️ **Fight together** | Enemies are in the same place for everyone, with one shared health bar (and optional extra life per player), and go after whoever is nearer. Bosses work the same way. |
+| 🏹 **Hits & revives** | Enemy arrows, rocks, fireballs and Guardian lasers aimed at your partner hurt them, with fire, ice and shock effects. Host chooses what happens when a player dies: Game Over, a 30 s **Revive window** (hold A next to them), or **Shared fate**. |
 | 🧩 **Puzzles together** | Physics objects, switches, crystals, water wheels, water levels, timers, rail lifts, motion-control platforms, doors and elevators stay in step in shrines, Divine Beasts and the open world. |
 | 🪄 **Runes and powers** | Your partner's Magnesis beam, Stasis chains, Cryonis blocks and Champion abilities show in your game; objects they move or freeze move or freeze for you too. |
 | 🌦️ **One world** | Time of day, weather, chests and items picked up near each other, cut trees and grass, fires, map pins, Captured Memories, story, shrine and Divine Beast progress. Random enemies and animals are shared too. |
@@ -56,7 +57,7 @@
 ## Quick start
 
 **You need:** a Windows PC with [Savage Wind](https://github.com/Revivedx/SavageWindRecomp)
-**0.6.0-alpha.6** that already starts and plays normally.
+**0.7.0-beta.1** that already starts and plays normally.
 
 1. Download **`SavageWind-Coop.zip`** from the [latest release](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest).
    Everyone playing together needs the same version.
@@ -76,6 +77,7 @@
 > - *"Allow this app on networks?"* (when hosting): click **Allow**, or your friends can't connect.
 
 The full player guide, with hosting help and fixes for common problems, is **[COOP-HOWTO.md](Co-op/COOP-HOWTO.md)**.
+On **Linux x86-64** (experimental), see **[docs/coop-linux.md](docs/coop-linux.md)**.
 
 ### Hosting online
 
@@ -145,7 +147,7 @@ can change shared things in your game (items, progress), so only play with peopl
 - Each player gets their own loot from enemies and broken objects (everyone gets a share).
 - Birds, fish and insects that appear at random are each player's own.
 - Some rare puzzles, cutscenes and boss fights haven't been tried in co-op yet. Tell us what breaks.
-- Windows only.
+- Windows, plus experimental Linux x86-64 support ([docs/coop-linux.md](docs/coop-linux.md); tested in containers, not yet on real Linux hardware or Steam Deck).
 
 ## For developers
 

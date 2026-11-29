@@ -585,8 +585,22 @@ static int events_main(void) {
       b=g; b.pos[2]=-20000.0f; assert(!coop_mapmark_ok(&b));
       b=g; b.pos[1]=INFINITY; assert(!coop_mapmark_ok(&b));
       memcpy(&got,&g,sizeof g); assert(got.no==31 && got.pos[2]==g.pos[2]); }
+    { CoopRevive r={COOP_REVIVE_EV_DOWNED,0,30,0,{-690.0f,172.5f,1600.0f}}, b;  // (103, REVIVE)
+      assert(sizeof r==16 && coop_revive_ok(&r) && COOP_EV_REVIVE==39);
+      b=r; b.seconds=0; assert(!coop_revive_ok(&b));
+      b=r; b.seconds=61; assert(!coop_revive_ok(&b));
+      b=r; b.target=1; assert(!coop_revive_ok(&b));
+      b=r; b.what=0; assert(!coop_revive_ok(&b));
+      b=r; b.what=5; assert(!coop_revive_ok(&b));
+      b=r; b.pad=1; assert(!coop_revive_ok(&b));
+      b=r; b.pos[1]=NAN; assert(!coop_revive_ok(&b));
+      b=r; b.what=COOP_REVIVE_EV_UP; assert(!coop_revive_ok(&b)); b.seconds=0; assert(coop_revive_ok(&b));
+      b.what=COOP_REVIVE_EV_REVIVE; b.target=3; assert(coop_revive_ok(&b)); b.target=COOP_MAX_PLAYERS; assert(!coop_revive_ok(&b));
+      b.what=COOP_REVIVE_EV_DIE; b.target=0; assert(coop_revive_ok(&b));
+      coop_net_set_revive(COOP_REVIVE_SHARED); assert(coop_net_revive()==COOP_REVIVE_SHARED);
+      coop_net_set_revive(9); assert(coop_net_revive()==COOP_REVIVE_OFF); }
     { CoopShrineRide e={0xf7d0622fu,{-673.2f,173.1f,1513.0f}}, got;
-      assert(COOP_VERSION==101 && sizeof e==16 && coop_shrine_ride_ok(&e));
+      assert(COOP_VERSION==105 && sizeof e==16 && coop_shrine_ride_ok(&e));
       assert(!coop_net_send_event(COOP_EV_SHRINE_RIDE,&e,sizeof e));
       p.seq++; deliver(sender,&target,&p,0);
       assert(coop_net_send_event_to(partner_pid,COOP_EV_SHRINE_RIDE,&e,sizeof e));
@@ -742,7 +756,8 @@ static int events_main(void) {
       b=a; b.radius=21; assert(!coop_areafx_ok(&b)); b.radius=-1; assert(!coop_areafx_ok(&b)); b.radius=NAN; assert(!coop_areafx_ok(&b)); }
     // (protocol 32) dropped items: the receiver's validation
     { CoopDrop d={0}; d.id=COOP_DROP_ID|7; d.area=99; d.pos[0]=3320.5f; d.pos[1]=255.8f; d.pos[2]=-497.8f; d.yaw=10; d.life=1500;
-      strcpy(d.name,"Weapon_Sword_002"); assert(sizeof d==80 && sizeof d<=COOP_EVENT_DATA && coop_drop_ok(&d));
+      strcpy(d.name,"Weapon_Sword_002"); assert(sizeof d==92 && sizeof d<=COOP_EVENT_DATA && coop_drop_ok(&d));
+      { CoopDrop f=d; f.vel[1]=-12.5f; assert(coop_drop_ok(&f)); f.vel[0]=61; assert(!coop_drop_ok(&f)); f.vel[0]=NAN; assert(!coop_drop_ok(&f)); }  // (102)
       { CoopDrop f=d; f.flags=COOP_DROP_F_MOVING; assert(coop_drop_ok(&f)); f.flags=COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f));  // (34)
         f.flags=COOP_DROP_F_MOVING|COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f)); f.flags=4; assert(!coop_drop_ok(&f));
         f.flags=0; f.pad[1]=1; assert(!coop_drop_ok(&f)); }
@@ -1107,6 +1122,7 @@ static int names_main(void) {
     bad=np; bad.echo=12345; SENDN(bad); assert(names[1][0]==0);                                   // not our session
     bad=np; bad.session=999; SENDN(bad); assert(names[1][0]==0);                                  // not that guest's
     bad=np; bad.e[0].tint=COOP_TINT_COUNT; SENDN(bad); assert(names[1][0]==0 && tints[1]==0);    // (65) colour range
+    bad=np; bad.e[0].tint=0x20|COOP_TINT_BLUE; SENDN(bad); assert(names[1][0]==0 && looks[1]==0); // (104) unknown bits
     bad=np; bad.enemy_hp=COOP_ENEMY_HP_MAX+2; SENDN(bad); assert(names[1][0]==0);                // (101) enemy life range
     bad=np; strcpy(bad.e[0].name,"Jo\xc3o"); SENDN(bad); assert(names[1][0]==0);                // (DISHINV) broken UTF-8
     bad=np; strcpy(bad.e[0].name,"Jo\xc0\xa3o"); SENDN(bad); assert(names[1][0]==0);            // overlong
@@ -1118,6 +1134,13 @@ static int names_main(void) {
     assert(recv_kind(ga,&r,sizeof r,COOP_NAME_MAGIC,names_has) && r.echo==301);
     assert(r.e[0].pid==0 && !strcmp(r.e[0].name,"H\xc3\xb4st?Name") && r.e[1].pid==1 && !strcmp(r.e[1].name,"Pal"));
     assert(r.e[0].tint==COOP_TINT_RED && r.e[1].tint==COOP_TINT_BLUE);  // (65) colours relayed
+    // (104) a player's look rides in the tint byte (bit 4); the colour stays as it was
+    np.e[0].tint=COOP_TINT_BLUE|COOP_LOOK_BIT; SENDN(np);
+    assert(coop_net_player_look(1)==1 && coop_net_player_tint(1)==COOP_TINT_BLUE && coop_net_player_look(0)==0);
+    coop_net_set_look(1);
+    { bool seen=false; for (int i=0;i<10 && !seen;i++) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,names_has)) continue;
+        seen = q.e[0].tint==(COOP_TINT_RED|COOP_LOOK_BIT) && q.e[1].tint==(COOP_TINT_BLUE|COOP_LOOK_BIT); } assert(seen); }
+    coop_net_set_look(0); np.e[0].tint=COOP_TINT_BLUE; SENDN(np); assert(coop_net_player_look(1)==0);
     assert(r.enemy_hp==0+1);  // (101) the host's enemy life (default 0: off) to its guests
     Sleep(20);  // GetTickCount64 can return the same tick for the echoed clock and the next receive.
     np.echo_t_ns=r.t_ns; np.echo_hold_us=1000; SENDN(np);
@@ -1329,10 +1352,11 @@ int main(int argc, char **argv) {
       deliver(sender,&target,&p,0); assert(count()==5);
       p.held[2].pos[1]=NAN; deliver(sender,&target,&p,0); assert(count()==5);
       p.held[2].pos[1]=0.25f; snprintf(p.held[0].name,sizeof p.held[0].name,"a b"); deliver(sender,&target,&p,0); assert(count()==5);
-      p.held[0].name[0]=0; snprintf(p.gear[COOP_GEAR_SLATE].name,sizeof p.gear[0].name,"Item_Conductor");
+      p.held[0].name[0]=0; p.held[2].rot[0]=1000; deliver(sender,&target,&p,0); assert(count()==5);  // (102) not unit length
+      p.held[2].rot[0]=23170; p.held[2].rot[3]=23170; snprintf(p.gear[COOP_GEAR_SLATE].name,sizeof p.gear[0].name,"Item_Conductor");
       p.gear[COOP_GEAR_SLATE].bone=COOP_BONE_POD_A; deliver(sender,&target,&p,0); assert(count()==6);
       CoopState rs; double age; assert(coop_net_get_remote(&rs,&age) && !strcmp(rs.held[2].name,"Item_Fruit_A") &&
-        rs.held[2].pos[1]==0.25f && !rs.held[0].name[0] && !strcmp(rs.gear[COOP_GEAR_SLATE].name,"Item_Conductor"));
+        rs.held[2].pos[1]==0.25f && rs.held[2].rot[3]==23170 && !rs.held[0].name[0] && !strcmp(rs.gear[COOP_GEAR_SLATE].name,"Item_Conductor"));
       memset(p.held,0,sizeof p.held); memset(&p.gear[COOP_GEAR_SLATE],0,sizeof p.gear[0]); }
     // (protocol 52) enemy shots flying in the sender's game: a bad one rejects the packet, a good one arrives
     p.seq++; p.shots[2].kind=COOP_SHOTV_OCT_ROCK; p.shots[2].vel[0]=NAN; deliver(sender,&target,&p,0); assert(count()==6);
@@ -1477,6 +1501,43 @@ int main(int argc, char **argv) {
       rp.session=101; rp.version=COOP_VERSION-1; SENDP(); assert(coop_net_remote_pose(&ro,&age) && ro.flags==COOP_POSE_ACTIVE);
       rp.version=COOP_VERSION; SENDP(); assert(coop_net_remote_pose(&ro,&age) && ro.flags==0);            // newer: taken
 #undef SENDP
+    }
+    // (protocol 105) proximity voice datagram: distinct size, validation, UDP delivery, send helper
+    { CoopVoicePacket vp={0};
+      int orig=-1, vlen=-1; uint32_t vseq=0; uint8_t vflags=0, vbuf[COOP_VOICE_MAX_BYTES]={0};
+      while (coop_net_pop_voice(&orig,&vseq,&vflags,vbuf,&vlen)) {}
+      vp.magic=COOP_VOICE_MAGIC; vp.version=COOP_VERSION; vp.origin=guest?0:1; vp.flags=0; vp.len=12;
+      vp.seq=1; vp.session=101; vp.echo=local_session;
+      for (int i=0;i<12;i++) vp.data[i]=(uint8_t)(0xa0+i);
+      assert(coop_voice_packet_ok(&vp));
+      // validation rejections
+      vp.magic=0x12345678u; assert(!coop_voice_packet_ok(&vp)); vp.magic=COOP_VOICE_MAGIC;
+      vp.version=COOP_VERSION-1; assert(!coop_voice_packet_ok(&vp)); vp.version=COOP_VERSION;
+      vp.origin=COOP_MAX_PLAYERS; assert(!coop_voice_packet_ok(&vp)); vp.origin=guest?0:1;
+      vp.flags=2; assert(!coop_voice_packet_ok(&vp)); vp.flags=0;
+      vp.pad=1; assert(!coop_voice_packet_ok(&vp)); vp.pad=0;
+      vp.len=COOP_VOICE_MAX_BYTES+1; assert(!coop_voice_packet_ok(&vp)); vp.len=12;
+      vp.data[12]=1; assert(!coop_voice_packet_ok(&vp)); vp.data[12]=0;  // dirty tail
+      vp.len=0; vp.flags=0; memset(vp.data,0,12); assert(!coop_voice_packet_ok(&vp));  // empty without END
+      vp.flags=COOP_VOICE_F_END; assert(coop_voice_packet_ok(&vp));  // empty WITH END ok
+      vp.session=0; assert(!coop_voice_packet_ok(&vp)); vp.session=101;
+      // UDP delivery of valid audio frame + END frame
+      vp.flags=0; vp.len=12; for (int i=0;i<12;i++) vp.data[i]=(uint8_t)(0xa0+i);
+      sendto(sender,(char *)&vp,sizeof vp,0,(struct sockaddr *)&target,sizeof target); Sleep(80);
+      assert(coop_net_pop_voice(&orig,&vseq,&vflags,vbuf,&vlen) && orig==(guest?0:1) && vseq==1 && vflags==0 && vlen==12 && vbuf[0]==0xa0 && vbuf[11]==0xab);
+      assert(!coop_net_pop_voice(&orig,&vseq,&vflags,vbuf,&vlen));
+      // wrong session dropped
+      vp.seq=2; vp.session=999;
+      sendto(sender,(char *)&vp,sizeof vp,0,(struct sockaddr *)&target,sizeof target); Sleep(80);
+      assert(!coop_net_pop_voice(&orig,&vseq,&vflags,vbuf,&vlen));
+      // END frame delivered
+      vp.seq=3; vp.session=101; vp.flags=COOP_VOICE_F_END; vp.len=0; memset(vp.data,0,sizeof vp.data);
+      sendto(sender,(char *)&vp,sizeof vp,0,(struct sockaddr *)&target,sizeof target); Sleep(80);
+      assert(coop_net_pop_voice(&orig,&vseq,&vflags,vbuf,&vlen) && vseq==3 && vflags==COOP_VOICE_F_END && vlen==0);
+      // send helper rejects bad args and sends valid frame
+      assert(!coop_net_send_voice(NULL, 0, 1, 0));
+      assert(!coop_net_send_voice(vbuf, COOP_VOICE_MAX_BYTES + 1, 1, 0));
+      assert(coop_net_send_voice(NULL, 0, 1, COOP_VOICE_F_END));
     }
     // (protocol 30) shared objects: OWNED and CARRIED flags kept, other bits dropped, bad numbers rejected
     { CoopObjPacket op={0}; CoopObject ro; double age;

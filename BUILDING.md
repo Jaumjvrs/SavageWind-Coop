@@ -13,7 +13,7 @@ co-op starter makes the co-op files from them (the same as with the release zip)
 
 - Windows 10 or 11, 64-bit, with [Git for Windows](https://git-scm.com/download/win).
 - About 3 GB of free disk space for the build tools.
-- Savage Wind **0.6.0-alpha.6** already set up and working (to play; not needed for the build itself).
+- Savage Wind **0.7.0-beta.1** already set up and working (to play; not needed for the build itself).
 
 ## Steps
 
@@ -53,8 +53,8 @@ Python 3.12 the first time.
 ## Playing with people who use the release zip
 
 A build from the same source plays with the release zip: what has to match between players is the co-op protocol
-(100 for 0.1.x), which comes from the source, not from who built it. Build from the tag of the release your friends
-use (for example `git checkout v0.1.0`) to be sure.
+(105 for 0.3.0), which comes from the source, not from who built it. Build from the tag of the release your friends
+use (for example `git checkout v0.3.0`) to be sure.
 
 Your `savagewind.exe` won't be byte-for-byte the same as the release's (compilers put build details into the
 program), so its SHA-256 differs from the release's `manifest.json`. That is normal.

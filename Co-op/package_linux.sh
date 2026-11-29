@@ -37,7 +37,8 @@ V=$L/coop-venv
 [ -x "$V/bin/pyinstaller" ] || { rm -rf "$V" && python3.12 -m venv "$V" &&
     "$V/bin/python" -m pip install -q --disable-pip-version-check oead==1.3.0 pyinstaller==6.22.3; }
 "$V/bin/python" -m PyInstaller --noconfirm --clean --log-level WARN --onedir --name coop-overlay \
-    --paths Co-op --hidden-import astree_tables --distpath "$L/coop-overlay-dist" --workpath "$L/coop-pyinstaller" \
+    --paths Co-op --hidden-import astree_tables --hidden-import bfres_rename \
+    --distpath "$L/coop-overlay-dist" --workpath "$L/coop-pyinstaller" \
     --specpath "$L/coop-pyinstaller" Co-op/build_overlay.py
 
 echo "== 4/4 the Co-op folder"
@@ -46,20 +47,25 @@ cp "$B/savagewind" "$out/"
 llvm-strip --strip-debug "$out/savagewind"
 printf '%s\n' $ids > "$out/gamelib.id"
 cp -R "$L/coop-overlay-dist/coop-overlay" "$out/overlay-builder"
-cp Co-op/play_coop.sh Co-op/setup_coop.sh Co-op/build_overlay.py Co-op/astree_tables.py Co-op/CHANGELOG.md \
-   Co-op/VERSION docs/coop-linux.md "$out/"
+cp Co-op/play_coop.sh Co-op/setup_coop.sh Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py \
+   Co-op/CHANGELOG.md Co-op/VERSION docs/coop-linux.md "$out/"
 chmod +x "$out/play_coop.sh" "$out/setup_coop.sh" "$out/savagewind"
 cp docs/icon/icon_1024.png "$out/icon.png"
+cp docs/media/wordmark.png docs/media/wordmark_config.png docs/media/wordmark_boot.png docs/media/default_splash.jpg "$out/"
 cp runtime/nvn/vulkan/vk_pipelines.seed "$out/"
 cp third_party/fonts/FiraSans/FiraSans-SemiBold.ttf third_party/fonts/FiraSans/FiraSans-Medium.ttf \
-   third_party/fonts/NotoSansThai/NotoSansThai-Medium.ttf third_party/fonts/NotoSansHebrew/NotoSansHebrew-Medium.ttf "$out/"
+   third_party/fonts/NotoSansThai/NotoSansThai-Medium.ttf third_party/fonts/NotoSansHebrew/NotoSansHebrew-Medium.ttf \
+   third_party/fonts/FontAwesome/fa-solid-900.ttf "$out/"
 cp third_party/luts/*.cube third_party/luts/README.md "$out/colour-luts/"
 cp LICENSE "$out/LICENSE-SavageWind.txt"
 cp README.md "$out/licenses/README.md"  # (licences and source links of the bundled components)
+[ -f docs/third-party.md ] && cp docs/third-party.md "$out/licenses/third-party.md"
 cp third_party/fonts/FiraSans/OFL.txt "$out/licenses/FiraSans-OFL.txt"
 cp third_party/fonts/NotoSansThai/OFL.txt "$out/licenses/NotoSansThai-OFL.txt"
 cp third_party/fonts/NotoSansHebrew/OFL.txt "$out/licenses/NotoSansHebrew-OFL.txt"
+cp third_party/fonts/FontAwesome/LICENSE.txt "$out/licenses/FontAwesome-LICENSE.txt"
 cp third_party/FidelityFX/LICENSE.txt "$out/licenses/FidelityFX-LICENSE.txt"
+[ -f "$P/share/licenses/opus/COPYING" ] && cp "$P/share/licenses/opus/COPYING" "$out/licenses/Opus-LICENSE.txt"
 
 # libraries: what the program needs (recursively) that the build above provides; anything else must be a system one
 needed() { readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }

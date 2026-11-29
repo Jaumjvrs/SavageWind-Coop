@@ -63,6 +63,25 @@ static void rb_set_linvel(Cpu *c, uint64_t rb, const float v[3]) {
     guest_call(c, A_RB_SET_LINVEL);
     *c = saved;
 }
+// (2026-11-28, THROWFIX) Read the body's real linear velocity through MotionAccessor vtable +0x58 (verified in
+// FUN_71012d4c7c, the twin of A_RB_GET_ANGVEL 0x70012d4cc8).
+static bool rb_get_linvel(Cpu *c, uint64_t rb, float out[3]) {
+    uint64_t ma = in_guest(rb) ? LD64(rb + 0xb8) : 0;
+    uint64_t vt = in_guest(ma) ? LD64(ma) : 0;
+    uint64_t fn = in_guest(vt) ? LD64(vt + 0x58) : 0;
+    if (!in_guest(fn)) return false;
+    if (!rb_mem) rb_mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+    if (!rb_mem) return false;
+    memset((void *)(uintptr_t)(rb_mem + 0x60), 0, 12);
+    Cpu saved = *c;
+    c->x[0] = ma; c->x[1] = rb_mem + 0x60;
+    guest_call(c, fn);
+    *c = saved;
+    memcpy(out, (const void *)(uintptr_t)(rb_mem + 0x60), 12);
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(out[k])) return false;
+    return true;
+}
 // ---- shared physics objects (2026-11-08, protocol 14; puzzles should be shared). Inside a shrine both
 // players are in, every placed object with a HashId and a main rigid body (boxes, blocks, plates, balls, doors...) is
 // shared: whichever game moves it takes it ("owner") and sends its pose and velocity 20 times a second; the other
@@ -694,7 +713,8 @@ static void farbrk_frame(Cpu *c, uint64_t now, const float me[3], bool together)
         actor_dist(w->actor, me, w->pos);
         if (dist3(w->pos, me) > 220.0f) { fbw[i--] = fbw[--fbw_n]; continue; }
         if (w->hash && now - w->first_ns > 500000000ull && fb_has(w->hash)) {
-            LOG("[coop] farbreak: %s %u was broken in the other game: removed here, silently (no drops)\n", w->name,
+            static int fb_said;
+            if (coop_log_detail() || fb_said++ < 30) LOG("[coop] farbreak: %s %u was broken in the other game: removed here, silently (no drops)\n", w->name,
                 w->hash);
             uint64_t a = w->actor;
             uint32_t h = w->hash;

@@ -33,7 +33,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-11-21-heap3'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-11-28-lower'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -148,7 +148,7 @@ EAT_FACES = ['CoopXFaceEatFood', 'CoopXFaceEatDish', 'CoopXFaceEatSkewer', 'Coop
 
 def eat_face_files():
     """{AS name: .bas bytes} for EAT_FACES, from the player's PauseMenuPlayer pack ({} when it is missing)."""
-    path = os.path.join(GAME, 'Actor', 'Pack', 'PauseMenuPlayer.sbactorpack')
+    path = game_file('Actor', 'Pack', 'PauseMenuPlayer.sbactorpack')
     if not os.path.exists(path):
         return {}
     pk = oead.Sarc(oead.yaz0.decompress(open(path, 'rb').read()))
@@ -180,6 +180,13 @@ def aamp(sarc, path):
     return oead.aamp.ParameterIO.from_binary(bytes(sarc.get_file(path).data))
 
 
+def look_base(name):
+    """(mod looks) Dm_CoopLinkS_M -> Dm_CoopLinkS, Dm_CoopM_<armor> -> Dm_CoopA_<armor>"""
+    if name.startswith('Dm_CoopM_'):
+        return 'Dm_CoopA_' + name[9:]
+    return name[:-2] if name.startswith('Dm_CoopLink') and name.endswith('_M') else name
+
+
 def make_pack(stole, player, name, link_model, player_as, profile=None, model_user='CoopLink', bow_as=None):
     """An actor pack from the Dm_PlayerStole2 one (same SARC settings), with its own name.
     player_as: True = the player's AS list + the Coop* AS ('CoopLink'); 'coop' = only the Coop* AS ('CoopArmor', for
@@ -197,10 +204,10 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         setp(t, 'ModelUser', model_user)  # (own name per actor: resources are cached by path)
         # (2026-11-14) Dm_CoopLinkF: the avatar with the player's own effect set (swim ripples, splashes, dust...;
         # runtime/coop/avatarfx.inc writes the other player's effect properties into it)
-        setp(t, 'ElinkUser', 'Player_GameRom' if name in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR) else 'Dummy')
+        setp(t, 'ElinkUser', 'Player_GameRom' if look_base(name) in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR) else 'Dummy')
         # (2026-11-14) Dm_CoopLinkS: also the player's own sound set (SLink user GameROMPlayer): the voice / action
         # sounds the player's AS start play on the avatar (runtime/coop/avatarsnd.inc)
-        if name == AVATAR_SND_ACTOR:
+        if look_base(name) == AVATAR_SND_ACTOR:
             setp(t, 'SlinkUser', 'GameROMPlayer')
         # (2026-11-14) weapon puppets keep their real weapon's sound set (sword swing sounds, avatarsnd.inc)
         if name in PUPPET_SLINK:
@@ -226,7 +233,7 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
             models = aamp(player, 'Actor/ModelList/Player_Link.bmodellist')
             setp(models.objects['Attention'], 'IsEnableAttention', False)
         w.files[f'Actor/ModelList/{model_user}.bmodellist'] = models.to_binary()
-        if name in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR):
+        if look_base(name) in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR):
             # The SwordBlur callback reads the wielder's per-animation trail samples.
             setp(t, 'AnimationInfo', 'CoopLink')
             w.files['Actor/AnimationInfo/CoopLink.baniminfo'] = bytes(
@@ -357,7 +364,7 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         # (2026-11-18) Link's hair strands are Havok cloth (Armor_Default_Head.bphysics: cloth only, 11 strands on
         # Hair_Root): the hair puppet gets the same cloth so the fringe and pony tail sway instead of hanging stiff.
         real = HAIR_ACTOR[len('Dm_CoopA_'):]
-        rp = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack'), 'rb').read()))
+        rp = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', f'{real}.sbactorpack'), 'rb').read()))
         cloth_physics(w, t, rp, aamp(rp, f'Actor/ActorLink/{real}.bxml').objects['LinkTarget'], real)
     w.files[f'Actor/ActorLink/{name}.bxml'] = link.to_binary()
     w.files[f'Actor/GeneralParamList/{name}.bgparamlist'] = gparam.to_binary()
@@ -376,7 +383,7 @@ def make_boom():
     of BarrelBomb whose AI goes straight to its explosion (Root -> 爆発: BombExplode + a 16-frame timer, then Delete)
     and whose physics has no attack sensor (AtkExplode removed: it hurts nothing here, the runtime applies the blast's
     damage itself) and a body that touches nothing (EntityNoHit, keyframed). Effects / sounds stay BarrelBomb's."""
-    src = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', 'BarrelBomb.sbactorpack'), 'rb').read()))
+    src = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', 'BarrelBomb.sbactorpack'), 'rb').read()))
     w = oead.SarcWriter.from_sarc(src)
     link = aamp(src, 'Actor/ActorLink/BarrelBomb.bxml')
     t = link.objects['LinkTarget']
@@ -428,6 +435,7 @@ def horse_body_for(acc):
 
 
 HAIR_ACTOR = 'Dm_CoopA_Armor_Default_Head'  # (the avatar's hair: Link's bare-head 'armor')
+LOWER_DEFAULT_ACTOR = 'Dm_CoopA_Armor_Default_Lower'  # (the avatar's bare legs/shorts: 'no trousers' armor)
 HAIR_CLOTH = '--no-hair-cloth' not in sys.argv  # (off switch: hair puppet without its cloth sway)
 ARM_WAIT = '--no-arm-wait' not in sys.argv  # (the armor puppets' "Wait" without the bone-tested transition)
 HORSE_CLOTH = '--no-horse-cloth' not in sys.argv  # (off switch: puppets without swaying hair/reins)
@@ -470,8 +478,8 @@ def make_horse_pack(stole, real, body):
     in the same frame (like the armor puppets on the avatar). real: e.g. GameRomHorse01, Horse_Link_Mane_03,
     GameRomHorseSaddle_01; body: the body pack whose AS list it plays."""
     name = HORSE_PREFIX + real
-    rp = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack'), 'rb').read()))
-    bp = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', f'{body}.sbactorpack'), 'rb').read()))
+    rp = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', f'{real}.sbactorpack'), 'rb').read()))
+    bp = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', f'{body}.sbactorpack'), 'rb').read()))
     rl = aamp(rp, f'Actor/ActorLink/{real}.bxml').objects['LinkTarget']
     bl = aamp(bp, f'Actor/ActorLink/{body}.bxml').objects['LinkTarget']
     model_user, as_user = str(rl.params['ModelUser'].v), str(bl.params['ASUser'].v)
@@ -545,7 +553,7 @@ def horse_variants():
     """(real actor, body pack) for every horse body, mane (not the Grabbed ones: wild animals held by the mane) saddle
     and reins in the player's files."""
     out = []
-    for f in sorted(os.listdir(os.path.join(GAME, 'Actor', 'Pack'))):
+    for f in pack_names():
         n = f[:-len('.sbactorpack')] if f.endswith('.sbactorpack') else ''
         if re.match(r'^GameRomHorse(?!Saddle_|Reins_)\w+$', n) or n == 'GameRomHorse':
             out.append((n, n))
@@ -600,7 +608,7 @@ def horse_body_physics():
 
 def avatar_physics():
     """Mannequin.bphysics (one Keyframed capsule, layer EntityObject) with navmesh cutting off."""
-    mq = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', 'Mannequin_001_Head.sbactorpack'), 'rb').read()))
+    mq = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', 'Mannequin_001_Head.sbactorpack'), 'rb').read()))
     pio = oead.aamp.ParameterIO.from_binary(bytes(mq.get_file('Actor/Physics/Mannequin.bphysics').data))
     rb = pio.lists['ParamSet'].lists['RigidBodySet'].lists['RigidBodySet_0'].lists['RigidBody_0']
     body = rb.objects[oead.aamp.Name(948250248)]
@@ -608,12 +616,370 @@ def avatar_physics():
     return pio.to_binary()
 
 
+# (2026-11-28) Mods: SWMM (https://github.com/ustruct/SWMM, --mods <dir>) and Savage Wind 0.7.0's Mods tab
+# (--mods-root <data_root>, reading <root>/mods.txt + <root>/mods/*). MOD_LAYERS holds (host_dir, skip_ignored_top,
+# label) tuples in priority order, highest first: SWMM first (matching Savage Wind 0.7.0's own layer 0 priority),
+# then enabled Mods-tab mods in mods.txt order. Every game file this script reads comes from the highest-priority
+# layer that changes it, the co-op ActorInfo is built on top of it, and the remaining files are hard-linked (copied
+# across drives) into the overlay. The linked files are listed in coop_mod_files.txt and removed on the next run.
+MOD_LAYERS = []  # [(host_dir, skip_ignored_top, label), ...]
+MOD_LIST = 'coop_mod_files.txt'
+
+
+def is_ignored_top_file(name):
+    """Matches runtime/mods.c mods_is_ignored_top_file()."""
+    low = name.lower()
+    return (low.startswith(('readme', 'license')) or
+            low in ('info.json', 'meta.json', 'rules.txt', '.ds_store', 'thumbs.db') or
+            low.endswith(('.md', '.py', '.bat', '.sh', '.ps1')))
+
+
+def find_romfs_subdir(mod_dir):
+    """Matches runtime/mods.c mod_find_entry_ci(dir, 'romfs', want_dir=True)."""
+    best_name, best_path, best_rank = None, None, -1
+    try:
+        entries = os.listdir(mod_dir)
+    except OSError:
+        return None
+    for name in entries:
+        if name.startswith('.') or name.lower() != 'romfs':
+            continue
+        cand = os.path.join(mod_dir, name)
+        if not os.path.isdir(cand):
+            continue
+        rank = 2 if name in ('romfs', 'RomFS') else 1
+        if rank > best_rank or (rank == best_rank and name < best_name):
+            best_rank, best_name, best_path = rank, name, cand
+    return best_path
+
+
+def modstab_layers(root):
+    """Enabled mods from Savage Wind 0.7.0's Mods tab (<root>/mods.txt + <root>/mods/*), highest priority first.
+    Matches runtime/mods.c: only entries listed as `1 <id>` in mods.txt whose folder exists in mods/ are active."""
+    mods_dir = os.path.join(root, 'mods')
+    txt_path = os.path.join(root, 'mods.txt')
+    if not os.path.isdir(mods_dir) or not os.path.isfile(txt_path):
+        return []
+    try:
+        raw = open(txt_path, 'rb').read().decode('utf-8', 'replace')
+    except OSError:
+        return []
+    if raw.startswith('\ufeff'):
+        raw = raw[1:]
+    seen = set()
+    layers = []
+    for line in raw.splitlines():
+        s = line.lstrip(' \t\r\n')
+        if not s or s[0] in ('#', ';'):
+            continue
+        if len(s) < 3 or s[0] not in ('0', '1') or s[1] not in (' ', '\t'):
+            continue
+        enabled = s[0] == '1'
+        mod_id = s[2:].strip(' \t\r\n')
+        if not mod_id or mod_id in seen or mod_id.startswith('.') or '/' in mod_id or '\\' in mod_id:
+            continue
+        seen.add(mod_id)
+        if not enabled:
+            continue
+        mod_dir = os.path.join(mods_dir, mod_id)
+        if not os.path.isdir(mod_dir):
+            continue
+        romfs = find_romfs_subdir(mod_dir)
+        if romfs:
+            layers.append((romfs, False, f'ModsTab:{mod_id}'))
+        else:
+            layers.append((mod_dir, True, f'ModsTab:{mod_id}'))
+    return layers
+
+
+def game_file(*parts):
+    for layer_dir, skip_top, _label in MOD_LAYERS:
+        if len(parts) == 1 and skip_top and is_ignored_top_file(parts[0]):
+            continue
+        m = os.path.join(layer_dir, *parts)
+        if os.path.isfile(m):
+            return m
+    return os.path.join(GAME, *parts)
+
+
+def pack_names():
+    names = set(os.listdir(os.path.join(GAME, 'Actor', 'Pack')))
+    for layer_dir, _skip_top, _label in MOD_LAYERS:
+        ap = os.path.join(layer_dir, 'Actor', 'Pack')
+        if os.path.isdir(ap):
+            names |= {f for f in os.listdir(ap) if f.endswith('.sbactorpack')}
+    return sorted(names)
+
+
+# (2026-11-28) Mod looks: each player picks "Link" or the mods' look (Options > Co-op "Your look"; GitHub issue #6:
+# one player Linkle, the other Link). The mods' files for Link's body and armor models (LOOK: the model folders they
+# replace, e.g. Link, Armor_001) are NOT put at their plain names. They go to
+#   coop_look/<path>         read by the game in place of <path> when this player's own look is the mods' one
+#                            (runtime/services/fs.c; also the mods' Link voice bank)
+#   Model/CoopM_<n>...       the partner figures of players with the mods' look (Dm_CoopLinkS_M, Dm_CoopM_<armor>)
+#   Model/CoopV_<n>...       the game's own model, for the partner figures of players with Link's look
+#                            (Dm_CoopLinkS, Dm_CoopA_<armor>; the plain name may be the mods' one on this PC)
+# The copies' folder names keep the plain name's LENGTH (Armor_001 -> CoopV_001 / CoopM_001, Link -> LnkV / LnkM)
+# and the name inside each file is renamed to match (look_copy): the game keeps loaded models by that inner name and
+# refuses a model whose inner name isn't its folder's (2026-11-28 test_look.sh). The runtime gives a copy the game's
+# RSTB size of the plain name (runtime/services/fs.c rstb_overlay).
+LOOK = set()
+LOOK_DIR = 'coop_look'
+LOOK_SOUNDS = ('Sound/Resource/PlayerVoice.bars',)
+LOOK_RE = re.compile(r'^Model/(Link|Armor_\w+?)(\.Tex)?\.sbfres$')
+
+
+# Look models can also sit inside a pack: Linkle's body (Model/Link) and underwear (Model/Armor_Default) are in the
+# mods' Pack/TitleBG.pack, so every player on that PC was Linkle. Such a pack goes to coop_look/Pack/ for the mods'
+# look, and the plain path gets a copy of the mods' pack with only its look models (LOOK_PACK_RE: body, armor,
+# paraglider) put back to the game's, so the rest of the mods' pack (maps, other mods' merges) stays for everyone.
+LOOK_PACK_RE = re.compile(r'^Model/(Link|Armor_\w+?|Item_Parastole\w*?)(\.Tex)?\.sbfres$')
+PACK_LOOKS = {}   # 'Pack/TitleBG.pack' -> {entry: the game's bytes} for the look models the mods' pack changes
+PACK_MODELS = {}  # 'Link.sbfres' -> (the mods' bytes, the game's bytes) for look-folder models found in such packs
+
+
+def unyaz(b):
+    b = bytes(b)
+    return bytes(oead.yaz0.decompress(b)) if b[:4] == b'Yaz0' else b
+
+
+def mod_pack_looks(layers, found):
+    packs = {}  # filename -> highest-priority mod path
+    for layer_dir, _skip_top, _label in layers:
+        d = os.path.join(layer_dir, 'Pack')
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if f.endswith('.pack') and f not in packs:
+                p = os.path.join(d, f)
+                if os.path.isfile(p):
+                    packs[f] = p
+    for f, mod_path in sorted(packs.items()):
+        game = os.path.join(GAME, 'Pack', f)
+        if not os.path.isfile(game):
+            continue
+        try:
+            ms = oead.Sarc(open(mod_path, 'rb').read())
+            names = [x.name for x in ms.get_files() if LOOK_PACK_RE.match(x.name)]
+            gs = oead.Sarc(open(game, 'rb').read()) if names else None
+        except (RuntimeError, ValueError):
+            continue
+        changed = {}
+        for n in names:
+            g = gs.get_file(n)
+            if g is None:
+                continue
+            mb, gb = bytes(ms.get_file(n).data), bytes(g.data)
+            m = LOOK_RE.match(n)
+            if m:
+                PACK_MODELS[n[6:]] = (mb, gb)
+            if unyaz(mb) != unyaz(gb):
+                changed[n] = gb
+                if m:
+                    found.add(m.group(1))
+        if changed:
+            PACK_LOOKS['Pack/' + f] = changed
+
+
+def mod_looks(layers):
+    """The model folders the mods replace for Link's body / armor (both the model and the texture file count)."""
+    found = set()
+    PACK_LOOKS.clear()
+    PACK_MODELS.clear()
+    mod_pack_looks(layers, found)
+    for layer_dir, _skip_top, _label in layers:
+        d = os.path.join(layer_dir, 'Model')
+        if not os.path.isdir(d):
+            continue
+        for f in os.listdir(d):
+            m = LOOK_RE.match('Model/' + f)
+            if m and os.path.isfile(os.path.join(GAME, 'Model', f)):
+                found.add(m.group(1))
+    return found
+
+
+def look_folder(folder, prefix):
+    """A look folder's copy name, the same length: Armor_001 -> CoopV_001, Link -> LnkV ('' for another name)."""
+    if folder.startswith('Armor_'):
+        return prefix + folder[6:]
+    if folder == 'Link':
+        return 'LnkV' if prefix == 'CoopV_' else 'LnkM'
+    return ''
+
+
+def look_model(model, prefix):
+    """The model reference(s) of a variant with the look folders renamed (prefix CoopV_ / CoopM_)."""
+    if isinstance(model, tuple):
+        # (a unit named like its file, Link/Link: the bfres keeps the two names in one pooled string, so look_copy
+        # renamed the unit too: LnkV/LnkV. 2026-11-28 test_look.sh: unit Link in LnkV, the avatar spawn failed)
+        if model[0] in LOOK:
+            f = look_folder(model[0], prefix)
+            return (f, f if model[1] == model[0] else model[1])
+        return model
+    if isinstance(model, list):
+        return [look_model(m, prefix) for m in model]
+    return model
+
+
+def uses_look(model):
+    if isinstance(model, tuple):
+        return model[0] in LOOK
+    if isinstance(model, list):
+        return any(uses_look(m) for m in model)
+    return False
+
+
+def unlink_mods(out):
+    """Remove the mod files an earlier run linked in (a mod turned off must not stay)."""
+    lst = os.path.join(out, MOD_LIST)
+    if not os.path.isfile(lst):
+        return 0
+    n = 0
+    for rel in open(lst, encoding='utf-8').read().splitlines():
+        path = os.path.normpath(os.path.join(out, rel))
+        if rel and not os.path.isabs(rel) and '..' not in rel.split('/') and os.path.isfile(path):
+            os.remove(path)
+            n += 1
+    os.remove(lst)
+    return n
+
+
+def look_copy(src, dst, prefix, tex=None):
+    """(mod looks) Write a CoopV_/CoopM_ model copy with its INNER name renamed the same length (Armor_001 ->
+    CoopV_001, Armor_001.Tex -> CoopV_001.Tex, Link -> LnkV): the game keeps loaded models by the name inside the
+    file (FUN_710155a2ac -> FUN_7100fafaec), so a copy that keeps the plain name mixes with the plain file (crash,
+    2026-11-28 test_look.sh). Returns False when the name isn't one this knows (then it is copied as it is)."""
+    import struct
+    import oead
+    raw = bytes(src) if isinstance(src, (bytes, bytearray)) else open(src, 'rb').read()  # (bytes: from a pack)
+    yaz = raw[:4] == b'Yaz0'
+    d = bytearray(oead.yaz0.decompress(raw) if yaz else raw)
+    ok = False
+    if d[:4] == b'FRES':
+        off = struct.unpack_from('<I', d, 0x10)[0]
+        n = struct.unpack_from('<H', d, off - 2)[0] if off >= 2 else 0
+        name = bytes(d[off:off + n]).decode('ascii', 'replace')
+        base = name[:-4] if name.endswith('.Tex') else name
+        new = look_folder(base, prefix)
+        new = new + name[len(base):] if new else ''
+        if new and len(new) == n and d[off + n] == 0:
+            import bfres_rename
+            # (the name string is pooled: Link's model unit "Link" is the same string, the key of a dictionary
+            # whose tree depends on the name's bits. Rebuild every tree after renaming, or the game's lookup of
+            # the unit fails: 2026-11-28 test_look.sh, crash loading LnkV in FUN_7100f7620c)
+            dicts = bfres_rename.find_dicts(d)
+            d[off:off + n] = new.encode('ascii')
+            bfres_rename.rebuild(d, dicts)
+            ok = True
+            # The textures too (Armor_001_Hood_Alb.0 -> CoopV_001_Hood_Alb.0, names from the copy's own .Tex file):
+            # the game keeps loaded textures by name across models, so with the plain names a copy drew the local
+            # Link's (or another dye's) textures (2026-11-28 test_look.sh: black hood, red tunic).
+            if tex is not None:
+                import bfres_rename
+                traw = bytes(tex) if isinstance(tex, (bytes, bytearray)) else open(tex, 'rb').read()
+                names = bfres_rename.texture_names(bytes(oead.yaz0.decompress(traw)) if traw[:4] == b'Yaz0' else traw)
+                if not bfres_rename.rename(d, names, base.encode('ascii'), new[:len(base)].encode('ascii')):
+                    print(f'warning: {dst}: no texture renamed')
+    if yaz:
+        align = struct.unpack_from('>I', raw, 8)[0]
+        d = oead.yaz0.compress(bytes(d), data_alignment=align, level=6)
+    with open(dst, 'wb') as f:
+        f.write(bytes(d))
+    return ok
+
+
+def link_mods(layers, out):
+    """Hard-link (or copy) every mod file the overlay doesn't have yet across all layers (highest priority first);
+    returns (linked, copied, kept co-op). The list is written BEFORE linking: the next run removes every listed link
+    before writing anything, so this script never writes into a linked file."""
+    import shutil
+    todo, kept, seen_rel = [], 0, set()
+    for layer_dir, skip_top, _label in layers:
+        for root, dirs, files in os.walk(layer_dir):
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith('.')]
+            at_top = (root == layer_dir)
+            for name in sorted(files):
+                if name.startswith('.'):
+                    continue
+                if at_top and skip_top and is_ignored_top_file(name):
+                    continue
+                src = os.path.join(root, name)
+                rel = os.path.relpath(src, layer_dir).replace(os.sep, '/')
+                if rel.startswith('coop_') or rel == MOD_LIST:
+                    continue
+                if rel in seen_rel:
+                    continue
+                seen_rel.add(rel)
+                if rel in PACK_LOOKS:  # (a pack with look models: the mods' one for the mods' look, a plain copy)
+                    todo.append((src, f'{LOOK_DIR}/{rel}'))
+                    todo.append((('plain', src, rel), rel))
+                    continue
+                m = LOOK_RE.match(rel)
+                if (m and m.group(1) in LOOK) or rel in LOOK_SOUNDS:
+                    todo.append((src, f'{LOOK_DIR}/{rel}'))
+                    if m:
+                        todo.append((src, f'Model/{look_folder(m.group(1), "CoopM_")}{rel[6 + len(m.group(1)):]}'))
+                    continue
+                if os.path.exists(os.path.join(out, *rel.split('/'))):
+                    kept += 1  # (a co-op file of the same name, e.g. ActorInfo, already built from the mods' one)
+                    continue
+                todo.append((src, rel))
+    have = {rel for _src, rel in todo}
+    for folder in sorted(LOOK):
+        for ext in ('.sbfres', '.Tex.sbfres'):
+            game = os.path.join(GAME, 'Model', folder + ext)
+            v_rel = f'Model/{look_folder(folder, "CoopV_")}{ext}'
+            m_rel = f'Model/{look_folder(folder, "CoopM_")}{ext}'
+            if not os.path.isfile(game) and folder + ext in PACK_MODELS:  # (the model is inside a pack)
+                mod, game = PACK_MODELS[folder + ext]
+                if v_rel not in have:
+                    todo.append((game, v_rel))
+                if m_rel not in have:
+                    todo.append((mod, m_rel))
+            elif os.path.isfile(game):
+                if v_rel not in have:
+                    todo.append((game, v_rel))
+                if m_rel not in have:  # (the mods change only one of the two)
+                    todo.append((game, m_rel))
+    with open(os.path.join(out, MOD_LIST), 'w', encoding='utf-8') as f:
+        f.write(''.join(rel + '\n' for _src, rel in todo))
+    srcs = {rel: src for src, rel in todo}
+    linked = copied = 0
+    for src, rel in todo:
+        dst = os.path.join(out, *rel.split('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if isinstance(src, tuple):  # ('plain', mods' pack, rel): the mods' pack with the game's look models
+            w = oead.SarcWriter.from_sarc(oead.Sarc(open(src[1], 'rb').read()))
+            for name, data in PACK_LOOKS[src[2]].items():
+                w.files[name] = data
+            with open(dst, 'wb') as f:
+                f.write(bytes(w.write()[1]))
+            copied += 1
+            continue
+        if rel.startswith(('Model/CoopV_', 'Model/CoopM_', 'Model/LnkV.', 'Model/LnkM.')):  # (inner name renamed)
+            tex = srcs.get(rel[:-len('.sbfres')].removesuffix('.Tex') + '.Tex.sbfres')  # (its own texture file)
+            if not look_copy(src, dst, 'CoopM_' if rel[6:12] == 'CoopM_' or rel[6:10] == 'LnkM' else 'CoopV_', tex):
+                print(f'warning: {rel}: inner model name not renamed')
+            copied += 1
+            continue
+        try:
+            os.link(src, dst)
+            linked += 1
+        except OSError:
+            shutil.copy2(src, dst)
+            copied += 1
+    return linked, copied, kept
+
+
 def main():
-    global GAME, OUT, AVATAR_PHYSICS, HORSE_BODY_PHYSICS
+    global GAME, OUT, MOD_LAYERS, AVATAR_PHYSICS, HORSE_BODY_PHYSICS
     ap = argparse.ArgumentParser()
     ap.add_argument('--play', action='store_true')
     ap.add_argument('--game', default=GAME)
     ap.add_argument('--out', default=OUT)
+    ap.add_argument('--mods', default='')  # (SWMM's mod folder: build on top of the mods)
+    ap.add_argument('--mods-root', action='append', default=[])  # (Savage Wind 0.7.0 Mods-tab root(s): <root>/mods.txt + mods/)
+    ap.add_argument('--mods-stamp', default='')  # (the launcher's fingerprint of active mods, kept for its check)
     ap.add_argument('--no-horse-cloth', action='store_true')  # (see HORSE_CLOTH)
     ap.add_argument('--no-mounts', action='store_true')  # (see MOUNTS)
     ap.add_argument('--no-hair-cloth', action='store_true')  # (see HAIR_CLOTH)
@@ -621,13 +987,46 @@ def main():
     ap.add_argument('--no-weapon-elink', action='store_true')  # (2026-11-16: weapon puppets without effect sets)
     args = ap.parse_args()
     GAME, OUT = args.game, args.out
+    MOD_LAYERS = []
+    seen_dirs = set()
+    mods_off = os.environ.get('SAVAGEWIND_COOP_MODS') == '0'
+    modstab_off = os.environ.get('SAVAGEWIND_COOP_MODSTAB') == '0'
+    if not mods_off and args.mods:
+        if os.path.isdir(args.mods):
+            norm = os.path.normcase(os.path.abspath(args.mods))
+            seen_dirs.add(norm)
+            MOD_LAYERS.append((args.mods, False, 'SWMM'))
+        else:
+            print(f'mods: WARNING: no folder {args.mods}; skipping SWMM mods')
+    if not mods_off and not modstab_off:
+        for mroot in args.mods_root:
+            if not mroot or not os.path.isdir(mroot):
+                continue
+            for host_dir, skip_top, label in modstab_layers(mroot):
+                norm = os.path.normcase(os.path.abspath(host_dir))
+                if norm not in seen_dirs:
+                    seen_dirs.add(norm)
+                    MOD_LAYERS.append((host_dir, skip_top, label))
+    if os.path.isdir(OUT):
+        removed = unlink_mods(OUT)
+        if removed:
+            print(f'mods: {removed} files of the earlier mods removed from the overlay')
+    stamp = os.path.join(OUT, 'coop_mods_stamp.txt')
+    if os.path.isfile(stamp):
+        os.remove(stamp)
+    look_mark = os.path.join(OUT, 'coop_look.txt')
+    if os.path.isfile(look_mark):
+        os.remove(look_mark)
+    LOOK.clear()
+    if MOD_LAYERS:
+        LOOK.update(mod_looks(MOD_LAYERS))
     global ELINK_WEAPONS
     ELINK_WEAPONS = not args.no_weapon_elink
     AVATAR_PHYSICS = avatar_physics()
     HORSE_BODY_PHYSICS = horse_body_physics()
-    title =oead.Sarc(open(os.path.join(GAME, 'Pack', 'TitleBG.pack'), 'rb').read())
+    title =oead.Sarc(open(game_file('Pack', 'TitleBG.pack'), 'rb').read())
     player = oead.Sarc(oead.yaz0.decompress(bytes(title.get_file('Actor/Pack/GameROMPlayer.sbactorpack').data)))
-    stole = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', 'Dm_PlayerStole2.sbactorpack'), 'rb').read()))
+    stole = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', 'Dm_PlayerStole2.sbactorpack'), 'rb').read()))
     # (name, model list: False | (folder, unit) | 'player', player AS in the pack, ActorInfo entry: 'stole' | 'model' |
     # 'player'); 'model' sets the entry's bfres/mainModel to the model list's folder/unit (Link for 'player')
     link = ('Link', 'Link')
@@ -656,11 +1055,11 @@ def main():
     variants.append((STEP_ACTOR, False, False, 'stole', 'NPC'))
     powers = []
     bow_animations = {}
-    for f in sorted(os.listdir(os.path.join(GAME, 'Actor', 'Pack'))):
+    for f in pack_names():
         m = re.match(r'^Weapon_((?:Sword|Lsword|Spear|Shield|Bow)_\d+)\.sbactorpack$', f)
         if not m:
             continue
-        wp = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', f), 'rb').read()))
+        wp = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', f), 'rb').read()))
         # Friendly damage (runtime/coop/pvp.inc): each melee weapon's attack power, read by the runtime from
         # coop_weapon_power.txt in the overlay folder (from the player's own files, like the rest of the overlay).
         gp = [x for x in wp.get_files() if x.name.startswith('Actor/GeneralParamList/')]
@@ -705,11 +1104,11 @@ def main():
     # (2026-11-15) Each enemy's own Attack Power (its unarmed blows hitting the other player: runtime/coop/pvp.inc
     # foe_unarmed reads coop_enemy_power.txt). Bokoblin_Junior 4, Chuchu_Junior 2.
     epowers = []
-    for f in sorted(os.listdir(os.path.join(GAME, 'Actor', 'Pack'))):
+    for f in pack_names():
         if not (f.startswith('Enemy_') and f.endswith('.sbactorpack')):
             continue
         try:
-            ep = oead.Sarc(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'Pack', f), 'rb').read()))
+            ep = oead.Sarc(oead.yaz0.decompress(open(game_file('Actor', 'Pack', f), 'rb').read()))
             gp = [x for x in ep.get_files() if x.name.startswith('Actor/GeneralParamList/')]
             if gp:
                 pw = int(oead.aamp.ParameterIO.from_binary(bytes(gp[0].data)).objects['Attack'].params['Power'].v)
@@ -744,7 +1143,7 @@ def main():
     ]
     for p_name, p_model in carried_props:
         variants.append((p_name, p_model, False, 'model', 'NPC', p_name.replace('Dm_', '')))
-    info = oead.byml.from_binary(oead.yaz0.decompress(open(os.path.join(GAME, 'Actor', 'ActorInfo.product.sbyml'), 'rb').read()))
+    info = oead.byml.from_binary(oead.yaz0.decompress(open(game_file('Actor', 'ActorInfo.product.sbyml'), 'rb').read()))
     rows = [(int(h), a) for h, a in zip(info['Hashes'], info['Actors'])]
     byname = {a['name']: a for _, a in rows}
     # (protocol 49, 2026-11-15) the Sheikah Slate (actor Item_Conductor: hip / hand while a rune is used), and a model of
@@ -797,6 +1196,11 @@ def main():
     # puppet on the avatar when the partner wears no head armor (SAVAGEWIND_COOP_HAIR=0 off).
     variants.append((HAIR_ACTOR, ('Armor_Default', 'Armor_Default_Head'), 'coop', 'model', 'NPC',
                      'CoopA_Armor_Default_Head'))
+    # (2026-11-28: Linkle without trousers had no legs on the partner's figure; Linkle zeroes the lower body in
+    # Link.sbfres and draws shorts + bare legs in Armor_Default_Lower). runtime/coop/avatar.inc puts this puppet on
+    # slot 2 when the partner wears no trousers (SAVAGEWIND_COOP_DEFAULT_LOWER=0 off).
+    variants.append((LOWER_DEFAULT_ACTOR, ('Armor_Default', 'Armor_Default_Lower'), 'coop', 'model', 'NPC',
+                     'CoopA_Armor_Default_Lower'))
     # (2026-11-11: the avatar's ears went through the Hylian hood) A head armor folds Link's ears by
     # ArmorHead.EarRotate (degrees x y z; Armor_001_Head: 0 50 0) of its GeneralParamList: runtime/coop/avatar.inc
     # ears_frame turns the avatar's Ear_L / Ear_R bones by it, read from coop_ear_rotate.txt (from the player's files).
@@ -804,7 +1208,7 @@ def main():
     for an in sorted(byname):
         if not re.match(r'^Armor_\w+$', an) or str(byname[an].get('profile', '')) != 'ArmorHead':
             continue
-        p = os.path.join(GAME, 'Actor', 'Pack', f'{an}.sbactorpack')
+        p = game_file('Actor', 'Pack', f'{an}.sbactorpack')
         if not os.path.exists(p):
             continue
         try:
@@ -824,6 +1228,31 @@ def main():
         variants = [v for v in variants if v[0] in ('Dm_CoopLinkE', AVATAR_FX_ACTOR, AVATAR_SND_ACTOR, STEP_ACTOR, 'Dm_CoopSword',
                                                     'Dm_CoopGlider', BODY_ACTOR, HORSE_BODY_ACTOR, GLIDEFX_ACTOR) or
                     v[0].startswith(('Dm_CoopW_', 'Dm_CoopA_'))]
+    if LOOK:  # (mod looks, see LOOK) the avatar / armor puppets that draw a look folder, once per look
+        out = []
+        for v in variants:
+            if not uses_look(v[1]) or not v[0].startswith(('Dm_CoopLink', 'Dm_CoopA_')):
+                out.append(v)
+                continue
+            v = list(v)
+            m = list(v)
+            v[1], m[1] = look_model(v[1], 'CoopV_'), look_model(m[1], 'CoopM_')
+            if v[0].startswith('Dm_CoopA_'):
+                m[0] = 'Dm_CoopM_' + v[0][9:]
+            else:
+                m[0] = v[0] + '_M'
+            if len(m) < 5:  # (no profile: not a figure actor)
+                out.append(tuple(v))
+                continue
+            if len(m) == 5:
+                m.append('CoopLink')
+            m[5] = 'CoopM_' + m[5][6:] if m[5].startswith('CoopA_') else m[5] + 'M'  # (own model list name)
+            out += [tuple(v), tuple(m)]
+        variants = out
+        n_look = sum(v[0].endswith('_M') or v[0].startswith('Dm_CoopM_') for v in variants)
+        print(f'mod look: {len(LOOK)} model folders ({", ".join(sorted(LOOK)[:6])}...), {n_look} figure actors for it')
+        with open(look_mark, 'w') as f:
+            f.write(f'{len(LOOK)} model folders\n')
     sizes = {v[0]: make_pack(stole, player, v[0], v[1], v[2], v[4] if len(v) > 4 else None,
                              v[5] if len(v) > 5 else 'CoopLink', bow_as=bow_animations.get(v[0])) for v in variants}
 
@@ -831,6 +1260,7 @@ def main():
     src = byname['GameROMPlayer']
     for v in variants:
         name, model, _, entry = v[:4]
+        base = look_base(name)
         e = oead.byml.Hash(dict(byname['Dm_PlayerStole2']))
         e['name'] = name
         # (2026-11-11) Copied from Dm_PlayerStole2 (the paraglider), the entry named the paraglider's effect set
@@ -838,11 +1268,11 @@ def main():
         # behind a running avatar (a little puff of air). Only the paraglider puppet keeps it.
         if (entry != 'stole' or name in (BODY_ACTOR, HORSE_BODY_ACTOR)) and 'elink' in e:
             del e['elink']
-        if name in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR):  # (2026-11-14) the player's effect set, and room in its heap for it
+        if base in (AVATAR_FX_ACTOR, AVATAR_SND_ACTOR):  # (2026-11-14) the player's effect set, and room in its heap for it
             e['elink'] = src['elink']
             if int(src['instSize']) > int(e['instSize']):
                 e['instSize'] = oead.S32(int(src['instSize']))
-        if name == AVATAR_SND_ACTOR:  # (2026-11-14) and its sound set
+        if base == AVATAR_SND_ACTOR:  # (2026-11-14) and its sound set
             e['slink'] = src['slink']
         if name == STEP_ACTOR:  # (2026-11-14) footstep sounds only (no paraglider effects)
             if 'elink' in e:
@@ -862,8 +1292,8 @@ def main():
         # (2026-11-13) The actor's own heap is instSize bytes. The paraglider's 86728 is too small for many armor /
         # weapon models (Armor_046_Head needs ~225 KB): the model setup then got a null block and the game crashed
         # (flaky: test_avatar_look, Divine Beast boss arenas). A puppet gets at least its real item's instSize.
-        if name.startswith(('Dm_CoopA_', 'Dm_CoopW_')):
-            base = name[9:]
+        if base.startswith(('Dm_CoopA_', 'Dm_CoopW_')):
+            base = base[9:]
             # (2026-11-14: weapon puppets are Dm_CoopW_<Sword_044>, the real actor Weapon_Sword_044; they now carry
             # a sound set too, so they need the real weapon's heap size)
             real = byname.get(base) or byname.get('Weapon_' + base) or byname.get(base.rsplit('_', 1)[0])
@@ -924,10 +1354,16 @@ def main():
     # Runtime feature gate for overlays built before bow animations were added.
     with open(os.path.join(OUT, 'coop_bow_anim'), 'w'):
         pass
-    shown = {k: v for k, v in sizes.items() if not k.startswith(('Dm_CoopW_', 'Dm_CoopA_', HORSE_PREFIX))}
+    shown = {k: v for k, v in sizes.items() if not k.startswith(('Dm_CoopW_', 'Dm_CoopA_', 'Dm_CoopM_', HORSE_PREFIX))}
     nw = sum(k.startswith('Dm_CoopW_') for k in sizes)
     print(f'{OUT}: {shown} + {nw} weapon/shield/bow puppets + {len(sizes) - len(shown) - nw - nh} armor puppets + '
           f'{nh} horse puppets, ActorInfo {len(info["Actors"])} actors')
+    if MOD_LAYERS:
+        linked, copied, kept = link_mods(MOD_LAYERS, OUT)
+        labels = ', '.join(label for _d, _s, label in MOD_LAYERS)
+        print(f'mods: {len(MOD_LAYERS)} layer(s) [{labels}]: {linked} files linked, {copied} copied, {kept} already built by co-op')
+    with open(os.path.join(OUT, 'coop_mods_stamp.txt'), 'w') as f:  # (launcher: rebuild when the mods change)
+        f.write((args.mods_stamp if MOD_LAYERS else 'none') + '\n')
 
 
 if __name__ == '__main__':

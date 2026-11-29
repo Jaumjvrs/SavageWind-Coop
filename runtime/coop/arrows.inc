@@ -574,7 +574,7 @@ static void arrow_fly_frame(Cpu *c) {
         arrow_fly_mtx(m, s->pos, s->vel);
         if (s->p.actor && strcmp(s->p.name, name)) pup_drop(c, &s->p);
         if (!s->p.actor) {
-            if (now < s->p.retry_ns || spawn_hold()) continue;
+            if (now < s->p.retry_ns || spawn_hold() || spawn_gap_busy(name)) continue;
             s->p.retry_ns = now + 2000000000ull;
             s->p.actor = spawn_mtx_now(c, name, m);
             if (!s->p.actor) {

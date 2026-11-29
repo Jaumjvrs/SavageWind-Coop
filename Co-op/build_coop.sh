@@ -1,18 +1,19 @@
 #!/bin/bash
 # Builds the co-op player folder from this source, the same files as the release zip (no game files involved):
 #   build/coop-dist/Co-op/   savagewind.exe, Savage Wind Co-op.exe, gamelib.id, py/ (portable Python + oead),
-#                            build_overlay.py, astree_tables.py, COOP-HOWTO.md, CHANGELOG.md, licenses, manifest.json
+#                            build_overlay.py, astree_tables.py, bfres_rename.py, COOP-HOWTO.md, CHANGELOG.md,
+#                            licenses, manifest.json
 #   build/coop-dist/SavageWind-Coop.zip
 # Run it through Co-op\build_coop.ps1 (it checks the tools first), or from Git Bash / MSYS2 UCRT64 in the repo root:
 #   bash Co-op/build_coop.sh
 # Needs (tools\setup_windows.ps1 installs them): MSYS2 UCRT64 at C:\msys64 (clang, make, windres) and the python.org
 # Python 3.12. Downloads only the Python package oead (from PyPI, with pip) the first time.
 set -euo pipefail
-PROTOCOL=101
-# The game code library id this co-op build must match: the one Savage Wind 0.6.0-alpha.6 builds on the player's PC.
+PROTOCOL=105
+# The game code library id this co-op build must match: the one Savage Wind 0.7.0-beta.1 builds on the player's PC.
 # If it differs, the files the id is made from changed (or the clone has CRLF line endings) and the launcher would
 # refuse to start, so the build stops.
-EXPECTED_GAMELIB_ID=f63df6b1a6001541
+EXPECTED_GAMELIB_ID=16d293ca8d3d5256
 
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -50,8 +51,9 @@ out=$dist/Co-op
 cp build/savagewind.exe "$out/"
 echo "$id" > "$out/gamelib.id"
 cp LICENSE "$out/LICENSE-SavageWind.txt"
-cp "build/coop-launcher/Savage Wind Co-op.exe" Co-op/build_overlay.py Co-op/astree_tables.py Co-op/COOP-HOWTO.md \
-    Co-op/CHANGELOG.md "$out/"
+[[ -f /c/msys64/ucrt64/share/licenses/opus/COPYING ]] && cp /c/msys64/ucrt64/share/licenses/opus/COPYING "$out/LICENSE-Opus.txt"
+cp "build/coop-launcher/Savage Wind Co-op.exe" Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py \
+    Co-op/COOP-HOWTO.md Co-op/CHANGELOG.md "$out/"
 cp -r build/coop-py "$out/py"
 "$venv/Scripts/python.exe" - "$(cygpath -w "$out")" "$VERSION" "$PROTOCOL" <<'EOF'
 import hashlib, json, os, sys

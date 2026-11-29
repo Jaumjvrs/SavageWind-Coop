@@ -243,14 +243,144 @@ if [[ -n "${COOP_OVERLAY_DIR:-}" && -d "${COOP_OVERLAY_DIR}" ]]; then
     OVERLAY="$COOP_OVERLAY_DIR"
 fi
 
+# Discover active mods (SWMM via SAVAGEWIND_COOP_SWMM_INI, plus Savage Wind 0.7.0 Mods tab <root>/mods.txt + mods/)
+# and fingerprint them so play_coop.sh rebuilds the overlay automatically when mods are enabled, disabled, reordered,
+# or edited. Off switches match Windows: SAVAGEWIND_COOP_MODS=0 (all mods), SAVAGEWIND_COOP_MODSTAB=0 (Mods tab only).
+MOD_ARGS=()
+MOD_SWMM_DIR=""
+MOD_ROOTS=()
+if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
+    if [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
+        swmm_en=1; swmm_ov=""
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            if [[ "$line" =~ ^[[:space:]]*([^=]+?)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
+                k="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+                v="$(printf '%s' "${BASH_REMATCH[2]}" | sed -e 's/[[:space:]]*$//')"
+                if [[ "$k" == "enabled" ]]; then
+                    vl="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+                    [[ "$vl" == "0" || "$vl" == "false" || "$vl" == "off" || "$vl" == "no" ]] && swmm_en=0 || swmm_en=1
+                elif [[ "$k" == "overlay" ]]; then
+                    swmm_ov="${v%/}"
+                fi
+            fi
+        done < "${SAVAGEWIND_COOP_SWMM_INI}"
+        if [[ "$swmm_en" -eq 1 && -n "$swmm_ov" && -d "$swmm_ov" ]]; then
+            MOD_SWMM_DIR="$swmm_ov"
+            MOD_ARGS+=(--mods "$swmm_ov")
+        fi
+    fi
+    if [[ "${SAVAGEWIND_COOP_MODSTAB:-}" != "0" ]]; then
+        ext_root=""
+        [[ "$(basename "$EXTRACTED")" == "extracted" ]] && ext_root="$(dirname "$EXTRACTED")"
+        seen_roots=()
+        for cand in "$DATA_DIR" "$GAME_DIR" "$XDG_SW" "$ext_root"; do
+            [[ -n "$cand" && -f "$cand/mods.txt" ]] || continue
+            canon="$(realpath -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+            dup=0
+            for s in "${seen_roots[@]:-}"; do [[ "$s" == "$canon" ]] && dup=1 && break; done
+            (( dup )) && continue
+            seen_roots+=("$canon")
+            MOD_ROOTS+=("$cand")
+            MOD_ARGS+=(--mods-root "$cand")
+        done
+    fi
+fi
+
+modstab_find_romfs() {
+    local mod_dir="$1"
+    local d base lower found=""
+    for d in "$mod_dir/romfs" "$mod_dir/RomFS"; do
+        [[ -d "$d" ]] && { printf '%s' "$d"; return 0; }
+    done
+    while IFS= read -r d; do
+        base="$(basename "$d")"
+        lower="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$lower" == "romfs" ]]; then
+            found="$d"; break
+        fi
+    done < <(find "$mod_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort)
+    printf '%s' "$found"
+}
+
+modstab_is_ignored_top() {
+    local lower
+    lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$lower" in
+        readme*|license*|info.json|meta.json|rules.txt|.ds_store|thumbs.db|*.md|*.py|*.bat|*.sh|*.ps1) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+compute_mods_fp() {
+    local layers=0
+    local manifest=""
+    if [[ -n "$MOD_SWMM_DIR" ]]; then
+        layers=$((layers + 1))
+        manifest+="SWMM|$MOD_SWMM_DIR"$'\n'
+        manifest+="$(find "$MOD_SWMM_DIR" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)"$'\n'
+    fi
+    local root line first_line state id mod_dir romfs_sub rel top
+    for root in "${MOD_ROOTS[@]:-}"; do
+        [[ -n "$root" && -f "$root/mods.txt" ]] || continue
+        local seen_ids=()
+        first_line=1
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            if (( first_line )); then
+                line="${line#$'\xef\xbb\xbf'}"
+                first_line=0
+            fi
+            line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [[ -z "$line" || "$line" == \#* || "$line" == \;* ]] && continue
+            if [[ "$line" =~ ^([01])[[:space:]]+(.+)$ ]]; then
+                state="${BASH_REMATCH[1]}"
+                id="${BASH_REMATCH[2]}"
+                local dup=0 s
+                for s in "${seen_ids[@]:-}"; do [[ "$s" == "$id" ]] && dup=1 && break; done
+                (( dup )) && continue
+                seen_ids+=("$id")
+                [[ "$state" == "1" ]] || continue
+                mod_dir="$root/mods/$id"
+                [[ -d "$mod_dir" ]] || continue
+                layers=$((layers + 1))
+                romfs_sub="$(modstab_find_romfs "$mod_dir")"
+                manifest+="MODSTAB|$root|$id|${romfs_sub:+romfs}"$'\n'
+                if [[ -n "$romfs_sub" ]]; then
+                    manifest+="$(find "$romfs_sub" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)"$'\n'
+                else
+                    while IFS= read -r rel; do
+                        [[ -z "$rel" ]] && continue
+                        top="${rel%%$'\t'*}"
+                        if [[ "$top" != */* ]] && modstab_is_ignored_top "$top"; then continue; fi
+                        manifest+="$rel"$'\n'
+                    done < <(find "$mod_dir" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)
+                fi
+            fi
+        done < "$root/mods.txt"
+    done
+    if (( layers == 0 )); then
+        printf 'none'
+    else
+        printf '%s' "$manifest" | sha256sum | awk '{print $1}'
+    fi
+}
+
+MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
+MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-11-21-heap3" ]]; then
+if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-11-28-lower" ]]; then
     STAMP_OK=1
 fi
-if [[ "$STAMP_OK" -ne 1 || ! -f "$OVERLAY/coop_astree.dat" || ! -f "$OVERLAY/Actor/Pack/Dm_CoopLinkE.sbactorpack" ]]; then
+MODS_STAMP_OK=0
+if [[ -f "$MODS_STAMP_FILE" ]] && [[ "$(head -n 1 "$MODS_STAMP_FILE" | tr -d '\r\n')" == "$MODS_FP" ]]; then
+    MODS_STAMP_OK=1
+fi
+if [[ "$STAMP_OK" -ne 1 || "$MODS_STAMP_OK" -ne 1 || ! -f "$OVERLAY/coop_astree.dat" || ! -f "$OVERLAY/Actor/Pack/Dm_CoopLinkE.sbactorpack" ]]; then
     echo "Setting up the co-op files from your game files (about a minute, only once)..."
-    setup_args=(--game "$EXTRACTED/romfs" --out "$OVERLAY")
+    setup_args=(--game "$EXTRACTED/romfs" --out "$OVERLAY" --profile "$PROFILE" --mods-stamp "$MODS_FP")
+    (( ${#MOD_ARGS[@]} )) && setup_args+=("${MOD_ARGS[@]}")
     (( EXCLUSIVE )) && setup_args+=(--exclusive)
     bash "$COOP_DIR/setup_coop.sh" "${setup_args[@]}"
 fi
@@ -355,6 +485,7 @@ export SAVAGEWIND_SETTINGS="$INI"
 export SAVAGEWIND_GAME_LIB="$LIBRARY"
 export SAVAGEWIND_NO_LAUNCHER="1"
 export SAVAGEWIND_ROMFS_OVERLAY="$OVERLAY"
+export SWMM_MODS="0"
 
 # Split screen puts every player's window into one X11 window: SDL on its x11 driver (XWayland on a Wayland desktop)
 if [[ "$WAYLAND" -eq 1 ]]; then

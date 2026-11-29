@@ -18,8 +18,8 @@ other Linux or Windows players running the same co-op protocol version.
 
 No compiler or Python needed.
 
-1. Set up normal **Savage Wind 0.6.0-alpha.6** for Linux (the
-   [x86_64 AppImage](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.6.0-alpha.6)): choose your game files
+1. Set up normal **Savage Wind 0.7.0-beta.1** for Linux (the
+   [x86_64 AppImage](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.7.0-beta.1)): choose your game files
    on its start screen, let it finish and check that the game plays.
 2. Download `SavageWind-Coop-linux-x86_64.tar.gz` from the
    [co-op releases](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest) and extract it anywhere you can write:
@@ -48,7 +48,7 @@ Needs Python 3.10-3.13 with `venv` and `pip`, and these packages (Debian 13 / Ub
 ```sh
 sudo apt install clang lld make pkg-config python3-venv python3-pip \
     libsdl3-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
-    libvulkan-dev libshaderc-dev zlib1g-dev
+    libvulkan-dev libshaderc-dev libopus-dev zlib1g-dev
 ```
 
 All commands start in the folder of this repository (the one with the `Makefile`).
@@ -91,6 +91,18 @@ The commands are the same for the package and a source build.
 
   On the title screen choose **Co-op** (or **Options > Co-op** in game), choose **Host** or **Join**, set your name,
   port (`47000` by default) and room code, and press **Start**.
+
+### Mods (Mods tab) and per-player look
+
+- Co-op picks up enabled mods from Savage Wind 0.7.0's **Mods tab** (`mods.txt` + `mods/<id>/` in `Co-op/play/`,
+  the folder next to `Co-op/`, or `~/.local/share/savagewind/`). When you enable, disable, reorder, or change mods,
+  `play_coop.sh` rebuilds the co-op overlay automatically on the next start.
+- **Per-player look:** if you have a character/armor mod (such as Linkle), each player can choose **Link** or
+  **Your mods** in **Options > Co-op > Your look** (`coop_look` in `savagewind.ini`). In split screen, each player has
+  their own `Co-op/play/split-playerN/savagewind.ini` (copied once from player 1's), so each player can pick their own
+  look independently.
+- Off switches (same as Windows): `SAVAGEWIND_COOP_MODSTAB=0` disables Mods-tab integration, and
+  `SAVAGEWIND_COOP_MODS=0` disables all mod integration.
 
 - **Host directly from the command line:**
 

@@ -924,7 +924,7 @@ static void pvp_bomb_view(Cpu *c, const CoopState *rs, bool have, uint64_t now) 
         }
         if (!want) { bp->placed = false, bp->parked = false; continue; }
         if (!bp->p.actor) {
-            if (now < bp->p.retry_ns || spawn_hold()) continue;
+            if (now < bp->p.retry_ns || spawn_hold() || spawn_gap_busy(name)) continue;
             bp->p.retry_ns = now + 2000000000ull;
             bp->p.actor = spawn_now(c, name, real ? b->pos : park);
             if (!bp->p.actor) {

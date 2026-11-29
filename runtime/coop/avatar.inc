@@ -13,7 +13,8 @@ static bool look_on(const char *env);
 static void fire_held_publish(Cpu *c, CoopState *s);  // (fire.inc)
 static bool evcalm_hide(const float pos[3]);  // (coop/evcalm.inc)
 #define EVCALM_PARK_M 60.0f
-static const char *avatar_actor_name(void) {
+static int multi_in_pid(void);  // (coop/looks.inc: the player whose avatar is being updated)
+static const char *avatar_actor_base(void) {
     static const char *name;
     if (!name) {
         bool fx = look_on("SAVAGEWIND_COOP_AVATARFX");
@@ -25,6 +26,38 @@ static const char *avatar_actor_name(void) {
     }
     return name;
 }
+// (2026-11-28, protocol 104 LOOK) A player with the mods' look (SWMM, e.g. Linkle) gets the _M copy of the avatar
+// actor (Co-op/build_overlay.py: the mods' models as CoopM_<folder>) when this PC's overlay has one; else Link's.
+// The armor puppets follow it on their own (Dm_CoopM_<armor>, when the mods change that armor): a mod may change
+// only armor models (Linkle 1.0.1), and then there is no _M avatar.
+extern bool fs_coop_look_available(void);
+static bool partner_look_mod(void) {
+    int pid = multi_in_pid();
+    if (pid < 0 || coop_net_player_look(pid) != 1) return false;
+    static int logged;
+    if (!logged) {
+        logged = 1;
+        LOG("[coop] look: a partner with the mods' look; this PC %s\n",
+            fs_coop_look_available() ? "draws it" : "has no mod look (drawn as Link)");
+    }
+    return fs_coop_look_available();
+}
+static bool avatar_look_mod(void) {
+    if (!partner_look_mod()) return false;
+    static int have = -1;
+    if (have < 0) {
+        char m[40];
+        snprintf(m, sizeof m, "%s_M", avatar_actor_base());
+        have = pack_exists(m);
+    }
+    return have;
+}
+static const char *avatar_actor_name(void) {
+    static char m[40];
+    if (!avatar_look_mod()) return avatar_actor_base();
+    snprintf(m, sizeof m, "%s_M", avatar_actor_base());
+    return m;
+}
 #define AVATAR_ACTOR avatar_actor_name()
 static struct {
     uint64_t actor;
@@ -32,6 +65,7 @@ static struct {
     uint64_t retry_ns;   // no new attempt before this
     float pos[3], yaw;   // drawn (smoothed toward the received state)
     int anim;            // COOP_ANIM_* playing, -1: none yet
+    bool look_mod;       // (104) created for a partner with the mods' look (Dm_CoopLinkS_M / Dm_CoopM_ puppets)
     uint32_t area;       // the area it was created in (a stage load deletes it)
     uint64_t unit;       // its proc unit and id when created (avatar_alive: the game's handle test)
     uint32_t unit_id;
@@ -117,6 +151,7 @@ static bool starts(const char *s, const char *p) { return !strncmp(s, p, strlen(
 // partner, not to an old save point far away. Waits at most 30 s for the partner to stand on the ground.
 // SAVAGEWIND_COOP_REVIVE=0 turns it off.
 #define REVIVE_MIN_M 25.0f
+static bool downed_active(void);  // (downed.inc)
 static struct { bool pending; uint64_t died_ns, since_ns; } revive;
 static bool revive_on(void) {
     static int on = -1;
@@ -660,6 +695,7 @@ static void publish_local(Cpu *c) {
                 died_at_ns = now;
                 revive_died(now);
             }
+            if (downed_active()) died_at_ns = now;  // (103: downed, waiting for a revive: stays in the world)
             if (now - died_at_ns > 3500000000ull) {
                 last_local.world_since_ns = 0;
                 s.flags &= ~COOP_FLAG_IN_WORLD;
@@ -717,7 +753,7 @@ static void publish_local(Cpu *c) {
         astree_publish(c, pa);
         static char last_as[64], last_all[256];
         static int last_anim = -1, last_anim_upper = -1;
-        if (strcmp(as, last_as) || s.anim != last_anim || s.anim_upper != last_anim_upper) {  // (for tuning: what the player plays, and what we send)
+        if (coop_log_detail() && (strcmp(as, last_as) || s.anim != last_anim || s.anim_upper != last_anim_upper)) {  // (for tuning: what the player plays, and what we send)
             LOG("[coop] local AS %s, ground %.2f m/s, vertical %.2f m/s, side %.2f m/s -> slot0 %s, slot1 %s\n", as, last_local.ground,
                 last_local.vertical, last_local.lateral, coop_anim_as[s.anim], coop_anim_upper_as[s.anim_upper]);
             snprintf(last_as, sizeof last_as, "%s", as);
@@ -760,7 +796,9 @@ static bool av_ptr_alive(uint64_t a, uint64_t u, uint32_t id) {
     if (!in_guest(a) || !in_guest(u)) return false;
     if (LD32(u + UNIT_ID) != id || LD64(u + UNIT_ACTOR) != a) return false;
     if (LD8(a + PROC_STATE) == 3) return false;
-    return !strncmp((const char *)(uintptr_t)(a + 0x1c), AVATAR_ACTOR, strlen(AVATAR_ACTOR) + 1);
+    const char *n = (const char *)(uintptr_t)(a + 0x1c), *base = avatar_actor_base();
+    size_t k = strlen(base);
+    return !strncmp(n, base, k) && (!n[k] || !strcmp(n + k, "_M"));  // (104: either look)
 }
 static bool avatar_alive(void) {
     return av_ptr_alive(avatar.actor, avatar.unit, avatar.unit_id);
@@ -1060,12 +1098,15 @@ static int walk_actors(Cpu *c, bool (*want)(const char *name), void (*fn)(Cpu *,
                        void *ctx);
 static uint64_t look_scan_ns;
 static bool look_on(const char *env);
+#define ARMOR_STAIN_COLOR 0x858  // (an armor actor's StainColor: the dye it shows, 0-15)
 // (protocol 49, 2026-11-15: held items, like apples, did not show on the other player's screen, only when
 // dropped). probe 2026-11-15: items held from the inventory are their own actors
 // ("Item_Fruit_A" x2 at the hands) and the player's carried pointer (+0x88) is an invisible "CarryBox" actor that
 // holds them; it was sent as the carried gear, but no puppet has that name, so nothing showed. Now each item near the
 // box is sent with its position in box space; the other game shows a model of each (Dm_CoopW_<item>, build_overlay.py).
 // SAVAGEWIND_COOP_HELDITEMS=0: off.
+static void mtx_quat(const float m[12], float q[4]);                  // (coop/enemies.inc)
+static void quat_mtx(const float q[4], const float p[3], float m[12]);  // (coop/objects.inc)
 static struct Held held_items[COOP_HELD_ITEMS];
 static uint64_t held_items_box, held_items_scan_ns;
 static int held_items_n;
@@ -1106,9 +1147,16 @@ static void held_items_fill(Cpu *c, uint64_t box, CoopState *s) {
         if (!held_alive(h)) continue;
         const float *m = (const float *)(uintptr_t)(h->actor + ACTOR_MTX);
         CoopHeldItem *o = &s->held[i];
+        if (strlen(h->name) >= sizeof o->name) continue;
         snprintf(o->name, sizeof o->name, "%s", h->name);
+        float rel[12];  // (102) the item in box space: the real item sits tilted in the hand
         for (int r = 0; r < 3; r++)
-            o->pos[r] = inv[r * 4] * m[3] + inv[r * 4 + 1] * m[7] + inv[r * 4 + 2] * m[11] + inv[r * 4 + 3];
+            for (int k = 0; k < 4; k++)
+                rel[r * 4 + k] = inv[r * 4] * m[k] + inv[r * 4 + 1] * m[4 + k] + inv[r * 4 + 2] * m[8 + k] + (k == 3 ? inv[r * 4 + 3] : 0);
+        for (int r = 0; r < 3; r++) o->pos[r] = rel[r * 4 + 3];
+        float q[4];
+        mtx_quat(rel, q);
+        for (int k = 0; k < 4; k++) o->rot[k] = (int16_t)lrintf(q[k] * 32767.0f);
     }
 }
 // `coop look armor <0-2> <name|-|off>`, `coop look gear <0-3> <name|-|off> [bone 1-6] [dx dy dz]` (dev): bone 0 = not
@@ -1116,6 +1164,7 @@ static void held_items_fill(Cpu *c, uint64_t box, CoopState *s) {
 static bool carry_last_shared;  // (objects.inc: what our Link holds / held last is a shared object)
 static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
     static char armor[COOP_ARMOR_SLOTS][32];
+    static int armor_stain[COOP_ARMOR_SLOTS];  // (104) the worn pieces' real dyes (armor_real_stain), -1 unknown
     uint64_t now = plat_now_ns();
     local_surfing = coop_anim_is_surf(s->anim);
     for (int b = 1; b < COOP_BONE_COUNT; b++) bone_have[b] = bone_matrix(c, pa, coop_bone_name[b], bone_now[b]);
@@ -1153,6 +1202,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         if (!outfit_out) outfit_out = (uint64_t)(uintptr_t)hle_alloc(0x20);
         for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
             char nm[32] = "";
+            int st = -1;
             if (in_guest(equip) && outfit_out) {
                 memset((void *)(uintptr_t)outfit_out, 0, 0x20);
                 Cpu saved = *c;
@@ -1161,9 +1211,14 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
                 *c = saved;
                 uint64_t it = LD64(outfit_out + 8);
                 const char *in = in_guest(it) ? (const char *)(uintptr_t)(it + 0x1c) : "";
-                if (!strncmp(in, "Armor_", 6) && strncmp(in, "Armor_Default", 13))  // (Default: no armor, bare Link)
+                if (!strncmp(in, "Armor_", 6) && strncmp(in, "Armor_Default", 13)) {  // (Default: no armor, bare Link)
                     snprintf(nm, sizeof nm, "%.31s", in);
+                    if (in_guest(it + 0x900) && LD8(it + PROC_STATE) != 3) st = (int)LD32(it + ARMOR_STAIN_COLOR);
+                }
             }
+            if (st != armor_stain[i] && nm[0] && coop_look_log())
+                LOG("[coop] look: armor %d %s dye %d\n", i, nm, st);
+            armor_stain[i] = st;
             if (strcmp(nm, armor[i])) {
                 LOG("[coop] look: armor %d %s -> %s\n", i, armor[i][0] ? armor[i] : "-", nm[0] ? nm : "-");
                 memcpy(armor[i], nm, sizeof nm);
@@ -1171,6 +1226,9 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         }
     }
     memcpy(s->armor, armor, sizeof armor);
+    for (int i = 0; i < COOP_ARMOR_SLOTS; i++)  // (104) the real dye after the name (armor_real_stain)
+        if (armor[i][0] && strlen(armor[i]) < COOP_ARMOR_STAIN && armor_stain[i] >= 0 && armor_stain[i] <= 15)
+            s->armor[i][COOP_ARMOR_STAIN] = (char)(armor_stain[i] + 1);
     for (int k = 0; k < COOP_GEAR_COUNT; k++) {
         CoopGear *g = &s->gear[k];
         struct Held *h = &held[k];
@@ -1308,7 +1366,10 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
     if (look_dev.anim >= 0 && look_dev.anim < COOP_ANIM_COUNT) s->anim = (uint16_t)look_dev.anim;
     if (look_dev.anim_upper >= 0 && look_dev.anim_upper < COOP_ANIM_UPPER_COUNT) s->anim_upper = (uint16_t)look_dev.anim_upper;
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-        if (look_dev.armor[i][0]) snprintf(s->armor[i], sizeof s->armor[i], "%s", strcmp(look_dev.armor[i], "-") ? look_dev.armor[i] : "");
+        if (look_dev.armor[i][0]) {
+            memset(s->armor[i], 0, sizeof s->armor[i]);  // (no real dye for a dev armor)
+            snprintf(s->armor[i], sizeof s->armor[i], "%s", strcmp(look_dev.armor[i], "-") ? look_dev.armor[i] : "");
+        }
     for (int k = 0; k < COOP_GEAR_COUNT; k++)
         if (look_dev.gear[k].bone) {
             s->gear[k] = look_dev.gear[k];
@@ -1347,7 +1408,7 @@ static bool pup_need(Cpu *c, struct Pup *p, const char *want) {
     if (p->actor && strcmp(p->name, want)) pup_drop(c, p);
     if (!want[0]) return false;
     if (p->actor) return true;
-    if (now < p->retry_ns || spawn_hold()) return false;  // (spawn hold: no creation while an event / load runs)
+    if (now < p->retry_ns || spawn_hold() || spawn_gap_busy(want)) return false;  // (spawn hold / 150 ms gap: wait cleanly)
     p->retry_ns = now + 2000000000ull;
     float am[12], at[3];  // (created at the avatar, then put in place)
     memcpy(am, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof am);
@@ -1602,10 +1663,18 @@ static void held_items_frame(Cpu *c, const CoopState *rs, bool show) {
         }
         if (!pup_need(c, p, want)) continue;
         if (!have_bm && !(have_bm = gear_world(c, box, bm))) continue;
-        float m[12];
-        memcpy(m, bm, sizeof m);
-        const float *q = rs->held[i].pos;
-        for (int r = 0; r < 3; r++) m[r * 4 + 3] = bm[r * 4] * q[0] + bm[r * 4 + 1] * q[1] + bm[r * 4 + 2] * q[2] + bm[r * 4 + 3];
+        float m[12], rel[12], qr[4] = {0, 0, 0, 1};
+        const int16_t *hr = rs->held[i].rot;
+        if (hr[0] || hr[1] || hr[2] || hr[3]) {  // (102) the item's own tilt in the hand; all 0 (old sender) = upright
+            float n = 0;
+            for (int k = 0; k < 4; k++) qr[k] = hr[k] / 32767.0f, n += qr[k] * qr[k];
+            n = sqrtf(n);
+            for (int k = 0; k < 4; k++) qr[k] /= n;
+        }
+        quat_mtx(qr, rs->held[i].pos, rel);
+        for (int r = 0; r < 3; r++)  // world = box * rel
+            for (int k = 0; k < 4; k++)
+                m[r * 4 + k] = bm[r * 4] * rel[k] + bm[r * 4 + 1] * rel[4 + k] + bm[r * 4 + 2] * rel[8 + k] + (k == 3 ? bm[r * 4 + 3] : 0);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
     }
@@ -1620,7 +1689,21 @@ static struct {
     unsigned shown;
     int tint, tint_frames;
     uint64_t tint_actor, tint_armors[COOP_ARMOR_SLOTS];
+    uint8_t tint_stains[COOP_ARMOR_SLOTS];  // (104) the partner's real armor dyes last applied (armor_real_stain)
 } hurt_flash;
+// (104, 2026-11-28) The partner's real dye of an armor piece (the armor actor's StainColor, +0x858) rides byte
+// COOP_ARMOR_STAIN of its 32-byte name, after the name's terminator: stain + 1, 0 = not known (an older build, a name
+// too long). "The original colour" is that dye, not frame 0 of the dye animation: the Hylian set's own colour is
+// StainColor 1 (blue); frame 0 (Armor_001_*_Alb.0) is a black hood, red tunic and tan trousers (test_look.sh).
+static bool real_stain_on(void) {  // SAVAGEWIND_COOP_REALDYE=0: the original colour is frame 0 again (before 104)
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_REALDYE");
+    return on;
+}
+static int armor_real_stain(const char *name) {
+    int v = (uint8_t)name[COOP_ARMOR_STAIN];
+    return name[0] && strnlen(name, COOP_ARMOR_STAIN + 1) < COOP_ARMOR_STAIN && v >= 1 && v <= 16 ? v - 1 : -1;
+}
 static uint64_t hurt_color_mem;
 static bool looks_mat_is_skin(const char *name, int len);  // (coop/looks.inc)
 static int looks_stain_color(int tint);                    // (coop/looks.inc)
@@ -1746,6 +1829,9 @@ static bool model_dye_prepare(Cpu *c, uint64_t actor, uint64_t model, uint64_t m
     unsigned count = (unsigned)c->x[0];
     *c = saved;
     if (count > 128) return false;
+    if (coop_look_log())
+        LOG("[coop] looks: dye frame %.0f asks %u textures (first %s)\n", frame, count,
+            count && in_guest(LD64(names)) ? (const char *)(uintptr_t)LD64(names) : "-");
     if (!count) return true;
     if (!in_guest(cache)) return false;
 
@@ -1917,11 +2003,19 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
     // had no texture (slot view 0, descriptor 0xffffffff) and showed the local Link's armor colour instead. Now it
     // gets a holder (puppet_dye_holder) and loads/binds its colour's textures like the equipped armor. If that fails
     // it keeps its original frame and gets the cloth tint instead (return false).
+    // (2026-11-28) The original colour (stain 0) needs no holder: the model's resource already has the *.0 textures.
     uint64_t holder = LD64(actor + 0x658);
-    if (!equipped && !holder && has_fsp && puppet_dye_tex_on()) holder = puppet_dye_holder(c, actor);
-    bool own_tex = equipped || (puppet_dye_tex_on() && in_guest(holder) && in_guest(LD64(holder + 8)));
+    if (!equipped && !holder && has_fsp && stain && puppet_dye_tex_on()) holder = puppet_dye_holder(c, actor);
+    bool own_tex = equipped || (stain && puppet_dye_tex_on() && in_guest(holder) && in_guest(LD64(holder + 8)));
     bool fallback = !own_tex && puppet_dye_tex_on() && has_fsp && stain;
     if (fallback) frame = 0;  // (back to the original frame if it was dyed before)
+    // (2026-11-28) A never-dyed puppet in the original colour is left alone: playing the dye anims at frame 0 on a
+    // fresh model drew a black hood, red tunic and tan trousers (Hylian set, with or without loaded textures; seen
+    // on coop since the 2026-11-18 dyefix). Untouched it is right; after a dye, frame 0 brings it back right.
+    // (test_look.sh, host without armor: colour 0, red, 0, blue all right). Off: SAVAGEWIND_COOP_DYE0_KEEP=0.
+    static int dye0_keep = -1;
+    if (dye0_keep < 0) dye0_keep = look_on("SAVAGEWIND_COOP_DYE0_KEEP");
+    if (!equipped && !stain && !holder && dye0_keep) return true;
     if (own_tex && has_fsp) {
         // Verify that Default can restore the native frame before changing the model.
         if (equipped && original != stain && !model_dye_prepare(c, actor, model, mgr, fsp, (float)original)) return false;
@@ -2038,7 +2132,10 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
     uint64_t ready_armors[COOP_ARMOR_SLOTS] = {0};
     for (int i = 0; av && i < COOP_ARMOR_SLOTS; i++)
         if (armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i])) ready_armors[i] = armor_pup[i].actor;
-    bool armor_changed = av && memcmp(ready_armors, hurt_flash.tint_armors, sizeof ready_armors) != 0;
+    uint8_t stains[COOP_ARMOR_SLOTS] = {0};
+    for (int i = 0; have && i < COOP_ARMOR_SLOTS; i++) stains[i] = (uint8_t)(armor_real_stain(rs->armor[i]) + 1);
+    bool armor_changed = av && (memcmp(ready_armors, hurt_flash.tint_armors, sizeof ready_armors) != 0 ||
+                                memcmp(stains, hurt_flash.tint_stains, sizeof stains) != 0);
     float tcol[4] = {0, 0, 0, 0};
     int tint = av && looks_tint_color(looks_cur_tint(), tcol) ? looks_cur_tint() : 0;
     bool retint = !on && av && (tint != hurt_flash.tint || armor_changed ||
@@ -2060,11 +2157,20 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
         model_damage_color(c, avatar.actor, col, false, "body");
     } else {
         static const float zero[4] = {0, 0, 0, 0};
+        static int def_notint = -1;
+        bool skip_def = env_on("SAVAGEWIND_COOP_DEFAULT_NOTINT", &def_notint);
         int stain = looks_stain_color(tint), native_n = 0, worn = 0;
         for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
             if (!ready_armors[i]) continue;
+            // (2026-11-29: Linkle shorts/underwear colour looked off on partner avatar; matches looks.inc:173
+            // which skips Armor_Default* on own Link so hair/shorts are never dyed or cloth-tinted.)
+            if (skip_def && strstr(armor_pup[i].name, "Armor_Default")) {
+                model_damage_color(c, ready_armors[i], zero, false, armor_pup[i].name);
+                continue;
+            }
             worn++;
-            if (armor_native_dye(c, ready_armors[i], i, stain, armor_pup[i].name, -1)) {
+            int st = !tint && stains[i] && real_stain_on() ? stains[i] - 1 : stain;  // (the original: the real dye)
+            if (armor_native_dye(c, ready_armors[i], i, st, armor_pup[i].name, -1)) {
                 native_n++;
                 model_damage_color(c, ready_armors[i], zero, false, armor_pup[i].name);
             } else {
@@ -2079,7 +2185,10 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
     hurt_flash.lit = on;
     hurt_flash.tint = on ? -1 : tint;  // (after a flash: the colour again at once)
     hurt_flash.tint_actor = avatar.actor, hurt_flash.tint_frames = 0;
-    if (!on) memcpy(hurt_flash.tint_armors, ready_armors, sizeof ready_armors);
+    if (!on) {
+        memcpy(hurt_flash.tint_armors, ready_armors, sizeof ready_armors);
+        memcpy(hurt_flash.tint_stains, stains, sizeof stains);
+    }
 }
 // The bow's grip follows Weapon_L, but the limbs and string have their own animation. Replay that animation on
 // the bow puppet from the same action that poses Link. Older overlays only have the static model.
@@ -2150,6 +2259,10 @@ static void armor_puppet(const char *armor, char out[48]) {
     out[0] = 0;
     if (strncmp(armor, "Armor_", 6)) return;
     char p[48];
+    if (partner_look_mod()) {  // (104) the mods' look: its copy when the mods change that armor (Dm_CoopM_<armor>)
+        snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
+        if (pack_exists(p)) { memcpy(out, p, 48); return; }
+    }
     snprintf(p, sizeof p, "Dm_CoopA_%.31s", armor);
     if (pack_exists(p)) memcpy(out, p, 48);
 }
@@ -2214,6 +2327,16 @@ static bool hair_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIR");
     return on;
 }
+// (2026-11-28: Linkle without trousers had no legs on the partner's figure; Linkle zeroes the lower body in
+// Link.sbfres and draws shorts + bare legs in Armor_Default_Lower). Like HAIR_ARMOR for slot 0, an empty lower
+// slot gets Dm_CoopA/M_Armor_Default_Lower; outfit_apply hides G_Lower on Link's body so plain Link has no doubled
+// legs/underwear. SAVAGEWIND_COOP_DEFAULT_LOWER=0: off.
+#define DEFAULT_LOWER_ARMOR "Armor_Default_Lower"
+static bool default_lower_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_DEFAULT_LOWER");
+    return on;
+}
 
 static bool armor_resync;  // a new armor puppet is ready: replay the avatar's AS on everyone (same phase)
 static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
@@ -2225,6 +2348,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         char want[48] = "";
         if (on && av && have) armor_puppet(rs->armor[i], want);
         if (i == 0 && on && av && have && !rs->armor[0][0] && hair_on()) armor_puppet(HAIR_ARMOR, want);
+        if (i == 2 && on && av && have && !rs->armor[2][0] && default_lower_on()) armor_puppet(DEFAULT_LOWER_ARMOR, want);
         bool had = p->actor != 0;
         if (!pup_need(c, p, want)) {
             if (had) changed = true;
@@ -2519,9 +2643,19 @@ static void avatar_frame(Cpu *c) {
         }
         return;
     }
+    if (avatar.actor && avatar.look_mod != partner_look_mod()) {  // (104) the partner changed look: a new figure
+        uint64_t a = avatar.actor;
+        weapon_fx_kill(c);
+        forget_actor(a);
+        bool ok = despawn_now(c, a, ACTOR_DELETE_REASON);
+        LOG("[coop] avatar despawn %llx for the partner's new look -> %d\n", (unsigned long long)a, (int)ok);
+        avatar.retry_ns = now + 1000000000ull;
+        return;
+    }
     if (!avatar.actor) {
         if (now < avatar.retry_ns || spawn_hold()) return;  // (spawn hold: crash report 21)
         avatar.retry_ns = now + 2000000000ull;
+        avatar.look_mod = partner_look_mod();
         avatar.actor = spawn_now(c, AVATAR_ACTOR, rs.pos);
         avatar_take_handle();
         avatar.frames = 0, avatar.anim = -1, avatar.anim_seq = 0;

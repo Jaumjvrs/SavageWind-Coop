@@ -381,7 +381,7 @@ static void shots_view(Cpu *c) {
         for (int k = 0; k < 3; k++) at[k] = v->pos[k] + v->vel[k] * lead;
         if (sp->p.actor && strcmp(sp->p.name, name)) pup_drop(c, &sp->p);
         if (!sp->p.actor) {
-            if (now < sp->p.retry_ns || spawn_hold()) continue;
+            if (now < sp->p.retry_ns || spawn_hold() || spawn_gap_busy(name)) continue;
             sp->p.retry_ns = now + 2000000000ull;
             sp->p.actor = spawn_now(c, name, at);
             if (!sp->p.actor) {

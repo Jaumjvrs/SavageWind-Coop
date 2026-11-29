@@ -12,9 +12,12 @@
 
 #include "gamelib.h"
 #include "hle.h"
+#include "mods.h"
 #include "paths.h"
 #include "platform.h"
 #include "settings.h"
+#include "coop_net.h"
+#include "report_redact.h"
 #include <string.h>
 
 const char *rt_version(void);  // runtime/ui/launcher.mm
@@ -59,6 +62,22 @@ static void redact_ipv4(unsigned char *data, size_t size) {
         if (!n) continue;
         if (n != 9 || memcmp(data + i, "127.0.0.1", 9)) memset(data + i, '*', n);
         i += n - 1;
+    }
+}
+
+static void redact_private(unsigned char *data, size_t size) {
+    redact_user_dirs(data, size);
+    const char *user = getenv("USERNAME");
+    if (!user || !*user) user = getenv("USER");
+    redact_text(data, size, user);
+    redact_text(data, size, g_settings.coop_name);
+    redact_text(data, size, g_settings.coop_code);
+    bool dotted = true;  // (an IPv4 host is already hidden by redact_ipv4)
+    for (const char *h = g_settings.coop_host; *h; h++) dotted = dotted && (isdigit((unsigned char)*h) || *h == '.');
+    if (!dotted) redact_text(data, size, g_settings.coop_host);
+    for (int pid = 0; pid < COOP_MAX_PLAYERS; pid++) {
+        char name[COOP_NAME_LEN];
+        if (coop_net_player_name(pid, name, sizeof name)) redact_text(data, size, name);
     }
 }
 
@@ -216,22 +235,24 @@ const char *problem_report_make(void) {
         unsigned char *data = read_whole(from[i], &size);
         if (!data) continue;
         if (i == 2) size = settings_report_redact(data, size);
-        if (i <= 2) redact_ipv4(data, size);
+        if (i <= 2 || i == 5) redact_ipv4(data, size);
+        if (i <= 2 || i == 5) redact_private(data, size);  // (the logs, the settings and exit.log)
         entries[count].name = names[i];
         ok = zip_add(zip, &entries[count], data, size, dos_time, dos_date);
         count++;
         free(data);
     }
     int copied = count;
-    char summary[512];
+    char summary[1024], mods[400];
+    mods_report_line(mods, sizeof mods);  // (a report with mods: tried without them first)
     int n = snprintf(summary, sizeof summary,
                      "Savage Wind %s\n"  // (the build it came from: the log's first line)
                      "System: %s, %d logical processors, %d MB of memory\n"
                      "Game code: %s%s\n"
                      "Made: %s\n"
-                     "%s",
+                     "%s%s",
                      rt_version(), SDL_GetPlatform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(), gamelib_id(),
-                     gamelib_compat() ? " (compatible mode)" : "", when,
+                     gamelib_compat() ? " (compatible mode)" : "", when, mods,
                      log[0] ? "" : "Log: not in a file (this run's output went to a console or was redirected)\n");
     if (ok && n > 0) {
         entries[count].name = "system.txt";

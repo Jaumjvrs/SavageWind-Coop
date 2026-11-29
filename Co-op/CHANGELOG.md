@@ -1,5 +1,62 @@
 # Savage Wind Co-op - changelog
 
+## 0.3.0 (2026-11-29)
+
+**Needs Savage Wind 0.7.0-beta.1.** Update Savage Wind first: this version does not start on 0.6.0, and 0.2.0 does
+not start on Savage Wind 0.7.0 (the launcher says so and changes nothing). **Everyone in a room needs 0.3.0** (co-op
+protocol 105; it doesn't connect to 0.2.0). After updating Savage Wind, 0.2.0's launcher offers this update by itself.
+
+#### New
+- **Savage Wind 0.7.0-beta.1 support**, including its new settings screen: the co-op options are now the **Co-op**
+  entry there (the title screen's Co-op button opens it too). The settings screen also fits split-screen windows.
+- **Proximity voice chat (optional, off by default):** turn it on in Options > Co-op > Voice chat. A voice gets
+  quieter with distance in the game and is silent beyond the range you pick (15 / 30 / 60 m or Everywhere; another
+  area is silent unless Everywhere). Push to talk (default): hold **V** on the keyboard, or a controller's Capture /
+  Share / Mute button, or L3 + Minus. Or Open mic (sends only while you make sound). Volume and microphone choice in
+  the same section. A speaker icon shows next to the name of whoever is talking, and "Talking" bottom-left while you
+  talk. Nothing is recorded. With it off, no microphone is opened. In split screen only player 1's microphone is used.
+- **Mods work in co-op:** mods from Savage Wind's own **Mods tab** and from **SWMM**. Start with
+  `Savage Wind Co-op.exe`, not SWMM's Play. Mods no longer break the other players' rendering (GitHub issue #6).
+  When you change your mods, the next start runs the short setup again.
+- **Your look:** each player picks **Link** or the look their mods give (e.g. Linkle) under Co-op > "Your look".
+  Others see your mod look only if they have the same mod; without it they see Link. Works in split screen too.
+- **When a player dies** (host's choice, Co-op menu): **Game Over** (default, as before), **Revive window** (you lie
+  down for 30 s; a partner holds A next to you to revive you with 3 hearts; if nobody does, everyone dies) or
+  **Shared fate** (one dies, everyone dies). Deaths from enemies and falls can be revived; drowning, lava and the
+  abyss can't.
+- **Held and thrown items:** items in the hands (apples, mushrooms...) look right on the other players; thrown
+  weapons fly on for the others instead of dropping straight down.
+- **Linux package updated** for Savage Wind 0.7.0-beta.1, its Mods tab and voice chat.
+
+#### Fixed
+- **Stalkoblins (GitHub issue #5):** heads stay paired with their bodies; a Stalkoblin that digs into the ground no
+  longer climbs straight back out on the other screen; a defeated one no longer stands up again and again; night
+  Stalkoblins no longer spawn twice when players are close.
+- Linkle-style mods without trousers: the other players see her legs and shorts (the legs used to vanish), and the
+  shorts keep their own colour (they took the tunic colour).
+- Parts of the other players' figures (clothes, hair, gear) no longer fail to appear for a while.
+- Privacy: logs and the Options > Problem report zip never contain player names, your Windows user name, the room
+  code or full IP addresses. Logs also got a short status line every minute that helps with bug reports.
+
+#### Known problems (not working yet)
+- **Chuchus** (the slime monsters that pop out of the ground) are not synced: each player sees their own.
+- A crash was seen once on the host during a **Sheikah Tower activation scene** while a partner was nearby. Not
+  fixed yet; if it happens to you, please send the log (Options > Problem report).
+- A thrown weapon's copy on the other screen can land a few metres from where the real one landed (it then moves
+  to the right spot).
+
+#### Added but not tested much (feedback welcome)
+- **Voice chat:** tested only on one PC with a test tone, not yet with real microphones, over the internet, by
+  holding the talk buttons for real, with 3+ people talking, or in split screen.
+- **Revive window:** tested with enemy hits and falls; drowning, lava and abyss deaths (which should skip it) were
+  not tried in a real game.
+- **Night Stalkoblins:** improved, but not yet tested by a player in a real night fight.
+- **Thrown materials** (throwing something you hold, not a weapon) were not tried.
+- **Mods:** tested with a Linkle mod and a small test mod; other mods may still do odd things, especially mods that
+  change the world or items (those should be the same on every PC).
+- Problem report zips: the name/address scrubbing is tested on its own, not yet on a real report from a player.
+- **Linux:** still only tested in software-rendered containers on Windows, never on a real Linux PC or Steam Deck.
+
 ## 0.2.0 (2026-11-27)
 
 Co-op protocol 101: everyone needs this version (it doesn't connect to 0.1.0).

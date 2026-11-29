@@ -183,6 +183,8 @@ static void lightning_ev(Cpu *c, const uint8_t *data, int len);  // weather.inc
 static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29: water.inc)
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
+static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
+static bool downed_active(void);
 static void arrow_fly_ev(const uint8_t *data, int len);  // (COOP_EV_ARROW_FLY 22: arrows.inc)
 static void chest_shut_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CHEST_SHUT 23: below)
 static void gate_frame(Cpu *c, uint64_t now);
@@ -651,6 +653,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_FAUNA_GONE) {
         fauna_event(c, data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_REVIVE) {
+        downed_ev(data, len, origin);
         return;
     }
     if (type == COOP_EV_WILD_POLL || type == COOP_EV_WILD_ROSTER) {
@@ -1703,6 +1709,7 @@ static bool revive_ground(const CoopState *rs) {  // (standing, walking, fightin
 static void revive_frame(uint64_t now) {
     if (!revive.pending) return;
     if (!revive_on()) { revive.pending = false; return; }
+    if (downed_active()) return;  // (103: lying downed, not reloaded: stays where it fell)
     if (!local_in_world() || framepace_in_event()) return;  // (the reload, or the game's own scene after it)
     if (!revive.since_ns) revive.since_ns = now;
     CoopState rs;

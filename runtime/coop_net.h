@@ -11,6 +11,7 @@ enum { COOP_GEAR_WEAPON, COOP_GEAR_SHIELD, COOP_GEAR_BOW, COOP_GEAR_GLIDER, COOP
 enum { COOP_BONE_NONE, COOP_BONE_WEAPON_R, COOP_BONE_WEAPON_L, COOP_BONE_POD_A, COOP_BONE_POD_B, COOP_BONE_SPINE_2,
        COOP_BONE_ROOT, COOP_BONE_ARM_R, COOP_BONE_COUNT };  // (protocol 72) ARM_R: Arm_2_R, the right forearm
 #define COOP_ARMOR_SLOTS 3
+#define COOP_ARMOR_STAIN 30  // (104) byte of an armor name holding its real dye + 1 (0 = unknown); names stay < 30
 typedef struct {
     char name[32];  // actor name ("Weapon_Shield_001", "PlayerStole2"), letters/digits/_ only; "" = none
     uint8_t bone;   // COOP_BONE_*; NONE = not shown
@@ -23,8 +24,9 @@ typedef struct {
 #define COOP_HELD_ITEMS 5
 #define COOP_CARRY_BOX "CarryBox"
 typedef struct {
-    char name[32];  // actor name ("Item_Fruit_A"), same rules as CoopGear.name; "" = none
-    float pos[3];   // finite, |x| < 5
+    char name[24];   // (102, was 32) actor name ("Item_Fruit_A"), same rules as CoopGear.name; "" = none
+    float pos[3];    // finite, |x| < 5
+    int16_t rot[4];  // (102) the item's rotation in box space: quaternion x y z w * 32767; all 0 = upright
 } CoopHeldItem;
 
 // (66) HashId and lock serial name the frozen object in the sender's area.
@@ -286,15 +288,28 @@ enum { COOP_TINT_NONE, COOP_TINT_RED, COOP_TINT_BLUE, COOP_TINT_GREEN, COOP_TINT
        COOP_TINT_BLACK, COOP_TINT_WHITE, COOP_TINT_COUNT };
 void coop_net_set_tint(int tint);         // ours
 int coop_net_player_tint(int pid);        // that player's (0 unknown / none)
+// (104, LOOK) A player's look: 0 Link, 1 the mods' look (SWMM, e.g. Linkle; Options > Co-op "Your look"), sent in the
+// name list beside the tunic colour. Ours is what this game loaded (fs_coop_look_active), not the menu's next choice.
+void coop_net_set_look(int look);
+int coop_net_player_look(int pid);
 // (ENEMYHP) Enemy life percent added per extra player (0 off, max COOP_ENEMY_HP_MAX). The host decides: set ours (the
 // menu / settings); read the one in force: ours when hosting or solo, the host's as a guest (-1 until heard).
 #define COOP_ENEMY_HP_MAX 400
 void coop_net_set_enemy_hp(int per);
 int coop_net_enemy_hp(void);
+// (103, REVIVE) What happens when a player's Link dies (Options > Co-op "When a player dies"): the host decides, like
+// the enemy life. Read: ours when hosting or solo, the host's as a guest (-1 until heard).
+enum { COOP_REVIVE_OFF, COOP_REVIVE_WINDOW, COOP_REVIVE_SHARED, COOP_REVIVE_MODES };
+void coop_net_set_revive(int mode);
+int coop_net_revive(void);
 bool coop_net_player_name(int pid, char *out, size_t cap);  // that player's name; false: none known
+// Detailed co-op log (names, every animation change, map arrows...): on in developer runs (SAVAGEWIND_CONTROL set) or
+// with SAVAGEWIND_COOP_LOG=detail. Off for players: their log is shared in bug reports, so it never names anyone.
+bool coop_log_detail(void);
+static inline const char *coop_log_name(const char *name) { return coop_log_detail() ? name : "(name hidden)"; }
 // (coop-looks) Names above the other players' heads: the game thread places them (coop/looks.inc), the overlay
 // (ui/menu.mm) draws them. x, y: in the window, 0..1; alpha 0..1; size: a scale (1 near).
-typedef struct { float x, y, alpha, size, aspect; int tint; char name[COOP_NAME_LEN]; } CoopNameTag;  // (aspect: the game image's)
+typedef struct { float x, y, alpha, size, aspect; int tint; bool talking; char name[COOP_NAME_LEN + 24]; } CoopNameTag;  // (103: + " - hold A (30)"; 105: talking)  // (aspect: the game image's)
 int coop_name_tags(CoopNameTag *out, int max);  // the tags to draw now (0: none)
 // (coop-mapmark) The other players as arrows on our map (coop/mapmark.inc places them, ui/menu.mm draws them). x, y:
 // the game's UI layout (1280x720, origin at the centre, y up); angle: radians, counter-clockwise from "up"; size:
@@ -390,6 +405,10 @@ bool coop_net_is_host(void);  // started without SAVAGEWIND_COOP_PEER: this side
 #define COOP_ENEMY_FROZEN (1u << 17)
 #define COOP_ENEMY_SHOCKED (1u << 18)
 #define COOP_ENEMY_ELEM_MASK (COOP_ENEMY_BURNING | COOP_ENEMY_FROZEN | COOP_ENEMY_SHOCKED)
+// (issue #5, STALRESET) a Stal body here was reset by the game (removed while alive and made again buried at its spawn
+// spot, e.g. its head died with another body) while the other side's was up: the other side's dies too. A new bit in
+// an existing field: older peers ignore it.
+#define COOP_ENEMY_STALRESET (1u << 19)
 #define COOP_ENEMY_ELEM_FRESH_NS 750000000ull
 uint32_t coop_net_remote_enemy_elem(uint32_t hash);
 // (58, host only: never on the wire) In the host's own entries (coop_net_set_enemies): which player runs the enemy
@@ -713,6 +732,19 @@ bool coop_beam_ok(const CoopBeam *e);  // (the receiver's validation; tests)
 // sword, bow, shield, pot, star, chest, skull, leaf, gem) or a coloured pin (No 37..41, one per colour). The other
 // games place / remove the same marker on their map (a pin of that colour moves there). Which ones are sent is the
 // sender's Options > Co-op "Shared map markers" (off / pins only / all).
+// (103, REVIVE) A downed player (runtime/coop/downed.inc): DOWNED (the sender lies at pos, can be revived for
+// `seconds`), UP (the sender stands again / no longer downed), REVIVE (the sender revives player `target`), DIE (the
+// sender asks every player to die with it: shared fate, or a revive window that ran out).
+#define COOP_EV_REVIVE 39
+enum { COOP_REVIVE_EV_DOWNED = 1, COOP_REVIVE_EV_UP, COOP_REVIVE_EV_REVIVE, COOP_REVIVE_EV_DIE };
+typedef struct {
+    uint8_t what;     // COOP_REVIVE_EV_*
+    uint8_t target;   // REVIVE: the player revived (< COOP_MAX_PLAYERS); else 0
+    uint8_t seconds;  // DOWNED: seconds left to revive (1..60); else 0
+    uint8_t pad;      // 0
+    float pos[3];     // the sender's Link; finite, |x| <= 10000
+} CoopRevive;
+bool coop_revive_ok(const CoopRevive *e);  // (the receiver's validation; tests)
 #define COOP_EV_MAPMARK 34
 enum { COOP_MAPMARK_ADD = 1, COOP_MAPMARK_DEL = 2 };
 typedef struct {
@@ -740,6 +772,7 @@ typedef struct {
     int32_t life;    // weapons: durability (-1: the item's default), -1..10000000
     uint8_t flags, pad[3];  // (34) COOP_DROP_F_* only; pad 0
     char name[COOP_DROP_NAME];  // actor name: Weapon_* / Item_* / Obj_*, letters/digits/_ only, NUL-terminated
+    float vel[3];    // (102) MOVING: its speed when sent (m/s, finite, |x| <= 60; the copy flies on with it), else 0
 } CoopDrop;
 // (protocol 34) A drop is sent as soon as it leaves the dropper's Link (dropped from the menu while the menu is still
 // open, put down from the hands, thrown): MOVING = it was not at rest yet (the copy falls with its own physics). When
@@ -890,3 +923,9 @@ bool coop_net_send_event_to(int pid, uint16_t type, const void *data, int len);
 // (60) Host: player state / AS tree / ragdoll pose relayed to a guest far from their sender (another area, or farther
 // than COOP_RELAY_FAR_M) at a lower rate (state 10 a second, tree and pose 4). SAVAGEWIND_COOP_RELAYRATE=0: always all.
 #define COOP_RELAY_FAR_M 200.0f
+
+// (protocol 105, coop-voice) Proximity voice chat: unreliable 20 ms Opus frames over the co-op UDP link ("SWCS").
+#define COOP_VOICE_MAX_BYTES 160
+#define COOP_VOICE_F_END 1u  // end-of-talkspurt marker (len may be 0)
+bool coop_net_send_voice(const uint8_t *opus, int len, uint32_t seq, uint8_t flags);
+bool coop_net_pop_voice(int *origin, uint32_t *seq, uint8_t *flags, uint8_t out[COOP_VOICE_MAX_BYTES], int *len);

@@ -54,6 +54,22 @@ static bool menudrop_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_MENUDROP");
     return on;
 }
+// (102, DROPVEL; Reddit play report 2026-11-28: "thrown items should show while flying") SAVAGEWIND_COOP_DROPVEL=0: a
+// moving drop is sent without its speed (the copy falls straight down where it was, as before).
+static bool dropvel_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPVEL");
+    return on;
+}
+// (2026-11-28, THROWFIX) Prefer rigid body linear velocity, never send 0-vel on creation frame, poll pouch immediately
+// for unconfirmed flying throws, clamp velocity, and place the copy at kick_pos when kicking it.
+// SAVAGEWIND_COOP_THROWFIX=0: off (old 102 behaviour).
+#define DROP_VEL_MAX 26.0f
+static bool throwfix_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_THROWFIX");
+    return on;
+}
 static bool dropearly_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPEARLY");
@@ -86,6 +102,12 @@ struct Drop {
     int32_t base;              // our pouch count of the name before a pick-up could happen
     uint32_t area;
     float pos[3];
+    float vel[3];              // (102) ours: its speed (m/s)
+    int vel_samples;           // (THROWFIX) frames of valid velocity sampled since drop_new
+    bool vel_rb;               // (THROWFIX) vel came from the rigid body directly
+    float kick[3];             // (102) a copy sent while still flying: the speed to give it once its body exists
+    float kick_pos[3];         // (THROWFIX) where the original was when sent (placed there at kick)
+    uint64_t kick_until_ns;    // (102) ... tried until then (0: none)
     uint64_t made_ns, moved_ns, gone_ns, frame_ns;
     char name[COOP_DROP_NAME];
 };
@@ -602,8 +624,9 @@ static bool drop_copy_move(Cpu *c, struct Drop *d, const float to[3], const char
         guest_call(c, A_RB_SET_POSITION);
         *c = saved;
         rb_set_linvel(c, rb, zero);
-        LOG("[coop] drops: the shared %s (id %08x) moved %.1f m to where it lies in the other game (%s, physics body)\n",
-            d->name, d->id, sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]), how);
+        LOG("[coop] drops: the shared %s (id %08x) moved %.1f m (%.1f %.1f %.1f -> %.1f %.1f %.1f) to where it lies in the other game (%s, physics body)\n",
+            d->name, d->id, sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]),
+            p[0], p[1], p[2], to[0], to[1], to[2], how);
     } else {
         float at[3] = {to[0], to[1] + 0.3f, to[2]};
         uint64_t a = spawn_now(c, d->name, at);
@@ -789,16 +812,59 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         if (drop_hold_n < (int)(sizeof drop_hold_q / sizeof *drop_hold_q)) drop_hold_q[drop_hold_n++] = e;
         return;
     }
-    float at[3] = {e.pos[0], e.pos[1] + 0.3f, e.pos[2]};
+    float sp = sqrtf(e.vel[0] * e.vel[0] + e.vel[1] * e.vel[1] + e.vel[2] * e.vel[2]);
+    bool fly = (e.flags & COOP_DROP_F_MOVING) && sp > 1.0f;  // (102) thrown: made where it is, then given its speed
+    float at[3] = {e.pos[0], e.pos[1] + (fly ? 0.0f : 0.3f), e.pos[2]};
     uint64_t a = spawn_now(c, e.name, at);
     if (!a) { LOG("[coop] drops: the other player dropped %s: the game refused to make it here\n", e.name); return; }
     struct Drop *x = drop_new(a, e.name, false, now);
     x->id = e.id, x->confirmed = x->sent = true;
+    if (fly) {
+        memcpy(x->kick, e.vel, 12);
+        memcpy(x->kick_pos, e.pos, 12);
+        x->kick_until_ns = now + 1000000000ull;
+    }
     if (!strncmp(e.name, "Weapon_", 7) && e.life >= 0) x->life_want = e.life;
     LOG("[coop] drops: the other player dropped %s (id %08x, durability %d%s): made here at %.1f %.1f %.1f (actor %llx, "
         "%.0f m from us)\n", e.name, e.id, e.life,
         e.flags & COOP_DROP_F_UPDATE ? ", resting there" : e.flags & COOP_DROP_F_MOVING ? ", still falling there" : "", at[0],
         at[1], at[2], (unsigned long long)a, d);
+}
+
+// (102) A copy made while the original was still flying: once the game has made its physics body (a few frames after
+// spawn_now), it gets the original's speed and flies the same arc (the update at rest corrects where it lands).
+static void drop_kick(Cpu *c, struct Drop *d, uint64_t now) {
+    if (now > d->kick_until_ns) {
+        LOG("[coop] drops: the shared %s (id %08x) got no physics body in time: not thrown on\n", d->name, d->id);
+        d->kick_until_ns = 0;
+        return;
+    }
+    bool fast = objects_fast_only;
+    objects_fast_only = false;
+    uint64_t rb = actor_rb(d->actor);
+    objects_fast_only = fast;
+    if (!in_guest(rb) || !in_guest(LD64(rb + 0x78))) return;
+    if (LD32(rb + 0x68) & 0x80000) rb_fix(c, rb, false);
+    if (throwfix_on()) {
+        uint64_t body = LD64(rb + 0x78);
+        if (!rb_mem) rb_mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+        if (in_guest(body) && rb_mem) {
+            float cur[3], bp[3];
+            drop_read_pos(d->actor, cur);
+            memcpy(bp, (const void *)(uintptr_t)(body + 0x1a0), 12);
+            for (int k = 0; k < 3; k++) bp[k] += d->kick_pos[k] - cur[k];
+            memcpy((void *)(uintptr_t)(rb_mem + 0x50), bp, 12);
+            Cpu saved = *c;
+            c->x[0] = rb; c->x[1] = rb_mem + 0x50; c->x[2] = 1;
+            guest_call(c, A_RB_SET_POSITION);
+            *c = saved;
+        }
+    }
+    rb_set_linvel(c, rb, d->kick);
+    d->moved_ns = now, d->resting = false;
+    LOG("[coop] drops: the shared %s (id %08x) thrown on at %.1f %.1f %.1f m/s\n", d->name, d->id, d->kick[0],
+        d->kick[1], d->kick[2]);
+    d->kick_until_ns = 0;
 }
 
 // Did a pick-up of a shared drop just bring this into our pouch? (gate.inc's pouch diff then leaves it alone.)
@@ -847,8 +913,15 @@ static void drops_frame(Cpu *c) {
     drop_held_note(now);
     bool paused = local_paused(), polled = false;
     drops_race_frame(c, now, paused);
-    if (now >= poll_ns) {
-        poll_ns = now + 250000000ull;
+    bool need_throw_poll = false;
+    if (throwfix_on())
+        for (int i = 0; i < drop_n; i++)
+            if (drops[i].ours && drops[i].flying && !drops[i].confirmed && now - drops[i].made_ns < 1000000000ull) {
+                need_throw_poll = true;
+                break;
+            }
+    if (now >= poll_ns || need_throw_poll) {
+        if (now >= poll_ns) poll_ns = now + 250000000ull;
         drops_pouch_poll(now);
         if (drop_pending_n) drops_pending_frame(c, now);
         polled = true;
@@ -882,7 +955,46 @@ static void drops_frame(Cpu *c) {
         if (d->kill_later) continue;
         if (alive) {
             if (d->ours) drops_throw_hit(d, prev, p, v);
+            bool got_rb_vel = false;
+            if (d->ours && throwfix_on()) {
+                bool fast = objects_fast_only;
+                objects_fast_only = false;
+                uint64_t rb = actor_rb(d->actor);
+                objects_fast_only = fast;
+                float rv[3];
+                if (rb && rb_get_linvel(c, rb, rv)) {
+                    float rsp = sqrtf(rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2]);
+                    if (rsp > 0.1f || d->vel_samples > 0) {
+                        memcpy(d->vel, rv, 12);
+                        d->vel_rb = true;
+                        d->vel_samples++;
+                        got_rb_vel = true;
+                    }
+                }
+            }
+            if (!got_rb_vel) {
+                if (throwfix_on()) {
+                    if (dt >= 0.012f && dt < 0.2f) {
+                        for (int k = 0; k < 3; k++) d->vel[k] = (p[k] - prev[k]) / dt;
+                        d->vel_samples++;
+                    } else if (dt >= 0.2f) {
+                        memset(d->vel, 0, sizeof d->vel);
+                    }
+                } else {
+                    if (dt > 0.005f && dt < 0.2f)
+                        for (int k = 0; k < 3; k++) d->vel[k] = (p[k] - prev[k]) / dt;
+                    else memset(d->vel, 0, sizeof d->vel);
+                }
+            }
+            if (throwfix_on()) {
+                float sp = sqrtf(d->vel[0] * d->vel[0] + d->vel[1] * d->vel[1] + d->vel[2] * d->vel[2]);
+                if (sp > DROP_VEL_MAX) {
+                    float s = DROP_VEL_MAX / sp;
+                    for (int k = 0; k < 3; k++) d->vel[k] *= s;
+                }
+            }
             memcpy(d->pos, p, 12);
+            if (d->kick_until_ns) drop_kick(c, d, now);
             if (v > 0.3f) d->moved_ns = now, d->resting = false;
             else if (now - d->moved_ns > DROP_REST_NS) d->resting = true, d->flying = false;
         }
@@ -978,6 +1090,11 @@ static void drops_frame(Cpu *c) {
         bool early = dropearly_on();
         float off_m = early && p[1] < me[1] + 0.6f ? GEAR_NEAR_M : 0.8f;  // (on the ground at Link's feet: not on him)
         bool may = d->ours && (d->confirmed || (early && d->menu)) && (d->resting || early) && bone_d > off_m;
+        if (throwfix_on() && may && !d->sent && !paused && !d->resting && !d->menu) {
+            // Wait 3 frames (~50 ms) so a thrown weapon has left Link's arm-swing arc and is in free ballistic flight
+            bool vel_ready = d->vel_samples >= 3;
+            if (!vel_ready && now - d->made_ns < 100000000ull) may = false;
+        }
         bool send_new = may && !d->sent, send_upd = false;
         if (may && d->sent && early && d->resting && !paused && d->updates < DROP_UPDATES_MAX)
             send_upd = d->sent_moving || dist3(d->sent_pos, p) > 1.0f;
@@ -992,6 +1109,8 @@ static void drops_frame(Cpu *c) {
             e.life = !strncmp(d->name, "Weapon_", 7) ? (int32_t)LD32(d->actor + DROP_LIFE_OFS) : -1;
             if (e.life < -1 || e.life > 10000000) e.life = -1;
             e.flags = send_upd ? COOP_DROP_F_UPDATE : d->resting && !paused ? 0 : COOP_DROP_F_MOVING;
+            if ((e.flags & COOP_DROP_F_MOVING) && !paused && dropvel_on())  // (102) the copy flies on with it
+                for (int k = 0; k < 3; k++) e.vel[k] = isfinite(d->vel[k]) ? fmaxf(-60.0f, fminf(60.0f, d->vel[k])) : 0;
             snprintf(e.name, sizeof e.name, "%s", d->name);
             bool ok = coop_net_send_event(COOP_EV_DROP, &e, sizeof e);
             if (ok) {
@@ -1003,10 +1122,11 @@ static void drops_frame(Cpu *c) {
                 LOG("[coop] drops: our %s (id %08x) came to rest at %.1f %.1f %.1f: %s\n", d->name, d->id, p[0], p[1], p[2],
                     ok ? "told them (update)" : "update NOT sent (queue full)");
             else
-                LOG("[coop] drops: our %s (id %08x, durability %d) %s at %.1f %.1f %.1f, %.0f m from the other player: %s\n",
+                LOG("[coop] drops: our %s (id %08x, durability %d) %s at %.1f %.1f %.1f (vel %.1f %.1f %.1f m/s%s), %.0f m from the other player: %s\n",
                     d->name, d->id, e.life,
                     d->menu && paused ? "dropped from the menu (still open), hangs" : e.flags ? "left our Link, now" : "lies",
-                    p[0], p[1], p[2], dist3(partner, p), ok ? "told them" : "NOT sent (queue full)");
+                    p[0], p[1], p[2], e.vel[0], e.vel[1], e.vel[2], d->vel_rb ? " rb" : "", dist3(partner, p),
+                    ok ? "told them" : "NOT sent (queue full)");
         }
     }
 }

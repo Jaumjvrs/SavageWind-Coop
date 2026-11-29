@@ -8,6 +8,100 @@ static uint64_t player_pos(float p[3]) {
 
 static void cmd_coop(int argc, char **argv, ControlReply *r) {
     const char *usage = "Usage: coop spawn|spawnsync|preload <actor> [x y z] | outfit | armor <name> | despawn | status";
+    if (argc >= 3 && !strcmp(argv[1], "menu")) {
+        extern void menu_open_page(int id);
+        extern void menu_test_close(void);
+        extern void vk_request_window_shot(const char *path);
+        if (!strcmp(argv[2], "close")) menu_test_close();
+        else if (!strcmp(argv[2], "shot") && argc >= 4) vk_request_window_shot(argv[3]);
+        else menu_open_page(atoi(argv[2]));
+        control_field_str(r, "menu", argv[2]);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "voice")) {  // (105, dev) coop voice stats|on|off|mode|range|vol|inject|record
+        if (!strcmp(argv[2], "on")) {
+            g_settings.coop_voice = true;
+            control_field_bool(r, "voice", true);
+            return;
+        }
+        if (!strcmp(argv[2], "off")) {
+            g_settings.coop_voice = false;
+            control_field_bool(r, "voice", false);
+            return;
+        }
+        if (!strcmp(argv[2], "mode") && argc >= 4) {
+            int m = atoi(argv[3]);
+            if (m != 0 && m != 1) { control_fail(r, "coop voice mode <0|1>"); return; }
+            g_settings.coop_voice_mode = m;
+            control_field_int(r, "mode", m);
+            return;
+        }
+        if (!strcmp(argv[2], "range") && argc >= 4) {
+            int rg = atoi(argv[3]);
+            if (rg < 0 || rg >= COOP_VOICE_RANGE_COUNT) { control_fail(r, "coop voice range <0..3>"); return; }
+            g_settings.coop_voice_range = rg;
+            control_field_int(r, "range", rg);
+            return;
+        }
+        if (!strcmp(argv[2], "vol") && argc >= 4) {
+            int v = atoi(argv[3]);
+            if (v < 0 || v > 200) { control_fail(r, "coop voice vol <0..200>"); return; }
+            g_settings.coop_voice_volume = v;
+            control_field_int(r, "vol", v);
+            return;
+        }
+        if (!strcmp(argv[2], "inject") && argc >= 4) {
+            if (!strcmp(argv[3], "tone")) {
+                float hz = argc >= 5 ? (float)atof(argv[4]) : 440.0f;
+                int ms = argc >= 6 ? atoi(argv[5]) : 1500;
+                bool ok = coop_voice_inject_tone(hz, ms);
+                control_field_bool(r, "injected", ok);
+                return;
+            }
+            if (!strcmp(argv[3], "wav") && argc >= 5) {
+                bool ok = coop_voice_inject_wav(argv[4]);
+                control_field_bool(r, "injected", ok);
+                return;
+            }
+            control_fail(r, "coop voice inject tone [hz] [ms] | wav <path>");
+            return;
+        }
+        if (!strcmp(argv[2], "record") && argc >= 4) {
+            if (!strcmp(argv[3], "stop")) {
+                coop_voice_record_stop();
+                control_field_str(r, "record", "stopped");
+                return;
+            }
+            bool ok = coop_voice_record_start(argv[3]);
+            control_field_bool(r, "recording", ok);
+            return;
+        }
+        if (!strcmp(argv[2], "stats")) {
+            CoopVoiceStats s;
+            coop_voice_get_stats(&s);
+            control_field_bool(r, "enabled", s.enabled);
+            control_field_bool(r, "env_allowed", s.env_allowed);
+            control_field_bool(r, "capture_open", s.capture_open);
+            control_field_bool(r, "playback_open", s.playback_open);
+            control_field_bool(r, "local_talking", s.local_talking);
+            control_field_int(r, "tx_packets", (int)s.tx_packets);
+            control_field_int(r, "rx_packets", (int)s.rx_packets);
+            control_field_int(r, "rx_decoded", (int)s.rx_decoded);
+            control_field_int(r, "rx_plc", (int)s.rx_plc);
+            control_field_int(r, "rx_dropped", (int)s.rx_dropped);
+            control_field_int(r, "rec_frames", (int)s.rec_frames);
+            control_field_num(r, "last_gain", s.last_gain);
+            control_field_num(r, "last_dist", s.last_dist);
+            control_field_num(r, "mix_rms", s.mix_rms);
+            control_field_num(r, "mix_peak", s.mix_peak);
+            control_text(r, "voice: en=%d cap=%d play=%d tx=%u rx=%u dec=%u plc=%u drop=%u gain=%.3f dist=%.1f rms=%.4f",
+                         s.enabled, s.capture_open, s.playback_open, s.tx_packets, s.rx_packets, s.rx_decoded,
+                         s.rx_plc, s.rx_dropped, s.last_gain, s.last_dist, s.mix_rms);
+            return;
+        }
+        control_fail(r, "coop voice stats | on | off | mode <0|1> | range <0..3> | vol <0..200> | inject tone [hz] [ms] | inject wav <path> | record <path|stop>");
+        return;
+    }
     if (argc >= 2 && !strcmp(argv[1], "split")) {
         if (argc == 3 && !strcmp(argv[2], "status")) {
             control_field_int(r, "pid", coop_split_pid());
@@ -896,6 +990,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 3 && !strcmp(argv[1], "giveback")) {  // (dev) drops.inc race: give one <name> back from our pouch
         snprintf(drop_giveback_dev, sizeof drop_giveback_dev, "%s", argv[2]);
         control_field_str(r, "state", "queued (see the log: [coop] drops: ... gave our ... back)");
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "downed") && !strcmp(argv[2], "mode")) {  // (dev, 103) "When a player dies"
+        dn.dev_mode = atoi(argv[3]);  // (0 Game Over, 1 revive window, 2 shared fate; not saved)
+        control_field_str(r, "state", "queued (see the log: [coop] downed: ...)");
+        return;
+    }
+    if (argc == 2 && !strcmp(argv[1], "report")) {  // (dev) Options > Problem report's zip, for test_logs.sh
+        extern const char *problem_report_make(void);
+        control_field_str(r, "state", problem_report_make());
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "drops")) {  // the shared dropped items (drops.inc), to the log

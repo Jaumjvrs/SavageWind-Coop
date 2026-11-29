@@ -187,6 +187,13 @@ static struct Enemy {
     uint64_t look_vt, look_o;  // (ENEMYLOOK) follower: its actor's vtable and look-at object when it began to follow
     bool mtx_follow;       // (MTXPOS) follower: no body found, the copy is moved by its actor matrices
     float mtx_off[3];      // (MTXPOS) follower with a body: its body position minus its matrix position
+    char own_log_as[24];   // (issue #5) a Stal body/head we run: its last AS written to the log
+    uint64_t stalhit_ns;   // (issue #5, STALHIT) a following Stal body got the partner's hit: its own AI runs a while
+    uint64_t gone_ns;      // (STALRESET) when our copy went while alive, the other side's up (0: not like that)
+    float gone_pos[3];     // (STALRESET) where it went
+    uint64_t stalreset_ns; // (STALRESET) when our copy came back reset (buried) that way: flag sent a while
+    uint64_t stalkill_ns;  // (STALRESET/STALNIGHT) when ours was last killed for the other side's reset / Die
+    uint64_t stal_keep_last_ns;  // (STALNIGHT) last frame STALFATE kept life > 0 on a following copy (anti-loop)
     char name[48];
 } enemies[ENEMY_TABLE];
 static int enemy_count;
@@ -307,6 +314,14 @@ static bool stalhead_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_STALHEAD", &c);
 }
+// (2026-11-28, STALNIGHT) Run-time night Stalkoblins: share heads for run-time bodies too, despawn a run-time copy
+// when the owner's dies for good (and rate-limit STALFATE life=0), stop the per-frame own-damage loop on following
+// copies, and suppress guest ambient night-spawn Stal packs when near the host. SAVAGEWIND_COOP_STALNIGHT=0: off.
+#define STAL_HOST_R 60.0f
+static bool stalnight_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALNIGHT", &c);
+}
 static bool stal_head_name(const char *n) {
     size_t l = strlen(n);
     return l > 5 && !strcmp(n + l - 5, "_Head") && strstr(n, "_Bone");
@@ -324,7 +339,7 @@ static uint32_t stal_head_pair(uint64_t a, const char *name) {
     float bd = STALHEAD_R;
     for (int i = 0; i < enemy_count; i++) {
         struct Enemy *b = &enemies[i];
-        if (b->spawned || !b->actor || strncmp(b->name, name, bl) || b->name[bl] || !enemy_alive(b)) continue;
+        if ((!stalnight_on() && b->spawned) || !b->actor || strncmp(b->name, name, bl) || b->name[bl] || !enemy_alive(b)) continue;
         uint32_t id = stal_head_id(b->hash);
         bool taken = false;
         for (int k = 0; k < enemy_count && !taken; k++)
@@ -375,6 +390,15 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
         e->own_base = e->own, e->remote_base = remote;
         LOG("[coop] enemy %s %u got up again as a new copy: a new life\n", e->name, e->hash);
     }
+    // (STALRESET) made again within 3 s of going while alive, over 6 m away: the game reset it here (buried at its
+    // spawn spot; a body pulling itself together where it fell is not that)
+    float gq[3];
+    if (e->gone_ns && e->seen_ns - e->gone_ns < 3000000000ull && actor_dist(a, e->gone_pos, gq) > 6.0f) {
+        e->stalreset_ns = e->seen_ns;
+        LOG("[coop] enemy %s %u: reset here by the game while the other side's is up: the other side's dies too\n",
+            e->name, e->hash);
+    }
+    e->gone_ns = 0;
     LOG("[coop] enemy %s %u attached: life %d/%d, own damage %u\n", e->name, e->hash, life, e->base, e->own);
 }
 
@@ -793,7 +817,8 @@ static bool warm_on(void) {
 // game's own AI raised it, while the other side's fought. When the other side's is up (any AS but an UnderGround* one)
 // and ours has no body: ours plays its rise (UnderGroundAppear), again every 4 s while it has no body - whoever runs
 // it (second playtest: one try right after loading did nothing, and a fight hand-over to the buried side stopped the
-// tries). Then it follows (or runs) once its body is there. SAVAGEWIND_COOP_STALRISE=0: off.
+// tries). (issue #5) Not when the other side's digs itself in (GroundEscape: a Stalkoblin that cannot reach the
+// player goes back underground and comes up elsewhere; it had made ours climb straight out again). Then it follows (or runs) once its body is there. SAVAGEWIND_COOP_STALRISE=0: off.
 static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     static int rise_c = -1;
     if (!strstr(e->name, "_Bone") || strstr(e->name, "_Head") || !env_on("SAVAGEWIND_COOP_STALRISE", &rise_c)) return;
@@ -802,22 +827,35 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
         e->rise_n = 0;
         return;
     }
+    // (issue #5, fight test 2026-11-28: a new buried copy was made to rise in its very first frame, before its own AI
+    // had ever run, and stood at its spawn spot in UnderGroundAppear for minutes.) STALWAIT: a new copy's own AI runs
+    // first (3 s). SAVAGEWIND_COOP_STALWAIT=0: off.
+    static int wait_c = -1;
+    if (now - e->born_ns < 3000000000ull && env_on("SAVAGEWIND_COOP_STALWAIT", &wait_c)) return;
     float p[3], rot[4];
     double age = 99;
     char as[32];
     if (!(coop_net_remote_enemy_pos(e->hash, p, rot, &age, as, sizeof as) && age < ENEMY_FOLLOW_MAX_AGE) || !as[0] ||
-        !strncmp(as, "UnderGround", 11) || now - e->rise_ns < 4000000000ull || !local_in_world())
+        !strncmp(as, "UnderGround", 11) || !strcmp(as, "GroundEscape") || !strcmp(as, "Die") || now - e->rise_ns < 4000000000ull ||
+        !local_in_world())
         return;
     char cur[64];
     player_as_name(c, e->actor, cur, sizeof cur);
     // (third playtest: 3 games at 20-40 fps, the rise takes longer than 4 s there, and each retry restarted it: never
     // up in 9 tries) While our rise still plays, let it finish; restart it only if it is stuck for 30 s.
-    if (!strcmp(cur, "UnderGroundAppear") && e->rise_n && now - e->rise_ns < 30000000000ull) return;
+    if ((!strcmp(cur, "UnderGroundAppear") || !strcmp(cur, "Unite")) && e->rise_n && now - e->rise_ns < 30000000000ull)
+        return;
     e->rise_ns = now, e->rise_n++;
-    play_anim(c, e->actor, "UnderGroundAppear", 0);
+    // (issue #5, STALUNITE) A body that fell apart (BlownOff) comes back here as a NEW, buried actor while the other
+    // side's pulls itself together where it fell (PreUnite / Unite): ours does the same instead of climbing out of the
+    // ground (players saw it vanish and rise again). SAVAGEWIND_COOP_STALUNITE=0: always the rise.
+    static int unite_c = -1;
+    bool unite = (!strcmp(as, "BlownOff") || !strcmp(as, "PreUnite") || !strcmp(as, "Unite")) &&
+                 env_on("SAVAGEWIND_COOP_STALUNITE", &unite_c);
+    play_anim(c, e->actor, unite ? "Unite" : "UnderGroundAppear", 0);
     if (e->rise_n <= 3 || e->rise_n % 15 == 0)
-        LOG("[coop] enemy %s %u: still underground here (AS %s) while the other side's is up (AS %s): rises (try %d, "
-            "%s)\n", e->name, e->hash, cur[0] ? cur : "-", as, e->rise_n, e->mine ? "we run it" : "the other side runs it");
+        LOG("[coop] enemy %s %u: still underground here (AS %s) while the other side's is up (AS %s): %s (try %d, "
+            "%s)\n", e->name, e->hash, cur[0] ? cur : "-", as, unite ? "pulls itself together" : "rises", e->rise_n, e->mine ? "we run it" : "the other side runs it");
 }
 
 static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
@@ -826,6 +864,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     char as[32];
     bool fresh = coop_net_remote_enemy_pos(e->hash, p, rot, &age, as, sizeof as) && age < ENEMY_FOLLOW_MAX_AGE;
     if (!fresh && life > 0 && e->spawned) return;  // (a copy has no AI of its own: it waits, or spawned_frame removes it)
+    if (e->stalhit_ns && plat_now_ns() - e->stalhit_ns < 4000000000ull) return;  // (STALHIT: the game breaks it here)
     if (!fresh || life <= 0) {  // (dead: the game's death may need the AI; let it run)
         if (e->following) {
             enemy_ai(e, true);

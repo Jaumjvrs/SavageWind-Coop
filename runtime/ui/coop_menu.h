@@ -39,6 +39,7 @@ int coop_menu_press(int id);                     // A on a button row: COOP_PRES
 bool coop_menu_lobby(void);                       // the network runs: Co-op shows the lobby
 bool coop_menu_tick(void);                        // (lobby open, each frame) true: time to redraw its rows
 const char *coop_menu_dish_notice(bool recent_only);
+void coop_menu_draw(float scale, bool in_game);   // (0.7.0 ImGui settings screen: menu.mm / launcher.mm)
 
 #ifdef __cplusplus
 }

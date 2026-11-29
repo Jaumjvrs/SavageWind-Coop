@@ -779,8 +779,210 @@ static void require_file(const wchar_t *path) {
     if (!is_file(path)) fail(L"A required co-op file is missing:\n%ls", path);
 }
 
-static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *romfs, Path overlay) {
-    Path local, script, stamp, tables, actor, sword;
+/* (2026-11-28) SWMM (github.com/ustruct/SWMM): its loader DLL sets SAVAGEWIND_ROMFS_OVERLAY to SWMM's merged mod
+   folder when the game starts, which used to replace the co-op folder (the other players then drew wrong). Now the
+   launcher reads SWMM's loader.ini, builds the co-op overlay on top of that folder (build_overlay.py --mods) and tells
+   the loader to leave the overlay alone (SWMM_MODS=0). SAVAGEWIND_COOP_MODS=0: ignore SWMM's mods;
+   SAVAGEWIND_COOP_SWMM_INI: another loader.ini (tests). */
+static BOOL swmm_mods(Path dir) {
+    *dir = 0;
+    wchar_t off[4];
+    if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODS", off, _countof(off)) == 1 && *off == L'0') return FALSE;
+    Path ini, appdata;
+    DWORD n = GetEnvironmentVariableW(L"SAVAGEWIND_COOP_SWMM_INI", ini, _countof(ini));
+    if (!n || n >= _countof(ini)) {
+        n = GetEnvironmentVariableW(L"APPDATA", appdata, _countof(appdata));
+        if (!n || n >= _countof(appdata)) return FALSE;
+        join(ini, appdata, L"SWMM\\loader.ini");
+    }
+    if (!is_file(ini)) return FALSE;
+    wchar_t *text = read_text(ini, 0);
+    if (!text) return FALSE;
+    BOOL enabled = TRUE;
+    for (wchar_t *line = text, *next; line && *line; line = next) {
+        next = wcschr(line, L'\n');
+        if (next) *next++ = 0;
+        wchar_t *eq = wcschr(line, L'=');
+        if (!eq) continue;
+        *eq = 0;
+        wchar_t *key = trim(line), *value = trim(eq + 1);
+        if (!_wcsicmp(key, L"enabled"))
+            enabled = !(!_wcsicmp(value, L"0") || !_wcsicmp(value, L"false") || !_wcsicmp(value, L"off") ||
+                        !_wcsicmp(value, L"no"));
+        else if (!_wcsicmp(key, L"overlay") && wcslen(value) < _countof(ini) - 1)
+            wcscpy(dir, value);
+    }
+    free(text);
+    size_t len = wcslen(dir);
+    while (len > 3 && (dir[len - 1] == L'\\' || dir[len - 1] == L'/')) dir[--len] = 0;
+    DWORD attr = *dir ? GetFileAttributesW(dir) : INVALID_FILE_ATTRIBUTES;
+    if (!enabled || attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        *dir = 0;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL modstab_ends_with_ci(const wchar_t *s, const wchar_t *suffix) {
+    size_t slen = wcslen(s), xlen = wcslen(suffix);
+    return slen > xlen && !_wcsicmp(s + slen - xlen, suffix);
+}
+
+static BOOL modstab_is_ignored_top(const wchar_t *name) {
+    if (!name || !*name) return FALSE;
+    if (!_wcsnicmp(name, L"readme", 6) || !_wcsnicmp(name, L"license", 7)) return TRUE;
+    if (!_wcsicmp(name, L"info.json") || !_wcsicmp(name, L"meta.json") ||
+        !_wcsicmp(name, L"rules.txt") || !_wcsicmp(name, L".ds_store") || !_wcsicmp(name, L"thumbs.db"))
+        return TRUE;
+    return modstab_ends_with_ci(name, L".md") || modstab_ends_with_ci(name, L".py") ||
+           modstab_ends_with_ci(name, L".bat") || modstab_ends_with_ci(name, L".sh") ||
+           modstab_ends_with_ci(name, L".ps1");
+}
+
+static BOOL modstab_find_romfs(const wchar_t *mod_dir, Path out) {
+    Path pattern;
+    join(pattern, mod_dir, L"*");
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(pattern, &f);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    wchar_t best_name[256] = {0};
+    Path best_path = {0};
+    int best_rank = -1;
+    do {
+        if (f.cFileName[0] == L'.') continue;
+        if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (_wcsicmp(f.cFileName, L"romfs") != 0) continue;
+        int rank = (!wcscmp(f.cFileName, L"romfs") || !wcscmp(f.cFileName, L"RomFS")) ? 2 : 1;
+        if (rank > best_rank || (rank == best_rank && wcscmp(f.cFileName, best_name) < 0)) {
+            best_rank = rank;
+            wcsncpy(best_name, f.cFileName, _countof(best_name) - 1);
+            best_name[_countof(best_name) - 1] = 0;
+            join(best_path, mod_dir, f.cFileName);
+        }
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+    if (best_rank < 0) return FALSE;
+    wcscpy(out, best_path);
+    return TRUE;
+}
+
+/* A fingerprint of a mod folder (each file's path, size, time, and layer order): the overlay is rebuilt when it changes. */
+static void mods_walk(const wchar_t *dir, size_t base, unsigned long long *hash, unsigned *files,
+                      int depth, BOOL skip_ignored_top, unsigned order_idx) {
+    if (depth > 24) return;
+    Path pattern;
+    join(pattern, dir, L"*");
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(pattern, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..")) continue;
+        if (order_idx > 0 && f.cFileName[0] == L'.') continue;
+        Path path;
+        join(path, dir, f.cFileName);
+        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                mods_walk(path, base, hash, files, depth + 1, skip_ignored_top, order_idx);
+            continue;
+        }
+        if (depth == 0 && skip_ignored_top && modstab_is_ignored_top(f.cFileName)) continue;
+        unsigned long long v[3] = {((unsigned long long)f.nFileSizeHigh << 32) | f.nFileSizeLow,
+                                   ((unsigned long long)f.ftLastWriteTime.dwHighDateTime << 32) |
+                                       f.ftLastWriteTime.dwLowDateTime,
+                                   (unsigned long long)order_idx};
+        /* FNV-1a over the relative path (case folded) and the size, time, and layer order; summed so listing order is free */
+        unsigned long long e = 1469598103934665603ull;
+        for (const wchar_t *c = path + base; *c; c++) e = (e ^ (unsigned long long)towlower(*c)) * 1099511628211ull;
+        int nv = order_idx > 0 ? 3 : 2;
+        for (int i = 0; i < nv; i++)
+            for (int b = 0; b < 8; b++) e = (e ^ ((v[i] >> (8 * b)) & 0xff)) * 1099511628211ull;
+        *hash += e;
+        ++*files;
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+
+static void modstab_hash_root(const wchar_t *root, unsigned long long *hash, unsigned *files,
+                              unsigned *mod_count, unsigned *order_idx) {
+    if (!root || !*root) return;
+    Path mods_dir, txt_path;
+    join(mods_dir, root, L"mods");
+    join(txt_path, root, L"mods.txt");
+    DWORD dattr = GetFileAttributesW(mods_dir);
+    if (dattr == INVALID_FILE_ATTRIBUTES || !(dattr & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (!is_file(txt_path)) return;
+    wchar_t *text = read_text(txt_path, 0);
+    if (!text) return;
+
+    enum { SEEN_CAP = 256 };
+    wchar_t (*seen)[256] = calloc(SEEN_CAP, sizeof *seen);
+    unsigned nseen = 0;
+    for (wchar_t *line = text, *next; line && *line; line = next) {
+        next = wcschr(line, L'\n');
+        if (next) *next++ = 0;
+        wchar_t *p = line;
+        while (*p == L' ' || *p == L'\t' || *p == L'\r') p++;
+        if (!*p || *p == L'#' || *p == L';') continue;
+        if ((p[0] != L'0' && p[0] != L'1') || (p[1] != L' ' && p[1] != L'\t')) continue;
+        BOOL enabled = p[0] == L'1';
+        wchar_t *id = trim(p + 2);
+        if (!*id || *id == L'.' || wcschr(id, L'/') || wcschr(id, L'\\') || wcslen(id) >= 256) continue;
+        BOOL dup = FALSE;
+        for (unsigned i = 0; i < nseen; i++) {
+            if (!wcscmp(seen[i], id)) { dup = TRUE; break; }
+        }
+        if (dup) continue;
+        if (seen && nseen < SEEN_CAP) wcscpy(seen[nseen++], id);
+        if (!enabled) continue;
+
+        Path mod_dir, host_dir;
+        join(mod_dir, mods_dir, id);
+        DWORD mattr = GetFileAttributesW(mod_dir);
+        if (mattr == INVALID_FILE_ATTRIBUTES || !(mattr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        BOOL skip_top = !modstab_find_romfs(mod_dir, host_dir);
+        if (skip_top) wcscpy(host_dir, mod_dir);
+
+        ++*order_idx;
+        unsigned long long oe = 1469598103934665603ull ^ (unsigned long long)(*order_idx);
+        for (const wchar_t *c = id; *c; c++) oe = (oe ^ (unsigned long long)towlower(*c)) * 1099511628211ull;
+        *hash += oe;
+        unsigned before = *files;
+        mods_walk(host_dir, wcslen(host_dir) + 1, hash, files, 0, skip_top, *order_idx);
+        if (*files > before) ++*mod_count;
+    }
+    free(seen);
+    free(text);
+}
+
+static void mods_state(const wchar_t *game, const wchar_t *data, Path mods, BOOL *has_modstab, wchar_t want[64]) {
+    *mods = 0;
+    *has_modstab = FALSE;
+    wcscpy(want, L"none");
+    wchar_t off[4];
+    if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODS", off, _countof(off)) == 1 && *off == L'0') return;
+    unsigned long long hash = 0;
+    unsigned files = 0, mod_count = 0, order_idx = 0;
+    if (swmm_mods(mods)) {
+        mods_walk(mods, wcslen(mods) + 1, &hash, &files, 0, FALSE, 0);
+        if (!files) *mods = 0;
+    }
+    BOOL modstab_off = GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODSTAB", off, _countof(off)) == 1 && *off == L'0';
+    if (!modstab_off) {
+        if (data && *data && _wcsicmp(data, game) != 0)
+            modstab_hash_root(data, &hash, &files, &mod_count, &order_idx);
+        modstab_hash_root(game, &hash, &files, &mod_count, &order_idx);
+        if (mod_count > 0) *has_modstab = TRUE;
+    }
+    if (files) swprintf(want, 64, L"%u-%016llx", files, hash);
+    else { *mods = 0; *has_modstab = FALSE; }
+}
+
+static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *game, const wchar_t *data,
+                            const wchar_t *romfs, Path overlay) {
+    Path local, script, stamp, tables, actor, sword, mods, mods_stamp;
+    wchar_t mods_want[64];
+    BOOL has_modstab = FALSE;
+    mods_state(game, data, mods, &has_modstab, mods_want);
     join(local, coop, L"local");
     join(overlay, local, L"overlay");
     join(script, coop, L"build_overlay.py");
@@ -790,8 +992,16 @@ static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *
     join(sword, overlay, L"Actor\\Pack\\Dm_CoopSword.sbactorpack");
     no_link(local, attributes(local));
     no_link(overlay, attributes(overlay));
+    join(mods_stamp, overlay, L"coop_mods_stamp.txt");
+    BOOL mods_current;
+    {
+        wchar_t *had = is_file(mods_stamp) ? read_text(mods_stamp, 0) : NULL;
+        /* (no stamp: an overlay from before mod support, built without mods) */
+        mods_current = had ? !_wcsicmp(trim(had), mods_want) : !wcscmp(mods_want, L"none");
+        free(had);
+    }
 
-    if (!current_stamp(script, stamp) || !is_file(tables) || !is_file(actor)) {
+    if (!current_stamp(script, stamp) || !is_file(tables) || !is_file(actor) || !mods_current) {
         Path python, log;
         join(python, coop, L"py\\python.exe");
         if (!is_file(python)) join(python, coop, L"tools-ext\\oead-venv\\Scripts\\python.exe");
@@ -803,9 +1013,25 @@ static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *
         if (exists(stamp) && !DeleteFileW(stamp)) file_error(L"reset the co-op setup version", stamp);
         join(log, local, L"overlay-setup.log");
         no_link(log, attributes(log));
-        wchar_t command[4 * _countof(local) + 64];
+        wchar_t command[8 * _countof(local) + 256];
         swprintf(command, _countof(command), L"\"%ls\" -I -X utf8 \"%ls\" --play --game \"%ls\" --out \"%ls\"",
                  python, script, romfs, overlay);
+        if (*mods) {
+            size_t used = wcslen(command);
+            swprintf(command + used, _countof(command) - used, L" --mods \"%ls\"", mods);
+        }
+        if (has_modstab) {
+            if (data && *data && _wcsicmp(data, game) != 0) {
+                size_t used = wcslen(command);
+                swprintf(command + used, _countof(command) - used, L" --mods-root \"%ls\"", data);
+            }
+            size_t used = wcslen(command);
+            swprintf(command + used, _countof(command) - used, L" --mods-root \"%ls\"", game);
+        }
+        if (*mods || has_modstab) {
+            size_t used = wcslen(command);
+            swprintf(command + used, _countof(command) - used, L" --mods-stamp %ls", mods_want);
+        }
         if (*test_log) message(setup_text, MB_ICONINFORMATION);
         HWND window = setup_window(inst);
         HANDLE out = child_log(log);
@@ -844,6 +1070,7 @@ static void game_environment(const wchar_t *dlls, const wchar_t *data, const wch
     set_env(L"SAVAGEWIND_GAME_LIB", library);
     set_env(L"SAVAGEWIND_NO_LAUNCHER", L"1");
     set_env(L"SAVAGEWIND_ROMFS_OVERLAY", overlay);
+    set_env(L"SWMM_MODS", L"0");  /* (SWMM's loader: keep our overlay; its mods are already in it, prepare_overlay) */
 
     DWORD length = GetEnvironmentVariableW(L"PATH", NULL, 0);
     size_t prefix = wcslen(dlls);
@@ -2192,12 +2419,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
     const wchar_t *dlls = choose_program(coop, game, exe, library);
     require_file(library);
     if (*test_log && env_one(L"SAVAGEWIND_COOP_LAUNCHER_TEST_NO_GAME")) {
+        Path mods;
+        wchar_t want[64];
+        BOOL has_modstab = FALSE;
+        mods_state(game, data, mods, &has_modstab, want);  /* (test_mods_launcher: SWMM + Mods-tab detection) */
+        updater_log(coop, "test: SWMM mods %ls, fingerprint %ls (modstab %ls)",
+                    *mods ? L"found" : L"none", want, has_modstab ? L"found" : L"none");
         updater_log(coop, "test: reached launch point, skipping game start");
         ReleaseMutex(mutex);
         CloseHandle(mutex);
         return 0;
     }
-    prepare_overlay(inst, coop, romfs, overlay);
+    prepare_overlay(inst, coop, game, data, romfs, overlay);
     migrate(coop, game);
     prepare_data(game, data, save, ini, fresh, exclusive);
     game_environment(dlls, data, save, ini, library, overlay);

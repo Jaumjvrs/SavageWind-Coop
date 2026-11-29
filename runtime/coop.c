@@ -24,6 +24,7 @@
 #include "coop_net.h"
 #include "coop_split.h"
 #include "coop_split_hud.h"
+#include "coop_voice.h"
 #include "framepace.h"
 #include "game_sites.h"
 #include "platform.h"
@@ -409,6 +410,16 @@ static void spawn_result(Cpu *c, const char *name, uint64_t actor) {
 // like the spawn hold (callers try again later). SAVAGEWIND_COOP_SPAWNGAP=0: off.
 #define SPAWN_GAP_NS 150000000ull
 static uint64_t spawn_gap_last;
+// Read-only check so callers (pup_need, bombs, shots, arrows) can wait cleanly for the 150 ms gap
+// without tripping a 2 s retry penalty or logging a false "could not create". SAVAGEWIND_COOP_PUPGAP=0: off.
+static bool spawn_gap_busy(const char *name) {
+    static int on = -1, pup = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNGAP") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNGAP"), "0"));
+    if (pup < 0) pup = !(getenv("SAVAGEWIND_COOP_PUPGAP") && !strcmp(getenv("SAVAGEWIND_COOP_PUPGAP"), "0"));
+    if (!on || !pup || strncmp(name, "Dm_Coop", 7)) return false;
+    uint64_t now = plat_now_ns();
+    return spawn_gap_last && now - spawn_gap_last < SPAWN_GAP_NS;
+}
 static bool spawn_gap_hold(const char *name) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNGAP") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNGAP"), "0"));
@@ -619,6 +630,8 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/wildlife.inc"
 #include "coop/splitaudio.inc"
 #include "coop/splithud.inc"  // (2026-11-27) split map: this game's player line for the empty quarter's map  // (2026-11-21) split screen player 2 on shared speakers: quiet near player 1
+extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
+#include "coop/downed.inc"  // (103, REVIVE) "When a player dies": Game Over / revive window / shared fate
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
@@ -633,6 +646,41 @@ void rt_coop_game_frame(void) {
     Cpu *gc = kernel_current_cpu();
     bool active = gc && coop_net_on() && code_matches();
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
+    {
+        float lpos[3] = {0}, cam_r[3] = {1, 0, 0};
+        bool inw = active && local_in_world() && player_pos(lpos);
+        char abuf[96] = {0};
+        uint32_t larea = inw ? local_area(abuf, sizeof abuf) : 0;
+        if (inw) {
+            float eye[3] = {0}, at[3] = {0};
+            if (freecam_game_view(eye, at)) {
+                float fx = at[0] - eye[0], fz = at[2] - eye[2];
+                float fl = sqrtf(fx * fx + fz * fz);
+                if (fl > 1e-4f) cam_r[0] = -fz / fl, cam_r[1] = 0.0f, cam_r[2] = fx / fl;
+            }
+        }
+        bool pv[COOP_MAX_PLAYERS] = {0};
+        uint32_t pa[COOP_MAX_PLAYERS] = {0};
+        float pp[COOP_MAX_PLAYERS][3] = {{0}};
+        if (active) {
+            uint32_t mask = coop_net_players(2.0);
+            for (int pid = 0; pid < COOP_MAX_PLAYERS; pid++) {
+                if (!(mask >> pid & 1)) continue;
+                coop_net_view(pid);
+                CoopState rs;
+                double age = 0;
+                if (coop_net_get_remote(&rs, &age) && age < 2.0 && (rs.flags & COOP_FLAG_IN_WORLD)) {
+                    pv[pid] = true;
+                    pa[pid] = rs.area;
+                    pp[pid][0] = rs.pos[0];
+                    pp[pid][1] = rs.pos[1];
+                    pp[pid][2] = rs.pos[2];
+                }
+            }
+            coop_net_view(-1);
+        }
+        coop_voice_update_spatial(inw, larea, lpos, cam_r, pv, pa, pp);
+    }
     if (active) {
         spawn_hold_frame(plat_now_ns());  // (first: no creations while an event / load runs, crash report 21)
         bloodmoon_frame(gc);
@@ -693,6 +741,7 @@ void rt_coop_game_frame(void) {
         castle_frame(gc);
         memories_frame(gc);
         rbscan_frame(gc);
+        downed_frame(gc);
         bodyfind_frame();
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)
         objects_frame(gc);

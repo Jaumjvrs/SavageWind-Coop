@@ -24,8 +24,11 @@
 #include <string>
 #include <vector>
 
+#include "imgui.h"
+
 #include "coop_menu.h"
 #include "i18n.h"
+#include "option_rows.h"
 #include "saves_tab.h"
 
 extern "C" {
@@ -33,6 +36,8 @@ extern "C" {
 #include "../coop_split.h"
 #include "../coop_upnp.h"
 #include "../coop_dish.h"
+#include "../coop_voice.h"
+#include "../input_bind.h"
 #include "../game_place.h"
 #include "../items.h"
 #include "../services/save_profiles.h"
@@ -46,9 +51,10 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_TINT, R_MARKS, R_EHP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_TINT, R_LOOK, R_MARKS, R_EHP, R_REVIVE, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_TINT_L, R_MARKS_L, R_EHP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_TINT_L, R_LOOK_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_REFRESH, R_LEAVE,
+    R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
     R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
     // (coop-menu) the sub-menu buttons of the two top pages (their rows: COOP_PAGE_ONLINE / SPLIT / OPTS / DISH)
@@ -87,16 +93,34 @@ const CoopMenuRow k_rows[] = {
 
     {R_NAMES, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Names above players", "Shows the other players' names above their heads."},
     {R_TINT, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Your tunic colour", "The colour the other players see your Link in."},
+    {R_LOOK, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Your look",
+     "Link, or the look your SWMM mods give Link (e.g. Linkle). The others see it if they have the same mods. Applies at the next start."},
     {R_MARKS, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Shared map markers",
      "Which markers you place on the map the others get too. Pins only: pins are shared, stamps stay yours."},
     {R_EHP, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Enemy life",
      "Host: enemies get this much more life for each extra player. Everyone uses the host's choice."},
+    {R_REVIVE, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "When a player dies",
+     "Host: Game Over as usual; a 30 s window where a partner holds A next to them to revive them (else everyone dies); or everyone dies together."},
     {R_NAMES_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Names above players", "Shows the other players' names above their heads."},
     {R_TINT_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Your tunic colour", "The colour the other players see your Link in."},
+    {R_LOOK_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Your look",
+     "Link, or the look your SWMM mods give Link (e.g. Linkle). The others see it if they have the same mods. Applies at the next start."},
     {R_MARKS_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Shared map markers",
      "Which markers you place on the map the others get too. Pins only: pins are shared, stamps stay yours."},
     {R_EHP_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Enemy life",
      "Host: enemies get this much more life for each extra player. Everyone uses the host's choice."},
+    {R_REVIVE_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "When a player dies",
+     "Host: Game Over as usual; a 30 s window where a partner holds A next to them to revive them (else everyone dies); or everyone dies together."},
+
+    {R_VOICE, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Voice chat",
+     "Talk with nearby co-op players. Off by default; no microphone is opened while off."},
+    {R_VOICE_MODE, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Talk mode", ""},
+    {R_VOICE_RANGE, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Voice range",
+     "How far away partners can be heard. Voices fade with distance and are silent past this range."},
+    {R_VOICE_VOL, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Voice volume",
+     "Volume of other players' voices."},
+    {R_VOICE_MIC, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Microphone",
+     "Recording device used for voice chat."},
 
     {R_SPLIT_LAYOUT, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Split-screen layout", ""},
     {R_SPLIT_PAD, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 controller", ""},
@@ -156,6 +180,27 @@ const char *const k_split_audio[SPLIT_AUDIO_COUNT] = {"Off", "Own device", "Shar
 char g_devices[24][128];
 int g_ndevices;
 char g_default_device[128];
+char g_mics[24][128];
+int g_nmics;
+const char *const k_voice_ranges[COOP_VOICE_RANGE_COUNT] = {"15 m", "30 m", "60 m", "Everywhere"};
+const int k_voice_vols[] = {0, 20, 40, 60, 80, 100, 120, 150, 200};
+const int VOICE_VOL_COUNT = (int)(sizeof k_voice_vols / sizeof k_voice_vols[0]);
+bool voice_row(int id) { return id >= R_VOICE && id <= R_VOICE_MIC; }
+int voice_vol_index(int v) {
+    int best = 5;
+    for (int i = 0; i < VOICE_VOL_COUNT; i++)
+        if (abs(k_voice_vols[i] - v) < abs(k_voice_vols[best] - v)) best = i;
+    return best;
+}
+int mic_index(void) {
+    if (!g_settings.coop_voice_mic[0]) return 0;  // Default
+    for (int i = 0; i < g_nmics; i++)
+        if (!strcmp(g_mics[i], g_settings.coop_voice_mic)) return i + 1;
+    return -1;
+}
+int mic_count(void) {
+    return 1 + g_nmics + (g_settings.coop_voice_mic[0] && mic_index() < 0 ? 1 : 0);
+}
 bool split_audio_allowed(void) {
     const char *v = getenv("SAVAGEWIND_COOP_SPLITAUDIO");
     return !(v && !strcmp(v, "0"));
@@ -163,6 +208,7 @@ bool split_audio_allowed(void) {
 void devices_update(void) {
     g_ndevices = split_audio_devices(g_devices, 24);
     if (!split_audio_default_name(g_default_device, sizeof g_default_device)) g_default_device[0] = 0;
+    g_nmics = coop_voice_mics(g_mics, 24);
 }
 // (2026-11-21 review) Windows names are "<kind> (<product>)": "Fones de ouvido (USB Headset)", "Alto-falantes
 // (Realtek(R) Audio)", "LG ULTRAGEAR (HD Audio Driver for Display Audio)". The full name did not fit the row; show the
@@ -209,6 +255,14 @@ int ehp_index(int per) {  // the nearest choice
         if (abs(k_ehp[i] - per) < abs(k_ehp[best] - per)) best = i;
     return best;
 }
+// (REVIVE) "When a player dies": settings coop_revive = COOP_REVIVE_* (the host's is sent to the guests)
+const char *const k_revive[3] = {"Game Over", "Revive window", "Shared fate"};
+bool revive_row(int id) { return id == R_REVIVE || id == R_REVIVE_L; }
+// (2026-11-28, LOOK) "Your look": settings coop_look (0 Link, 1 the mods' look); read by fs.c at the start
+extern "C" bool fs_coop_look_active(void);
+extern "C" bool fs_coop_look_available(void);
+const char *const k_looks[2] = {"Link", "Mod look"};
+bool look_row(int id) { return id == R_LOOK || id == R_LOOK_L; }
 const char *const k_tints[COOP_TINT_COUNT] = {"Default", "Red", "Blue", "Green", "Yellow", "Purple", "Black", "White"};
 const int DEFAULT_PORT = 47000;
 
@@ -316,9 +370,9 @@ extern "C" void coop_menu_setup(int max_choices) {
 }
 
 // (coop-menu) the Options and Split-screen sub-menus hold both the setup's rows and the lobby's: each shows its own
-static bool setup_variant(int id) { return (id >= R_NAMES && id <= R_EHP) || (id >= R_SPLIT_LAYOUT && id <= R_SPLIT_MAP); }
+static bool setup_variant(int id) { return (id >= R_NAMES && id <= R_REVIVE) || (id >= R_SPLIT_LAYOUT && id <= R_SPLIT_MAP); }
 static bool lobby_variant(int id) {
-    return (id >= R_NAMES_L && id <= R_EHP_L) || (id >= R_SPLIT_LAYOUT_L && id <= R_SPLIT_MAP_L);
+    return (id >= R_NAMES_L && id <= R_REVIVE_L) || (id >= R_SPLIT_LAYOUT_L && id <= R_SPLIT_MAP_L);
 }
 static bool split_menu_available(void) {
     const char *enabled = getenv("SAVAGEWIND_COOP_SPLITMENU");
@@ -379,6 +433,12 @@ extern "C" int coop_menu_count(int id) {
     if (id == R_NAMES || id == R_NAMES_L || id == R_UPNP) return 2;
     if (id == R_MARKS || id == R_MARKS_L) return 3;
     if (ehp_row(id)) return EHP_COUNT;
+    if (revive_row(id)) return 3;
+    if (look_row(id)) return 2;
+    if (id == R_VOICE || id == R_VOICE_MODE) return 2;
+    if (id == R_VOICE_RANGE) return COOP_VOICE_RANGE_COUNT;
+    if (id == R_VOICE_VOL) return VOICE_VOL_COUNT;
+    if (id == R_VOICE_MIC) return mic_count();
     return id == R_MODE ? 3 : 1;
 }
 
@@ -396,6 +456,16 @@ extern "C" int coop_menu_get(int id) {
     if (id == R_MARKS || id == R_MARKS_L) return g_settings.coop_sharemarks >= 0 && g_settings.coop_sharemarks <= 2 ? g_settings.coop_sharemarks : 1;
     if (id == R_TINT || id == R_TINT_L) return g_settings.coop_tint >= 0 && g_settings.coop_tint < COOP_TINT_COUNT ? g_settings.coop_tint : 0;
     if (ehp_row(id)) return ehp_index(ehp_guest() && coop_net_enemy_hp() >= 0 ? coop_net_enemy_hp() : g_settings.coop_enemyhp);
+    if (look_row(id)) return g_settings.coop_look == 1;
+    if (revive_row(id)) {
+        int v = ehp_guest() && coop_net_revive() >= 0 ? coop_net_revive() : g_settings.coop_revive;
+        return v >= 0 && v <= 2 ? v : 0;
+    }
+    if (id == R_VOICE) return g_settings.coop_voice ? 1 : 0;
+    if (id == R_VOICE_MODE) return g_settings.coop_voice_mode == COOP_VOICE_OPEN ? 1 : 0;
+    if (id == R_VOICE_RANGE) return g_settings.coop_voice_range >= 0 && g_settings.coop_voice_range < COOP_VOICE_RANGE_COUNT ? g_settings.coop_voice_range : 1;
+    if (id == R_VOICE_VOL) return voice_vol_index(g_settings.coop_voice_volume);
+    if (id == R_VOICE_MIC) { int k = mic_index(); return k >= 0 ? k : mic_count() - 1; }
     return 0;
 }
 
@@ -424,6 +494,17 @@ extern "C" void coop_menu_set(int id, int v) {
     if ((id == R_MARKS || id == R_MARKS_L) && v >= 0 && v <= 2) g_settings.coop_sharemarks = v;
     if ((id == R_TINT || id == R_TINT_L) && v >= 0 && v < COOP_TINT_COUNT) g_settings.coop_tint = v, coop_net_set_tint(v);
     if (ehp_row(id) && v >= 0 && v < EHP_COUNT && !ehp_guest()) g_settings.coop_enemyhp = k_ehp[v];
+    if (revive_row(id) && v >= 0 && v <= 2 && !ehp_guest()) g_settings.coop_revive = v, coop_net_set_revive(v);
+    if (look_row(id) && (v == 0 || v == 1) && v != g_settings.coop_look) g_settings.coop_look = v, settings_save();
+    if (id == R_VOICE) g_settings.coop_voice = v != 0;
+    if (id == R_VOICE_MODE && (v == 0 || v == 1)) g_settings.coop_voice_mode = v;
+    if (id == R_VOICE_RANGE && v >= 0 && v < COOP_VOICE_RANGE_COUNT) g_settings.coop_voice_range = v;
+    if (id == R_VOICE_VOL && v >= 0 && v < VOICE_VOL_COUNT) g_settings.coop_voice_volume = k_voice_vols[v];
+    if (id == R_VOICE_MIC) {
+        if (v == 0) g_settings.coop_voice_mic[0] = 0;
+        else if (v > 0 && v - 1 < g_nmics)
+            snprintf(g_settings.coop_voice_mic, sizeof g_settings.coop_voice_mic, "%s", g_mics[v - 1]);
+    }
 }
 
 extern "C" bool coop_menu_off(int id, int) {
@@ -440,6 +521,10 @@ extern "C" bool coop_menu_off(int id, int) {
         return g_saves.empty() || !strcmp(g_saves[g_selected_save].name, g_active_save);
     if (id == R_HOST) return g_settings.coop_mode != COOP_MODE_JOIN;
     if (ehp_row(id)) return ehp_guest() || (id == R_EHP && g_settings.coop_mode == COOP_MODE_JOIN);
+    if (revive_row(id)) return ehp_guest() || (id == R_REVIVE && g_settings.coop_mode == COOP_MODE_JOIN);
+    if (look_row(id)) return !fs_coop_look_available() && g_settings.coop_look != 1;  // (no mod look: nothing to pick)
+    if (id == R_VOICE) return !coop_voice_env_allowed() || split_audio_child();
+    if (id >= R_VOICE_MODE && id <= R_VOICE_MIC) return !coop_voice_env_allowed() || split_audio_child() || !g_settings.coop_voice;
     if (id == R_ROUTER) {  // (Copy address: only once the router told it)
         CoopUpnpStatus st;
         coop_upnp_status(&st);
@@ -499,7 +584,39 @@ extern "C" const char *coop_menu_label(int id, int v) {
         o = t;
         return o.c_str();
     }
+    case R_REVIVE: case R_REVIVE_L:
+        if (ehp_guest() && coop_net_revive() < 0) return tr("(the host's)");
+        return tr(k_revive[v >= 0 && v <= 2 ? v : 0]);
+    case R_VOICE_MODE: {
+        if (v == COOP_VOICE_OPEN) return tr("Open mic");
+        const char *pad_btn = bind_pad_label(SDL_GAMEPAD_BUTTON_MISC1, bind_label_family());
+        char t[96];
+        snprintf(t, sizeof t, "%s (V / %s)", tr("Push to talk"), pad_btn);
+        o = t;
+        return o.c_str();
+    }
+    case R_VOICE_RANGE:
+        return tr(k_voice_ranges[v >= 0 && v < COOP_VOICE_RANGE_COUNT ? v : 1]);
+    case R_VOICE_VOL: {
+        char t[32];
+        snprintf(t, sizeof t, "%d%%", k_voice_vols[v >= 0 && v < VOICE_VOL_COUNT ? v : 5]);
+        o = t;
+        return o.c_str();
+    }
+    case R_VOICE_MIC:
+        if (v == 0) return tr("Default");
+        if (v > 0 && v - 1 < g_nmics) return device_short(g_mics[v - 1], o);
+        if (g_settings.coop_voice_mic[0]) return device_short(g_settings.coop_voice_mic, o);
+        return tr("Default");
     case R_TINT: case R_TINT_L: return tr(k_tints[v >= 0 && v < COOP_TINT_COUNT ? v : 0]);
+    case R_LOOK: case R_LOOK_L:
+        if ((v == 1) != fs_coop_look_active()) {  // (it applies at the next start)
+            char t[96];
+            snprintf(t, sizeof t, "%s %s", tr(k_looks[v == 1]), tr("(next start)"));
+            o = t;
+            return o.c_str();
+        }
+        return tr(k_looks[v == 1]);
     case R_NAME: return g_settings.coop_name[0] ? g_settings.coop_name : tr("(not set)");
     case R_HOST: return g_settings.coop_host[0] ? g_settings.coop_host : tr("(not set)");
     case R_PORT: o = std::to_string(port()); return o.c_str();
@@ -594,6 +711,14 @@ extern "C" const char *coop_menu_desc(int id) {
         else if (!strcmp(g_devices[k], g_default_device)) o = tr("The same device as player 1's (the default device).");
         else o = tr("The output device player 2's sound plays on.");
         if (coop_split_pid()) o = o + " " + tr("Applies the next time player 2 is added.");
+        return o.c_str();
+    }
+    if (id == R_VOICE_MODE) {
+        if (g_settings.coop_voice_mode == COOP_VOICE_OPEN)
+            return tr("Sends automatically while you speak (quiet background noise is gated out).");
+        const char *pad_btn = bind_pad_label(SDL_GAMEPAD_BUTTON_MISC1, bind_label_family());
+        snprintf(t, sizeof t, tr("Hold V on keyboard, or %s (or L3 + Minus) on controller to talk."), pad_btn);
+        o = t;
         return o.c_str();
     }
     if (id == R_DISH_PICK && g_ndishes) {
@@ -824,4 +949,272 @@ extern "C" const char *coop_menu_dish_notice(bool recent_only) {
     case DISH_CHANGED: return tr("That dish is no longer in your pouch.");
     default: return nullptr;
     }
+}
+
+// ------------------------------------------------------------------ 0.7.0 ImGui settings page (menu.mm / launcher.mm)
+static const CoopMenuRow *find_coop_row(int id) {
+    for (const CoopMenuRow &r : k_rows)
+        if (r.id == id) return &r;
+    return nullptr;
+}
+
+static void draw_coop_row(int id, bool &need_setup) {
+    const CoopMenuRow *r = find_coop_row(id);
+    if (!r) return;
+    const char *title = coop_menu_title(id);
+    if (!title) title = r->title;
+    const char *desc = coop_menu_desc(id);
+    if (!desc) desc = r->desc;
+    ImGui::PushID(id);
+    if (id == R_NAME) {
+        if (opt_text(title, g_settings.coop_name, COOP_NAME_LEN, "(not set)", desc)) {
+            settings_save();
+            if (coop_net_on()) coop_net_set_name(g_settings.coop_name);
+            g_error[0] = 0;
+        }
+        ImGui::PopID();
+        return;
+    }
+    if (id == R_HOST) {
+        if (g_settings.coop_mode != COOP_MODE_JOIN) opt_disable_next();
+        if (opt_text(title, g_settings.coop_host, 24, "(not set)", desc)) {
+            if (char *colon = strchr(g_settings.coop_host, ':')) *colon = 0;
+            settings_save();
+            g_error[0] = 0;
+        }
+        ImGui::PopID();
+        return;
+    }
+    if (id == R_PORT) {
+        static char port_buf[16];
+        if (!opt_text_editing(title)) snprintf(port_buf, sizeof port_buf, "%d", port());
+        if (opt_text(title, port_buf, 6, "47000", desc)) {
+            char *end = nullptr;
+            long p = strtol(port_buf, &end, 10);
+            if (!port_buf[0] || (end && *end) || p < 1 || p > 65535) {
+                snprintf(g_error, sizeof g_error, tr("\"%s\" is not a port (a number from 1 to 65535)."), port_buf);
+            } else {
+                g_settings.coop_port = (int)p;
+                settings_save();
+                g_error[0] = 0;
+            }
+        }
+        ImGui::PopID();
+        return;
+    }
+    if (id == R_CODE) {
+        if (opt_text(title, g_settings.coop_code, 24, "(none)", desc)) {
+            settings_save();
+            g_error[0] = 0;
+        }
+        ImGui::PopID();
+        return;
+    }
+    if (id == R_NEW_SAVE) {
+        static char new_save_buf[SP_NAME_MAX + 1];
+        if (opt_text(title, new_save_buf, sizeof new_save_buf, "Type a name", desc)) {
+            SpCode code = sp_validate_name(new_save_buf);
+            if (code == SP_OK) code = sp_create(NULL, new_save_buf);
+            if (code != SP_OK) {
+                save_failure(id, code);
+            } else {
+                snprintf(g_new_save, sizeof g_new_save, "%s", new_save_buf);
+                new_save_buf[0] = 0;
+                need_setup = true;
+            }
+        }
+        ImGui::PopID();
+        return;
+    }
+    if (r->kind == COOP_ROW_TOGGLE) {
+        bool v = coop_menu_get(id) != 0;
+        if (coop_menu_off(id, 0)) opt_disable_next();
+        if (opt_toggle(title, &v, false, desc)) {
+            coop_menu_set(id, v ? 1 : 0);
+            settings_save();
+        }
+    } else if (r->kind == COOP_ROW_CHOICE) {
+        int n = coop_menu_count(id);
+        if (n > 64) n = 64;
+        if (n > 0) {
+            std::string storage[64];
+            const char *cnames[64];
+            bool avail[64];
+            bool any_off = false, any_on = false;
+            for (int i = 0; i < n; i++) {
+                const char *lbl = coop_menu_label(id, i);
+                storage[i] = lbl ? lbl : "";
+                cnames[i] = storage[i].c_str();
+                avail[i] = !coop_menu_off(id, i);
+                any_off |= !avail[i];
+                any_on |= avail[i];
+            }
+            int cur = coop_menu_get(id);
+            if (cur < 0 || cur >= n) cur = 0;
+            bool changed = false;
+            if (!any_on || n <= 1) {
+                opt_disable_next();
+                opt_choice_item(title, &cur, cnames, n, 0, desc, true, false);
+            } else if (any_off) {
+                static int shown[R_COUNT];
+                static bool shown_init = false;
+                if (!shown_init) {
+                    for (int i = 0; i < R_COUNT; i++) shown[i] = -1;
+                    shown_init = true;
+                }
+                changed = opt_choice_avail(title, &cur, &shown[id], cnames, avail, n, 0, desc, true);
+            } else {
+                changed = opt_choice_item(title, &cur, cnames, n, 0, desc, true, false);
+            }
+            if (changed) {
+                coop_menu_set(id, cur);
+                settings_save();
+            }
+        }
+    } else {  // COOP_ROW_BUTTON
+        const char *val = coop_menu_label(id, -1);
+        if (coop_menu_off(id, 0)) opt_disable_next();
+        bool pressed = (val && val[0]) ? opt_action(title, val, desc, false) : opt_button(title, desc);
+        if (pressed) {
+            int res = coop_menu_press(id);
+            if (res == COOP_PRESS_REOPEN) need_setup = true;
+        }
+    }
+    ImGui::PopID();
+}
+
+extern "C" void coop_menu_draw(float scale, bool in_game) {
+    static bool was_lobby = false;
+    static bool did_setup = false;
+    static std::chrono::steady_clock::time_point last_audio_scan;
+    bool lobby = in_game && coop_menu_lobby();
+    bool need_setup = !did_setup || (was_lobby != lobby);
+    was_lobby = lobby;
+    if (lobby) {
+        if (need_setup) {
+            lobby_update();
+            g_ndishes = coop_dish_list(g_dishes);
+            g_dish = 0;
+            g_next_redraw = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            did_setup = true;
+            need_setup = false;
+        } else if (coop_menu_tick()) {
+            g_ndishes = coop_dish_list(g_dishes);
+            if (g_dish >= g_ndishes) g_dish = 0;
+        }
+    } else if (need_setup) {
+        if (in_game) coop_menu_setup(64);
+        did_setup = true;
+        need_setup = false;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_audio_scan >= std::chrono::seconds(2)) {
+        devices_update();
+        last_audio_scan = now;
+    }
+
+    opt_begin("##coop", scale);
+    if (lobby) {
+        opt_section("Co-op");
+        draw_coop_row(R_STATUS, need_setup);
+        {
+            CoopUpnpStatus st;
+            coop_upnp_status(&st);
+            if (coop_net_is_host() && !coop_net_split_room() && st.state != COOP_UPNP_IDLE)
+                draw_coop_row(R_ROUTER, need_setup);
+        }
+        {
+            char lan[48];
+            if (coop_net_is_host() && !coop_net_split_room() && coop_lan_address(lan, sizeof lan))
+                draw_coop_row(R_LAN, need_setup);
+        }
+        for (int i = 0; i < g_nlobby && i < COOP_MAX_PLAYERS; i++)
+            draw_coop_row(R_PLAYER0 + i, need_setup);
+        draw_coop_row(R_REFRESH, need_setup);
+        draw_coop_row(R_LEAVE, need_setup);
+
+        if (coop_dish_enabled() && g_ndishes > 0) {
+            opt_section("Give a dish");
+            draw_coop_row(R_DISH_PICK, need_setup);
+            draw_coop_row(R_DISH_GIVE, need_setup);
+        }
+
+        opt_section("Voice chat");
+        draw_coop_row(R_VOICE, need_setup);
+        draw_coop_row(R_VOICE_MODE, need_setup);
+        draw_coop_row(R_VOICE_RANGE, need_setup);
+        draw_coop_row(R_VOICE_VOL, need_setup);
+        draw_coop_row(R_VOICE_MIC, need_setup);
+
+        opt_section("Co-op options");
+        draw_coop_row(R_NAMES_L, need_setup);
+        draw_coop_row(R_TINT_L, need_setup);
+        draw_coop_row(R_LOOK_L, need_setup);
+        draw_coop_row(R_MARKS_L, need_setup);
+        draw_coop_row(R_EHP_L, need_setup);
+        draw_coop_row(R_REVIVE_L, need_setup);
+
+        if (split_menu_available()) {
+            opt_section("Split screen");
+            draw_coop_row(R_SPLIT_LAYOUT_L, need_setup);
+            draw_coop_row(R_SPLIT_PAD_L, need_setup);
+            if (split_audio_allowed()) {
+                draw_coop_row(R_SPLIT_AUDIO_L, need_setup);
+                draw_coop_row(R_SPLIT_DEVICE_L, need_setup);
+            }
+            draw_coop_row(R_SPLIT_L, need_setup);
+            if (coop_split_max() >= 2) {
+                draw_coop_row(R_SPLIT_DROP_L, need_setup);
+                draw_coop_row(R_SPLIT_MAP_L, need_setup);
+            }
+        }
+    } else {
+        opt_section("Co-op");
+        if (in_game && saves_on() && !g_saves.empty()) {
+            draw_coop_row(R_SAVE, need_setup);
+            draw_coop_row(R_USE_SAVE, need_setup);
+            draw_coop_row(R_NEW_SAVE, need_setup);
+        }
+        draw_coop_row(R_MODE, need_setup);
+        draw_coop_row(R_NAME, need_setup);
+        if (in_game) draw_coop_row(R_START, need_setup);
+
+        opt_section("Online");
+        draw_coop_row(R_HOST, need_setup);
+        draw_coop_row(R_PORT, need_setup);
+        draw_coop_row(R_UPNP, need_setup);
+        draw_coop_row(R_CODE, need_setup);
+
+        opt_section("Voice chat");
+        draw_coop_row(R_VOICE, need_setup);
+        draw_coop_row(R_VOICE_MODE, need_setup);
+        draw_coop_row(R_VOICE_RANGE, need_setup);
+        draw_coop_row(R_VOICE_VOL, need_setup);
+        draw_coop_row(R_VOICE_MIC, need_setup);
+
+        opt_section("Co-op options");
+        draw_coop_row(R_NAMES, need_setup);
+        draw_coop_row(R_TINT, need_setup);
+        draw_coop_row(R_LOOK, need_setup);
+        draw_coop_row(R_MARKS, need_setup);
+        draw_coop_row(R_EHP, need_setup);
+        draw_coop_row(R_REVIVE, need_setup);
+
+        if (split_menu_available()) {
+            opt_section("Split screen");
+            draw_coop_row(R_SPLIT_LAYOUT, need_setup);
+            draw_coop_row(R_SPLIT_PAD, need_setup);
+            if (split_audio_allowed()) {
+                draw_coop_row(R_SPLIT_AUDIO, need_setup);
+                draw_coop_row(R_SPLIT_DEVICE, need_setup);
+            }
+            if (in_game) draw_coop_row(R_SPLIT, need_setup);
+            if (coop_split_max() >= 2) {
+                if (in_game) draw_coop_row(R_SPLIT_DROP, need_setup);
+                draw_coop_row(R_SPLIT_MAP, need_setup);
+            }
+        }
+    }
+    if (need_setup) did_setup = false;
+    opt_end();
 }

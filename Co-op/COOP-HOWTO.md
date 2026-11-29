@@ -86,6 +86,18 @@ Each player plays their own copy of the game; the mod keeps the important parts 
 - Shrines and towers: when one of you opens a shrine, it opens for a partner nearby. Each rides the elevator alone,
   or both together when both stand on it.
 
+## Voice chat (optional)
+
+Off by default. Turn it on in Options > Co-op > **Voice chat** (each player chooses for themselves; a player with it
+off neither hears nor sends anything, and no microphone is opened).
+- **Push to talk** (default): hold **V** on the keyboard, or on a controller the Capture / Share / Mute button, or
+  L3 + Minus together. **Open mic**: sends only while you make sound.
+- **Range**: 15, 30 (default), 60 m or Everywhere. A voice is full volume close by, quieter further away and silent
+  beyond the range (or in another area, unless Everywhere). **Volume** and **Microphone** are in the same section.
+- A speaker icon shows next to the name of whoever is talking; "Talking" shows bottom-left while you talk.
+- Split screen: only player 1's microphone and speakers are used (you are in the same room).
+- Nothing is recorded or saved. This came with co-op protocol 105: every player needs the new version.
+
 ## Known limits
 
 - The other player only shows when you are both in the same area (the overworld, or the same shrine / Divine Beast).
@@ -94,6 +106,22 @@ Each player plays their own copy of the game; the mod keeps the important parts 
 - If the other player stops for 3 seconds (closed game, loading screen), they are hidden until they are back.
 - Everyone in a room is trusted: a player in your room can change shared things in your game (items, progress).
   Only play with people you know.
+
+## Mods (Savage Wind's Mods tab, or SWMM)
+
+Mods work in co-op, whether you installed them with Savage Wind's own **Mods** tab (Savage Wind 0.7.0 and newer) or
+with SWMM (Savage Wind Mod Manager). Start the game with `Savage Wind Co-op.exe` as usual, **not** with SWMM's Play
+button, and don't point SWMM at the co-op exe. The co-op starter reads the mods that are switched on (in the Mods
+tab's order) and SWMM's mod folder, and builds the co-op files on top of them. When you add, remove, reorder or
+update a mod, the next start runs the short setup again. If a file is in both, SWMM's version wins over the Mods tab's.
+- Each player picks their own look in Options > Co-op > "Your look": **Link** or **Mod look** (what your SWMM
+  mods give Link, e.g. Linkle). It applies at the next start. So one player can be Linkle and the other Link, also in
+  split screen (each player has their own choice).
+- The other players see your mod look only if they have the same mod installed; without it they see you as Link.
+- This came with co-op protocol 104: every player needs the new version.
+- Mods that change the world or items should be the same on every PC, or things can differ between players.
+- To play co-op without your mods, turn them off in the Mods tab / SWMM, or set `SAVAGEWIND_COOP_MODS=0`.
+- A Linkle-style mod without trousers: the other players now see her legs and shorts (before, the legs vanished).
 
 ## Off switches
 
@@ -104,6 +132,15 @@ source code (`runtime/coop`).
 Enemy life: enemies have the game's normal life by default. For a harder game with more players, the host can give
 them more life for each extra player in Options > Co-op > "Enemy life"; the others use the host's choice.
 
+When a player dies (Options > Co-op > "When a player dies", the host's choice counts for everyone):
+- **Game Over** (default): the normal Game Over; after it you come back next to your partner.
+- **Revive window**: a player who dies on land stays down for 30 seconds; the name above them shows
+  "hold A" and the seconds left. Walk up to them and hold A for about 1.5 seconds: they get up with 3 hearts. If
+  nobody does it in time, or the death can't be revived (drowning, lava, falling into the abyss, no partner
+  nearby), everyone dies. Deaths from enemy hits and falls can be revived.
+- **Shared fate**: when one player dies, everyone dies.
+This came with co-op protocol 103: every player needs the new version.
+
 ## Problems
 
 - Log: `Co-op\play\savagewind.log`. Lines starting with `[coop]` show the connection (`peer ... connected`).
@@ -112,5 +149,8 @@ them more life for each extra player in Options > Co-op > "Enemy life"; the othe
 - "Missing ..." or a setup error: extract the zip again and start `Savage Wind Co-op.exe` again.
 - The co-op version only works with the Savage Wind version it was built for; if Savage Wind updates, wait for a
   matching co-op zip.
-- When asking for help, share only the error text or the co-op log, privately. Never send game files, saves or the
-  `extracted` folder.
+- When asking for help (for example in a GitHub issue), attach the zip from **Options > Problem report**. It holds the
+  logs and settings with private details removed: internet addresses, the room code, the host address you typed,
+  the players' names and your Windows user name. The co-op log itself never writes anyone's name or full address,
+  and once a minute it notes who is connected (by player number), their ping and the shared settings.
+  Never send game files, saves or the `extracted` folder.

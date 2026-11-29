@@ -29,6 +29,8 @@ fetch https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sd
       6d1bb65e49520344cc0a48af3dc02e993781efff14c7ebdcb8ae9fa23ddf7e83 Vulkan-Headers-1.4.350.1.tar.gz
 fetch https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.3.0.tar.gz \
       c4f6bbe6b5a45c2eb610ca9d231158e313086d5b1a40c9922cb42b597419b14e VulkanMemoryAllocator-3.3.0.tar.gz
+fetch https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
+      65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 opus-1.5.2.tar.gz
 
 # cross build: clang targets aarch64 against the sysroot (the arm64 image's -dev packages)
 CMAKE_CROSS=()
@@ -104,4 +106,15 @@ if [ ! -f "$P/lib/libshaderc_shared.so" ]; then
     cp "$W/shaderc/libshaderc/include/shaderc/"*.h "$P/include/shaderc/"
     cp -P "$W/shaderc/build/libshaderc/libshaderc_shared.so"* "$P/lib/"
 fi
-echo "deps ($ARCH): $(cd "$P/lib" && ls *.so | tr '\n' ' ')"
+
+if [ ! -f "$P/lib/libopus.a" ]; then
+    unpack opus-1.5.2.tar.gz opus
+    cmake -S "$W/opus" -B "$W/opus/build" -G Ninja "${CMAKE_CROSS[@]}" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_SHARED_LIBRARY=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF
+    cmake --build "$W/opus/build" -j"$JOBS" && cmake --install "$W/opus/build"
+    mkdir -p "$P/share/licenses/opus"
+    cp "$W/opus/COPYING" "$P/share/licenses/opus/COPYING"
+fi
+echo "deps ($ARCH): $(cd "$P/lib" && ls *.so libopus.a 2>/dev/null | tr '\n' ' ')"

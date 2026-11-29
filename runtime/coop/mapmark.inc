@@ -228,7 +228,7 @@ static void maparrow_frame(void) {
         g->tint = coop_net_player_tint(pid);
         static int last_mode[MAPICON_SLOTS];
         int mode = rim ? 3 : mini ? 2 : 1;
-        if (mode != last_mode[s] || maparrow_logs % 120 == 0) {
+        if (mode != last_mode[s] || (coop_log_detail() && maparrow_logs % 120 == 0)) {
             last_mode[s] = mode;
             LOG("[coop] maparrow: player %d (%s) at layout %.1f %.1f, angle %.1f, size %.1f, tint %d\n", pid,
                 rim ? "minimap rim" : mini ? "minimap" : "map", x, y, theta_deg, g->size, g->tint);
