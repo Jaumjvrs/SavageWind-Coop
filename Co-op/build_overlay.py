@@ -440,10 +440,27 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         # (2026-11-30, issue #16) Both vanilla (Dm_CoopA_) and mod-look (Dm_CoopM_) hair puppets get their own
         # PhysicsUser and cloth_setup_file_path so vanilla Link and modded Linkle/Zelda hair cloth never collide.
         real = HAIR_ACTOR[len('Dm_CoopA_'):]
-        # (2026-11-30) always the GAME's armor pack: a mod's patch pack can hold a tiny placeholder entry for it
-        # (Zelda's Ballad does), which has no ActorLink record to read the hair cloth setup from
+        # (2026-11-30) start from the GAME's armor pack (a mod's patch pack often omits ActorLink), then overlay the
+        # active mod look's Armor_Default_Head.sbactorpack and DEEPMERGE entries so non-Link skeletons (e.g. Zelda's
+        # Ballad, issue #30) get their own .bphysics/.hkcl hair cloth instead of vanilla Link's Hair_Root strands.
         rp_path = os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack')
-        rp = oead.Sarc(oead.yaz0.decompress(open(rp_path, 'rb').read()))
+        rp_raw = open(rp_path, 'rb').read()
+        if is_mod_look:
+            rel_pack = f'Actor/Pack/{real}.sbactorpack'
+            look_dirs = ([LOOK_PROFILES[look - 1]['dir']] if LOOK_PROFILES and 1 <= look <= len(LOOK_PROFILES)
+                         else [d for d, _s, _l in MOD_LAYERS])
+            for ld in look_dirs:
+                mp = os.path.join(ld, 'Actor', 'Pack', f'{real}.sbactorpack')
+                if os.path.isfile(mp):
+                    merged = _patch_actorpack(mp, rel_pack)
+                    if merged is not None:
+                        rp_raw = merged
+                    break
+            if DEEPMERGE and any(k[0] == rel_pack for k in DEEPMERGE):
+                m2, _done = apply_deepmerge_sarc(rp_raw, DEEPMERGE, (rel_pack,))
+                if m2 is not None:
+                    rp_raw = m2
+        rp = oead.Sarc(oead.yaz0.decompress(rp_raw))
         own_phys = (('CoopM_Default_Head' if look <= 1 else f'Coop{look}_Default_Head')
                     if is_mod_look else 'CoopV_Default_Head')
         cloth_dir = (('CoopM_Default' if look <= 1 else f'Coop{look}_Default')

@@ -92,17 +92,30 @@ static bool lookvoice_bank_load(int look) {
 // Play one key from a look's bank, at the avatar's distance (mono; the game's audio path is not touched). look_override
 // <= 0: the partner's look; else that look (dev command).
 static bool lookvoice_play_key(const char *key, float dist, int look_override) {
+    if (look_override <= 0) {
+        const char *noa = getenv("SAVAGEWIND_NO_AUDIO");
+        if (noa && noa[0] && noa[0] != '0') return false;
+        if (split_audio_level() <= 0.001f || g_settings.volume <= 0.001f) return false;
+    }
     lookvoice_read();
     int look = look_override > 0 ? look_override : lookvoice_partner_look();
     if (!lookvoice_bank_load(look)) return false;
     int rate = 0;
     size_t n = 0;
-    // (2026-12-01) a bank names the voice variants PV403_00, _01... (the SLink key is just PV403): first that decodes
+    // (2026-12-01) a bank names the voice variants PV403_00, _01... (the SLink key is just PV403): pick a random
+    // variant instead of always decoding _00 (issue #30)
+    static uint32_t rng = 0;
+    if (!rng) rng = (uint32_t)(plat_now_ns() ^ 0x9e3779b9u);
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
     int16_t *samples = NULL;
     char cand[16];
-    for (int v = -1; v < 6 && !samples; v++) {
-        if (v < 0) snprintf(cand, sizeof cand, "%s", key);
-        else snprintf(cand, sizeof cand, "%s_%02d", key, v);
+    int start = (int)(rng & 7u);
+    for (int i = 0; i < 8 && !samples; i++) {
+        snprintf(cand, sizeof cand, "%s_%02d", key, (start + i) & 7);
+        samples = ach_bars_sound(lookvoice_bank_data, lookvoice_bank_size, cand, &rate, &n);
+    }
+    if (!samples) {
+        snprintf(cand, sizeof cand, "%s", key);
         samples = ach_bars_sound(lookvoice_bank_data, lookvoice_bank_size, cand, &rate, &n);
     }
     if (!samples) return false;
@@ -122,6 +135,14 @@ static bool lookvoice_play_key(const char *key, float dist, int look_override) {
         return false;
     }
     float gain = dist < 5.0f ? 1.0f : dist > 25.0f ? 0.0f : 1.0f - (dist - 5.0f) / 20.0f;
+    if (look_override <= 0) {
+        gain *= g_settings.volume * split_audio_level();
+        if (split_audio_shared()) gain *= SPLIT_SHARED_VOLUME;
+    }
+    if (gain <= 0.001f) {
+        free(samples);
+        return false;
+    }
     SDL_SetAudioStreamGain(lookvoice_stream, gain);
     SDL_PutAudioStreamData(lookvoice_stream, samples, (int)(n * sizeof *samples));
     free(samples);
