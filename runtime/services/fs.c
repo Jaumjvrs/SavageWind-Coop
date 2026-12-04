@@ -1863,7 +1863,9 @@ static void overlay_sizes_archive(const char *host, OverlaySize **out, int *n, i
         size_t size;
         if (!sarc_node(arc, an, i, &name, &data, &size) || !name) continue;
         uint64_t need = size * 10 < 0x1000 ? 0x1000 : size * 10;
-        overlay_size_add(out, n, cap, name, (uint32_t)need, false, true);
+        const char *ndot = strrchr(name, '.');
+        bool allow_grow = ndot && (!strcmp(ndot, ".hkcl") || !strcmp(ndot, ".bphysics"));
+        overlay_size_add(out, n, cap, name, (uint32_t)need, false, !allow_grow);
     }
     free(a);
     free(z);

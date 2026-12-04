@@ -1339,6 +1339,18 @@ def unlink_mods(out):
                 os.remove(path)
                 n += 1
         os.remove(lst)
+    for d in sorted(os.listdir(out)) if os.path.isdir(out) else ():
+        if not d.startswith('coop_look'):
+            continue
+        lp = os.path.join(out, d)
+        if not os.path.isdir(lp):
+            continue
+        for root, dirs, files in os.walk(lp, topdown=False):
+            if not dirs and not files:
+                try:
+                    os.rmdir(root)
+                except OSError:
+                    pass
     return n
 
 
@@ -1722,6 +1734,8 @@ def link_mods(layers, out):
                         os.makedirs(vd, exist_ok=True)
                         with open(os.path.join(vd, 'PlayerVoice.bars'), 'wb') as vh:
                             vh.write(bytes(vf.data))
+                        with open(os.path.join(out, LINK_LIST), 'a', encoding='utf-8') as lf:
+                            lf.write(f'{LINK_DIR}/Sound/Resource/PlayerVoice.bars\n')
                 continue
             if src[0] == 'plain':  # ('plain', mods' pack, rel): the mods' pack with the game's look files
                 w = oead.SarcWriter.from_sarc(oead.Sarc(open(src[1], 'rb').read()))
@@ -1897,6 +1911,43 @@ def patch_look_rstb(out):
         ge = game_entry(name) or 0
         if size > game_size and ge:
             want[name] = max(want.get(name, 0), ge * size // max(game_size, 1) + 4096)
+    # (issue #45) look-dir Actor/Pack/*.sbactorpack (e.g. Linkle Armor_*_Head/Upper with larger Havok cloth .hkcl):
+    # grow both the .bactorpack and any enlarged inner files so the Havok/resource loader heap does not return NULL.
+    for sub in look_dirs:
+        if not sub.startswith('coop_look'):
+            continue
+        apacks = os.path.join(out, sub, 'Actor', 'Pack')
+        if not os.path.isdir(apacks):
+            continue
+        for f in sorted(os.listdir(apacks)):
+            if not f.endswith('.sbactorpack'):
+                continue
+            p = os.path.join(apacks, f)
+            try:
+                raw_p = unyaz(open(p, 'rb').read())
+                s = oead.Sarc(raw_p)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            pk_name = f'Actor/Pack/{f[:-len(".sbactorpack")]}.bactorpack'
+            want[pk_name] = max(want.get(pk_name, 0), len(raw_p) + LOOK_RSTB_KB * 1024)
+            gp_path = os.path.join(GAME, 'Actor', 'Pack', f)
+            gs = None
+            if os.path.isfile(gp_path):
+                try:
+                    gs = oead.Sarc(unyaz(open(gp_path, 'rb').read()))
+                except (OSError, RuntimeError, ValueError):
+                    gs = None
+            for nf in s.get_files():
+                size = len(nf.data)
+                gf = gs.get_file(nf.name) if gs is not None else None
+                gsize = len(gf.data) if gf is not None else 0
+                if gsize and size <= gsize:
+                    continue
+                ge = game_entry(nf.name) or 0
+                if not ge:
+                    continue
+                need = max(size + LOOK_RSTB_KB * 1024, ge * size // gsize + 4096 if gsize else size * 2 + 4096)
+                want[nf.name] = max(want.get(nf.name, 0), need)
     grown = 0
     adds = {}
     for name, need in sorted(want.items()):
