@@ -37,22 +37,23 @@ static bool fire_on(void) {
 }
 static bool fire_name(const char *n) {
     if (sw_is_torch(n) || !strncmp(n, "Dm_", 3) || !strncmp(n, "Weapon_", 7) || strstr(n, "Die") ||
-        strstr(n, "AreaTag"))
+        strstr(n, "AreaTag") || strstr(n, "_Far"))
         return false;
     if (strstr(n, "FireWood") || !strncmp(n, "Item_CookSet", 12)) return true;
-    return (!strncmp(n, "FidObj_", 7) || !strncmp(n, "FldObj_", 7) || !strncmp(n, "TwnObj_", 7)) && strstr(n, "Torch");
+    return (!strncmp(n, "FidObj_", 7) || !strncmp(n, "FldObj_", 7) || !strncmp(n, "TwnObj_", 7)) &&
+           (strstr(n, "Torch") || strstr(n, "Candle") || strstr(n, "Furnace"));
 }
 struct Fire {
     uint64_t actor, unit;
     uint32_t unit_id, hash;
     char name[48];
     float pos[3];
-    bool on, seen;
+    bool on, blue, seen;
     uint64_t found_ns, injected_ns;
 };
 static struct Fire fires[FIRE_MAX];
 static int fire_n;
-static struct { uint32_t hash, area; float pos[3]; bool want; uint8_t tries; uint64_t until_ns, try_ns; } fire_pend[FIRE_PEND];
+static struct { uint32_t hash, area; float pos[3]; bool want, blue; uint8_t tries; uint64_t until_ns, try_ns; } fire_pend[FIRE_PEND];
 static uint64_t fire_area_since;
 enum { FIRE_LIST, FIRE_ON, FIRE_OFF, FIRE_HELD_ON, FIRE_HELD_OFF, FIRE_HELD_BLUE, FIRE_HELD_STATUS };
 static struct { volatile int pending; int mode; uint32_t hash; } fire_dev;
@@ -68,6 +69,7 @@ static uint64_t fire_chem(Cpu *c, uint64_t a) {
     return in_guest(chm) && in_guest(chm + 0x190) ? chm : 0;
 }
 static bool fire_burning(uint64_t chm) { return chm && (LD8(chm + 0xc0) == 2 || LD8(chm + 0xc1) == 2); }
+static bool fire_is_blue(uint64_t chm) { return fire_burning(chm) && (LD32(chm + 0xc) & (1u << 20)) != 0; }
 static bool fire_alive(const struct Fire *f) {
     return in_guest(f->actor) && in_guest(f->unit) && LD32(f->unit + UNIT_ID) == f->unit_id &&
            LD64(f->unit + UNIT_ACTOR) == f->actor && LD8(f->actor + PROC_STATE) != 3;
@@ -89,7 +91,7 @@ static bool fire_set_chem(Cpu *c, uint64_t chm, bool on, bool blue) {
     *c = saved;
     return true;
 }
-static bool fire_set(Cpu *c, uint64_t a, bool on) { return fire_set_chem(c, fire_chem(c, a), on, false); }
+static bool fire_set(Cpu *c, uint64_t a, bool on, bool blue) { return fire_set_chem(c, fire_chem(c, a), on, blue); }
 static void fire_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)ctx;
     uint32_t uid = LD32(a + PROC_ID);
@@ -104,6 +106,7 @@ static void fire_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
     f->pos[0] = m[3], f->pos[1] = m[7], f->pos[2] = m[11];
     f->on = fire_burning(chm);
+    f->blue = fire_is_blue(chm);
     f->found_ns = plat_now_ns();
     // A run-time fire (no HashId) already burning when it appears is a bundle that was just lit here (it becomes
     // FireWoodFromBundle) - unless we lit it for the other player (an event near it is pending / just applied).
@@ -120,10 +123,11 @@ static void fire_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
 static void fire_send(struct Fire *f, uint32_t area) {
     CoopFire e;
     memset(&e, 0, sizeof e);
-    e.hash = f->hash, e.area = area, e.on = f->on;
+    e.hash = f->hash, e.area = area, e.on = f->on, e.flags = (f->on && f->blue) ? COOP_FIRE_BLUE : 0;
     memcpy(e.pos, f->pos, 12);
     bool ok = coop_fire_ok(&e) && coop_net_send_event(COOP_EV_FIRE, &e, sizeof e);
-    LOG("[coop] fire: %s %u %s here at %.1f %.1f %.1f: %s\n", f->name, f->hash, f->on ? "lit" : "put out", f->pos[0],
+    LOG("[coop] fire: %s %u %s here at %.1f %.1f %.1f: %s\n", f->name, f->hash,
+        f->on ? (f->blue ? "lit (blue)" : "lit") : "put out", f->pos[0],
         f->pos[1], f->pos[2], ok ? "sent" : "NOT sent (no peer / queue full)");
 }
 static struct Fire *fire_match(uint32_t hash, const float pos[3]) {
@@ -152,10 +156,11 @@ static void fire_pending_frame(Cpu *c, uint32_t here, uint64_t now) {
         if (fire_pend[k].area != here) continue;
         struct Fire *f = fire_match(fire_pend[k].hash, fire_pend[k].pos);
         if (!f) continue;
-        bool cur = fire_burning(fire_chem(c, f->actor));
-        if (cur == fire_pend[k].want) {
-            LOG("[coop] fire: %s %u %s here too\n", f->name, f->hash, cur ? "lit" : "out");
-            f->on = cur, f->injected_ns = now;
+        uint64_t chm = fire_chem(c, f->actor);
+        bool cur = fire_burning(chm), cur_blue = fire_is_blue(chm);
+        if (cur == fire_pend[k].want && (!cur || !fire_pend[k].blue || cur_blue)) {
+            LOG("[coop] fire: %s %u %s here too\n", f->name, f->hash, cur ? (cur_blue ? "lit (blue)" : "lit") : "out");
+            f->on = cur, f->blue = cur_blue, f->injected_ns = now;
             fire_pend[k].until_ns = 0;
             continue;
         }
@@ -168,7 +173,7 @@ static void fire_pending_frame(Cpu *c, uint32_t here, uint64_t now) {
         }
         fire_pend[k].tries++, fire_pend[k].try_ns = now;
         f->injected_ns = now;
-        bool ok = fire_set(c, f->actor, fire_pend[k].want);
+        bool ok = fire_set(c, f->actor, fire_pend[k].want, fire_pend[k].blue);
         LOG("[coop] fire: %s %u: the other player's fire %s here%s\n", f->name, f->hash,
             fire_pend[k].want ? "lit" : "put out", ok ? "" : " (FAILED: no burnable chemical)");
         if (!ok) fire_pend[k].until_ns = 0;
@@ -188,7 +193,7 @@ static void fire_dev_run(Cpu *c) {
                 chm ? LD8(chm + 0xc0) : -1, chm ? LD8(chm + 0xc1) : -1, in_guest(p) ? (int)(LD32(p + 0x1f0) & 1) : -1,
                 fire_burning(chm) ? " BURNING" : "");
         else if (f->hash == fire_dev.hash) {
-            bool ok = fire_set(c, f->actor, fire_dev.mode == FIRE_ON);
+            bool ok = fire_set(c, f->actor, fire_dev.mode == FIRE_ON, false);
             LOG("[coop] fire: dev %s %s %u: %s\n", fire_dev.mode == FIRE_ON ? "light" : "put out", f->name, f->hash,
                 ok ? "done" : "FAILED");
         }
@@ -221,11 +226,12 @@ static void fire_frame(Cpu *c) {
         }
         uint64_t chm = fire_chem(c, f->actor);
         if (!chm) continue;
-        bool cur = fire_burning(chm);
-        if (cur == f->on) continue;
-        f->on = cur;
+        bool cur = fire_burning(chm), cur_blue = fire_is_blue(chm);
+        if (cur == f->on && cur_blue == f->blue) continue;
+        f->on = cur, f->blue = cur_blue;
         bool ours = now - f->injected_ns > FIRE_ECHO_NS && now - f->found_ns > FIRE_SETTLE_NS;
-        LOG("[coop] fire: %s %u now %s%s\n", f->name, f->hash, cur ? "burning" : "out", ours ? " (here)" : "");
+        LOG("[coop] fire: %s %u now %s%s\n", f->name, f->hash, cur ? (cur_blue ? "burning (blue)" : "burning") : "out",
+            ours ? " (here)" : "");
         if (ours) fire_send(f, here);
     }
     fire_pending_frame(c, here, now);
@@ -235,7 +241,7 @@ static void fire_frame(Cpu *c) {
 // Keep the native flame effect on the puppet and pass close contact to the local weapon's chemical.
 enum { FLAME_OUT, FLAME_RED, FLAME_BLUE };
 #define TORCH_CONTACT_M 0.5f
-static struct { uint64_t h, actor; uint32_t id; int kind; bool playing; unsigned said; } fire_torch;
+static struct { uint64_t h, actor, retry_ns; uint32_t id; int kind; uint8_t tries; bool playing; unsigned said; } fire_torch;
 static bool fire_torch_on(void) {
     static int on = -1;
     if (on < 0) on = fire_on() && look_on("SAVAGEWIND_COOP_FIRETORCH");
@@ -306,7 +312,7 @@ static void fire_torch_stop(Cpu *c) {
         *c = saved;
     }
     if (fire_torch.playing && fire_torch.said++ < 40) LOG("[coop] fire: the other player's weapon flame off\n");
-    fire_torch.playing = false, fire_torch.actor = 0, fire_torch.kind = FLAME_OUT;
+    fire_torch.playing = false, fire_torch.actor = 0, fire_torch.kind = FLAME_OUT, fire_torch.tries = 0, fire_torch.retry_ns = 0;
 }
 static void fire_torch_contact(Cpu *c, const struct Pup *p, const CoopGear *g, int kind) {
     static int on = -1;
@@ -342,13 +348,26 @@ static void fire_torch_frame(Cpu *c, const CoopState *rs, bool fresh, bool place
         (fire_torch.playing && !elink_live_effect(fire_torch.h)))
         fire_torch_stop(c);
     if (fire_torch.kind == kind) return;
+    uint64_t now = plat_now_ns();
+    if (fire_torch.tries && now < fire_torch.retry_ns) return;
     if (!fire_torch.h) fire_torch.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
     if (!fire_torch.h) return;
     memset((void *)(uintptr_t)fire_torch.h, 0, 0x20);
     const char *key = kind == FLAME_BLUE ? "Chemical_BlueFire" : "Chemical_Fire";
     bool ok = xl_event_h(c, p->actor, key, XL_EV_ELINK, fire_torch.h);
     fire_torch.playing = ok && elink_live_effect(fire_torch.h);
-    fire_torch.actor = p->actor, fire_torch.id = p->id, fire_torch.kind = kind;
+    if (!fire_torch.playing && kind == FLAME_BLUE && fire_torch.tries >= 2) {
+        memset((void *)(uintptr_t)fire_torch.h, 0, 0x20);
+        ok = xl_event_h(c, p->actor, "Chemical_Fire", XL_EV_ELINK, fire_torch.h);
+        fire_torch.playing = ok && elink_live_effect(fire_torch.h);
+        if (fire_torch.playing) key = "Chemical_Fire";
+    }
+    fire_torch.actor = p->actor, fire_torch.id = p->id;
+    if (fire_torch.playing || ++fire_torch.tries >= 5) {
+        fire_torch.kind = kind;
+    } else {
+        fire_torch.retry_ns = now + 200000000ull;
+    }
     if (fire_torch.said++ < 40)
         LOG("[coop] fire: the other player's weapon burns: flame on %s %s (%s)\n", p->name,
             fire_torch.playing ? "playing" : "unavailable", key);
@@ -378,7 +397,8 @@ static void fire_ev(Cpu *c, const uint8_t *data, int len) {
         for (int i = 1; i < FIRE_PEND; i++)
             if (fire_pend[i].until_ns < fire_pend[k].until_ns) k = i;
     }
-    fire_pend[k].hash = e.hash, fire_pend[k].area = e.area, fire_pend[k].want = e.on, fire_pend[k].tries = 0;
+    fire_pend[k].hash = e.hash, fire_pend[k].area = e.area, fire_pend[k].want = e.on,
+    fire_pend[k].blue = (e.flags & COOP_FIRE_BLUE) != 0, fire_pend[k].tries = 0;
     memcpy(fire_pend[k].pos, e.pos, 12);
     fire_pend[k].try_ns = 0, fire_pend[k].until_ns = now + (e.hash ? FIRE_WAIT_NS : FIRE_WAIT_RT_NS);
     LOG("[coop] fire: the other player's %u at %.1f %.1f %.1f is %s (applied when it is here)\n", e.hash, e.pos[0],

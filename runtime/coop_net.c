@@ -1653,7 +1653,8 @@ bool coop_fauna_gone_ok(const CoopFaunaGone *e) {
     return true;
 }
 bool coop_fire_ok(const CoopFire *e) {
-    if (!e->area || e->on > 1 || e->flags || e->pad[0] || e->pad[1]) return false;
+    if (!e->area || e->on > 1 || (e->flags & ~COOP_FIRE_BLUE) || (!e->on && e->flags) || e->pad[0] || e->pad[1])
+        return false;
     for (int k = 0; k < 3; k++)
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 100000.0f) return false;
     return true;

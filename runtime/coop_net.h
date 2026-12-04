@@ -761,12 +761,13 @@ bool coop_fauna_gone_ok(const CoopFaunaGone *e);
 // their own copy the same way (the game's chemical ignite / extinguish). Placed ones by map HashId, run-time ones
 // (hash 0: a lit firewood bundle) by position.
 #define COOP_EV_FIRE 27
+#define COOP_FIRE_BLUE 1u
 typedef struct {
     uint32_t hash;   // map HashId, 0: match by position
     uint32_t area;   // crc of the sender's area, not 0
     float pos[3];    // the object; finite, |x| <= 100000
     uint8_t on;      // 1 lit, 0 put out
-    uint8_t flags;   // 0 (reserved)
+    uint8_t flags;   // COOP_FIRE_BLUE (bit 0) when lit with Blue Flame
     uint8_t pad[2];  // 0
 } CoopFire;
 bool coop_fire_ok(const CoopFire *e);  // (the receiver's validation; tests)

@@ -552,7 +552,9 @@ static int events_main(void) {
       CoopFire b=f; b.hash=0; assert(coop_fire_ok(&b));
       b=f; b.area=0; assert(!coop_fire_ok(&b));
       b=f; b.on=2; assert(!coop_fire_ok(&b));
-      b=f; b.flags=1; assert(!coop_fire_ok(&b));
+      b=f; b.flags=COOP_FIRE_BLUE; assert(coop_fire_ok(&b));
+      b=f; b.on=0; b.flags=COOP_FIRE_BLUE; assert(!coop_fire_ok(&b));
+      b=f; b.flags=2; assert(!coop_fire_ok(&b));
       b=f; b.pad[1]=1; assert(!coop_fire_ok(&b));
       b=f; b.pos[2]=NAN; assert(!coop_fire_ok(&b));
       b=f; b.pos[0]=-200000; assert(!coop_fire_ok(&b)); }
