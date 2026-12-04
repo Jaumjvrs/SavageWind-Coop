@@ -307,7 +307,7 @@ function Find-CoopArchiveTool {
         if ($c) { return $c.Source }
     }
     foreach ($p in (Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'),
-                   (Join-Path $env:WINDIR 'System32\7zr.exe'), (Join-Path $env:WINDIR 'System32\tar.exe')) {
+                   (Join-Path $env:WINDIR 'System32\7zr.exe')) {
         if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
     }
     return ''
@@ -370,40 +370,65 @@ function Get-CoopLookName([string]$ModName) {
     if (!$n) { $n = 'Mod look' }
     return $n
 }
+function Resolve-CoopRomfsRoot([string]$BaseDir) {
+    foreach ($sub in '01007EF00011E000\romfs', 'romfs') {
+        $p = Join-Path $BaseDir $sub
+        if (Test-Path -LiteralPath $p -PathType Container) { return $p }
+    }
+    foreach ($d in 'Actor', 'Model', 'Pack', 'Event', 'Sound', 'UI', 'System', 'Map', 'Physics', 'Message', 'Effect') {
+        if (Test-Path -LiteralPath (Join-Path $BaseDir $d) -PathType Container) { return $BaseDir }
+    }
+    return ''
+}
 function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$Options = @()) {
     # (2026-12-02) also the SWMM options ticked for this mod (options\<path>\01007EF00011E000\romfs in the package).
     # Returns @(main romfs dir, option romfs dirs...) or @() when the package could not be unpacked.
     $fi = Get-Item -LiteralPath $Archive
+    $isZip = [string]::Equals($fi.Extension, '.zip', [StringComparison]::OrdinalIgnoreCase)
     $Options = @($Options | Where-Object { $_ -and $_ -notmatch '[\\/:*?"<>|]|^\.' })
-    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|3|$($Options -join ';')"
+    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|4|$($Options -join ';')"
     $stampFile = Join-Path $CacheDir '.stamp'
-    $romfs = Join-Path $CacheDir '01007EF00011E000\romfs'
     $optDirs = @($Options | ForEach-Object { Join-Path $CacheDir "options\$_\01007EF00011E000\romfs" })
-    if ((Test-Path -LiteralPath $stampFile -PathType Leaf) -and ((Get-Content -LiteralPath $stampFile -TotalCount 1) -eq $stampText) -and (Test-Path -LiteralPath $romfs -PathType Container)) {
-        return @(@($romfs) + @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container }))
+    if ((Test-Path -LiteralPath $stampFile -PathType Leaf) -and ((Get-Content -LiteralPath $stampFile -TotalCount 1) -eq $stampText)) {
+        $cachedRomfs = Resolve-CoopRomfsRoot $CacheDir
+        if ($cachedRomfs) {
+            return @(@($cachedRomfs) + @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container }))
+        }
     }
     $tool = Find-CoopArchiveTool
-    if (!$tool) { return @() }
+    if (!$tool -and !$isZip) {
+        Write-Host "mods: 7-Zip (7z.exe) is required to unpack $([IO.Path]::GetFileName($Archive)) (Windows tar.exe does not support LZMA). Install 7-Zip from https://www.7-zip.org/ and restart."
+        return @()
+    }
     $tmp = $CacheDir + '.part'
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $CacheDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    if ($tool -like '*\tar.exe') {
-        & $tool -xf $Archive -C $tmp '01007EF00011E000/romfs' | Out-Null
+    $rc = 0
+    if ($tool) {
+        if ($isZip) {
+            & $tool x -y -bd "-o$tmp" $Archive | Out-Null
+        } else {
+            $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*" })
+            & $tool x -y -bd "-o$tmp" $Archive @incl | Out-Null
+        }
         $rc = $LASTEXITCODE
-        & $tool -xf $Archive -C $tmp 'logs' 2>$null | Out-Null  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
-        foreach ($o in $Options) { & $tool -xf $Archive -C $tmp "options/$o/01007EF00011E000/romfs" 2>$null | Out-Null }
     } else {
-        $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*" })
-        & $tool x -y -bd "-o$tmp" $Archive @incl | Out-Null
-        $rc = $LASTEXITCODE
+        try {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($Archive, $tmp)
+        } catch {
+            $rc = 1
+        }
     }
-    if ($rc -or !(Test-Path -LiteralPath (Join-Path $tmp '01007EF00011E000\romfs') -PathType Container)) {
+    $foundRomfs = if (!$rc) { Resolve-CoopRomfsRoot $tmp } else { '' }
+    if ($rc -or !$foundRomfs) {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         return @()
     }
     Move-Item -LiteralPath $tmp -Destination $CacheDir
     Set-Content -LiteralPath $stampFile -Value $stampText -Encoding ASCII
+    $romfs = Resolve-CoopRomfsRoot $CacheDir
     $have = @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
     if ($have.Count -lt $optDirs.Count) { Write-Host "mods: $($optDirs.Count - $have.Count) ticked SWMM option(s) not found in $([IO.Path]::GetFileName($Archive))" }
     return @(@($romfs) + $have)
@@ -420,7 +445,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     Write-Host "mods: SWMM storage $storage, $($mods.Count) enabled mod(s): $(($mods | ForEach-Object { $_.Name }) -join '; ')"
     if (!$mods.Count) { return @() }
     $pkgs = @(Get-ChildItem -LiteralPath (Join-Path $storage 'tmp') -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -in '.bnp', '.7z' })
+        Where-Object { $_.Extension -in '.bnp', '.7z', '.zip' })
     # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
     $byMod = @{}
     foreach ($pk in $pkgs) {
@@ -438,13 +463,13 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     }
     Write-Host "mods: converted packages in tmp: $(($pkgs | ForEach-Object { $_.Name }) -join '; ')"
     $cache = Join-Path $DataDir 'looks-cache'
-    $lookArgs = @(); $worldArgs = @(); $used = @{}
+    $lookArgs = @(); $worldArgs = @(); $used = @{}; $skipped = 0
     foreach ($m in $mods) {
         if (!$byMod.ContainsKey($m.Id)) {
             # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
             $nn = Get-CoopNormName $m.Name
             $fam = @($mods | Where-Object { $_.Id -ne $m.Id -and $byMod.ContainsKey($_.Id) -and (Get-CoopNormName $_.Name).StartsWith($nn.Substring(0, [Math]::Min(8, $nn.Length))) })
-            if (!$fam.Count) { Write-Host "mods: no converted package found for SWMM mod '$($m.Name)'; skipped" }
+            if (!$fam.Count) { Write-Host "mods: no converted package found for SWMM mod '$($m.Name)'; will fall back to merged overlay"; $skipped++ }
             continue
         }
         $pk = $byMod[$m.Id]
@@ -452,7 +477,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         if (!$slug) { $slug = $m.Id }
         $dirs = @(Expand-CoopModPackage $pk.FullName (Join-Path $cache $slug) @($m.Options))
         $dir = if ($dirs.Count) { $dirs[0] } else { '' }
-        if (!$dir) { Write-Host "mods: could not unpack $($pk.Name) for '$($m.Name)' (no 7-Zip?); skipped"; continue }
+        if (!$dir) { Write-Host "mods: could not unpack $($pk.Name) for '$($m.Name)'; will fall back to merged overlay"; $skipped++; continue }
         if (Test-CoopLookDir $dir) {
             $nm = Get-CoopLookName $m.Name
             $base = $nm; $i = 2
@@ -468,7 +493,16 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         }
     }
     if (!$lookArgs.Count) { Write-Host 'mods: no character look among the SWMM mods; using the merged overlay'; return @() }
-    return @($lookArgs + $worldArgs)
+    $extra = @()
+    if ($skipped -gt 0 -and $MergedOverlay -and (Test-Path -LiteralPath $MergedOverlay -PathType Container)) {
+        Write-Host "mods: $skipped SWMM mod(s) had no standalone romfs package; merging their non-look files from $MergedOverlay"
+        $extra += @('--world-mod-fallback', $MergedOverlay)
+    }
+    $manifest = if ($MergedOverlay) { Join-Path $MergedOverlay 'savagewind-mods.txt' } else { '' }
+    if ($manifest -and (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+        $extra += @('--swmm-manifest', $manifest)
+    }
+    return @($lookArgs + $worldArgs + $extra)
 }
 function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {
     $modArgs = @()

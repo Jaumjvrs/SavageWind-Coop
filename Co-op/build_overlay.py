@@ -1544,7 +1544,16 @@ def _tex_names_from(src):
     return bfres_rename.texture_names(unyaz(raw))
 
 
-def link_mods(layers, out):
+def is_look_file_rel(rel):
+    """True when rel is a character-look file that must not bleed into world-mod fallback layers."""
+    if LOOK_RE.match(rel) or rel in LOOK_SOUNDS or LOOK_EXTRA_RE.match(rel):
+        return True
+    if rel == 'Actor/Pack/GameROMPlayer.sbactorpack' or rel.startswith('Actor/Pack/Armor_'):
+        return True
+    return rel == 'Model/Player_Animation.sbfres'
+
+
+def link_mods(layers, out, skip_looks=False):
     """Hard-link (or copy) every mod file the overlay doesn't have yet across all layers (highest priority first);
     returns (linked, copied, kept co-op). The list is written BEFORE linking: the next run removes every listed link
     before writing anything, so this script never writes into a linked file."""
@@ -1566,12 +1575,17 @@ def link_mods(layers, out):
                 if rel in seen_rel:
                     continue
                 seen_rel.add(rel)
+                if skip_looks and is_look_file_rel(rel):
+                    continue
                 if rel.startswith('Pack/') and rel.endswith('.pack') and rel not in PACK_LOOKS:
                     # (2026-11-30) a 0.7.0/BNP pack is a patch (Zelda ships Bootup/Title/TitleBG only): merge it into
                     # the game's full pack, or the game boots from a pack missing most of its entries
                     if LOOKS_ONLY:
                         continue  # (no look entry changes in it: the game's own pack stays)
-                    todo.append((('pack', src, rel, False), rel))
+                    if skip_looks and os.path.exists(os.path.join(out, *rel.split('/'))):
+                        kept += 1
+                        continue
+                    todo.append((('pack', src, rel, skip_looks), rel))
                     continue
                 if rel in PACK_LOOKS:  # (a pack with look files: the mods' one for the mods' look, a plain copy)
                     # (2026-11-30) a 0.7.0/BNP pack is often a PATCH (only changed entries): merge it into the
@@ -1952,6 +1966,10 @@ def main():
     ap.add_argument('--split-mods', action='store_true')
     # (2026-12-02) a ticked SWMM option of the --look of that NAME (its options/<x>/.../romfs folder), laid over it in order
     ap.add_argument('--look-option', action='append', default=[], metavar='NAME=DIR')
+    # (issue #44) merged SWMM+ overlay fallback for non-look mods without standalone .bnp/.7z packages (e.g. swmm-slim-1 ZIPs)
+    ap.add_argument('--world-mod-fallback', action='append', default=[], metavar='DIR')
+    # (issue #44) SWMM+ savagewind-mods.txt manifest to copy into OUT so Mods tab sees built_in == true
+    ap.add_argument('--swmm-manifest', default='', metavar='FILE')
     args = ap.parse_args()
     global LOOKS_ONLY, _MOD_SPAN
     # (2026-12-01) ANY mod layer is classified: a layer with a character look gives looks only (its UI/Voice/Event must
@@ -2549,6 +2567,23 @@ def main():
         if LOOK:
             align_look_skeletons(OUT, 'CoopM_', 'LnkM')  # (figures2)
             patch_look_rstb(OUT)
+    if not mods_off and args.world_mod_fallback:
+        fb_layers = [(d, False, f'SWMMFallback:{os.path.basename(d.rstrip(chr(92) + "/"))}')
+                     for d in args.world_mod_fallback if d and os.path.isdir(d)]
+        if fb_layers:
+            LOOKS_ONLY = False
+            LOOK, PACK_LOOKS, PACK_MODELS, MOD_PLAYER_ANIM = set(), {}, {}, None
+            LINK_K, LINK_LIST = 0, 'coop_mod_files_swmm_fallback.txt'
+            linked, copied, kept = link_mods(fb_layers, OUT, skip_looks=True)
+            print(f'world mods fallback: {len(fb_layers)} layer(s): '
+                  f'{linked} files linked, {copied} copied, {kept} already built by co-op')
+    if not mods_off and args.swmm_manifest and os.path.isfile(args.swmm_manifest):
+        import shutil
+        dst_manifest = os.path.join(OUT, 'savagewind-mods.txt')
+        if not os.path.isfile(dst_manifest):
+            shutil.copy2(args.swmm_manifest, dst_manifest)
+            with open(os.path.join(OUT, 'coop_mod_files_manifest.txt'), 'w', encoding='utf-8') as f:
+                f.write('savagewind-mods.txt\n')
     with open(os.path.join(OUT, 'coop_mods_stamp.txt'), 'w') as f:  # (launcher: rebuild when the mods change)
         f.write((args.mods_stamp if (MOD_LAYERS or LOOK_PROFILES) else 'none') + '\n')
     progress(100, 'done')
