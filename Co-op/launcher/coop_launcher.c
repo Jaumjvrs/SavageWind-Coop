@@ -26,7 +26,7 @@
 typedef wchar_t Path[1024];
 static wchar_t title[128] = L"Savage Wind Co-op " COOP_VERSION_FALLBACK;
 static const wchar_t setup_text[] =
-    L"Setting up co-op from your game files (about a minute, only once)...";
+    L"Setting up co-op from your game files (a few minutes, more with mods)...";
 static const wchar_t ini_name[] = L"savagewind.ini";
 static Path test_log;
 /* Only the current unpublished copy is ever removed on failure. */
@@ -329,6 +329,101 @@ static BOOL env_one(const wchar_t *name) {
     return GetEnvironmentVariableW(name, value, _countof(value)) == 1 && *value == L'1';
 }
 
+static BOOL env_zero(const wchar_t *name) {
+    wchar_t value[2];
+    return GetEnvironmentVariableW(name, value, _countof(value)) == 1 && *value == L'0';
+}
+
+static void sync_game_file(const wchar_t *game, const wchar_t *coop, const wchar_t *name) {
+    Path src, dst;
+    join(src, game, name);
+    join(dst, coop, name);
+    WIN32_FILE_ATTRIBUTE_DATA sa;
+    if (!GetFileAttributesExW(src, GetFileExInfoStandard, &sa)) return;
+    if (sa.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return;
+    WIN32_FILE_ATTRIBUTE_DATA da;
+    if (GetFileAttributesExW(dst, GetFileExInfoStandard, &da)) {
+        if (da.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return;
+        if (sa.nFileSizeHigh == da.nFileSizeHigh && sa.nFileSizeLow == da.nFileSizeLow &&
+            CompareFileTime(&sa.ftLastWriteTime, &da.ftLastWriteTime) == 0)
+            return;
+        DeleteFileW(dst);
+    }
+    if (CreateHardLinkW(dst, src, NULL)) return;
+    stage_copy(src, dst, sa.dwFileAttributes, FALSE, FALSE);
+    publish_stage(dst, MOVEFILE_REPLACE_EXISTING);
+}
+
+static BOOL file_contains_ascii(const wchar_t *path, const char *needle) {
+    DWORD attr = attributes(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return FALSE;
+    size_t nlen = strlen(needle);
+    if (!nlen || nlen > 64) return FALSE;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return FALSE;
+    unsigned char buf[65536 + 64];
+    size_t carry = 0, total = 0;
+    BOOL found = FALSE;
+    while (!found && total < 64u * 1024u * 1024u) {
+        size_t got = fread(buf + carry, 1, 65536, f);
+        if (!got) break;
+        total += got;
+        size_t avail = carry + got;
+        if (avail >= nlen) {
+            for (size_t i = 0; i + nlen <= avail; ++i) {
+                if (buf[i] == (unsigned char)needle[0] && memcmp(buf + i, needle, nlen) == 0) {
+                    found = TRUE;
+                    break;
+                }
+            }
+            carry = nlen - 1;
+            memmove(buf, buf + avail - carry, carry);
+        } else {
+            carry = avail;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static void sync_upscalers_and_assets(const wchar_t *game, const wchar_t *coop) {
+    if (!env_zero(L"SAVAGEWIND_COOP_UPSCALERS")) {
+        static const wchar_t *files[] = {
+            L"nvngx_dlss.dll", L"nvngx_dlssg.dll", L"NVIDIA-DLSS-LICENSE.txt",
+            L"amd_fidelityfx_loader_vk.dll", L"amd_fidelityfx_upscaler_vk.dll", L"AMD-FidelityFX-DLL-LICENSE.txt",
+            L"libxess.dll", L"INTEL-XeSS-LICENSE.txt",
+            L"vk_pipelines.seed", L"wordmark.png", L"wordmark_boot.png", L"wordmark_config.png",
+            L"default_splash.jpg"
+        };
+        for (size_t i = 0; i < _countof(files); ++i) sync_game_file(game, coop, files[i]);
+    }
+    if (!env_zero(L"SAVAGEWIND_COOP_OPTISCALER")) {
+        Path opti_ini;
+        join(opti_ini, game, L"OptiScaler.ini");
+        DWORD oa = attributes(opti_ini);
+        if (oa != INVALID_FILE_ATTRIBUTES && !(oa & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+            copy_named(game, coop, L"OptiScaler.ini");
+            copy_named(game, coop, L"fakenvapi.ini");
+            sync_game_file(game, coop, L"dlssg_to_fsr3_amd_is_better.dll");
+            sync_game_file(game, coop, L"fakenvapi.dll");
+            sync_game_file(game, coop, L"nvngx.dll");
+            copy_named(game, coop, L"D3D12_Optiscaler");
+            copy_named(game, coop, L"DlssOverrides");
+            copy_named(game, coop, L"Licenses");
+            static const wchar_t *sideloads[] = {
+                L"dxgi.dll", L"winmm.dll", L"dbghelp.dll", L"version.dll",
+                L"wininet.dll", L"winhttp.dll", L"d3d12.dll"
+            };
+            for (size_t i = 0; i < _countof(sideloads); ++i) {
+                Path cand;
+                join(cand, game, sideloads[i]);
+                if (file_contains_ascii(cand, "OptiScaler")) sync_game_file(game, coop, sideloads[i]);
+            }
+        }
+    }
+}
+
 static BOOL valid_profile(const wchar_t *name) {
     if (!_wcsicmp(name, L"play")) return TRUE;
     if (_wcsnicmp(name, L"play-", 5) || !name[5]) return FALSE;
@@ -361,6 +456,30 @@ static BOOL dependencies(const wchar_t *dir) {
     return TRUE;
 }
 
+static BOOL gamelib_tokens_match(const wchar_t *text, const wchar_t *installed,
+                                 wchar_t *desc, size_t desc_cap, size_t *desc_len) {
+    size_t installed_len = wcslen(installed);
+    const wchar_t *p = text;
+    while (*p) {
+        while (*p && iswspace(*p)) ++p;
+        if (!*p) break;
+        const wchar_t *start = p;
+        while (*p && !iswspace(*p)) ++p;
+        size_t len = (size_t)(p - start);
+        if (len == installed_len && !_wcsnicmp(start, installed, len)) return TRUE;
+        if (*desc_len + len + 4 < desc_cap) {
+            if (*desc_len) {
+                wcscpy(desc + *desc_len, L" / ");
+                *desc_len += 3;
+            }
+            wmemcpy(desc + *desc_len, start, len);
+            *desc_len += len;
+            desc[*desc_len] = 0;
+        }
+    }
+    return FALSE;
+}
+
 static BOOL check_gamelib_match(const wchar_t *want, const wchar_t *have, BOOL require_want,
                                 wchar_t *err, size_t err_cap) {
     if (!is_file(want)) {
@@ -376,13 +495,32 @@ static BOOL check_gamelib_match(const wchar_t *want, const wchar_t *have, BOOL r
         swprintf(err, err_cap, L"Could not read the Savage Wind game library version.");
         return FALSE;
     }
-    BOOL ok = !_wcsicmp(trim(expected), trim(installed));
+    wchar_t *inst_trimmed = trim(installed);
+    wchar_t desc[256] = L"";
+    size_t desc_len = 0;
+    BOOL ok = gamelib_tokens_match(expected, inst_trimmed, desc, _countof(desc), &desc_len);
     if (!ok) {
+        Path compat_dir, compat;
+        wcscpy(compat_dir, want);
+        parent(compat_dir);
+        if (*compat_dir) {
+            join(compat, compat_dir, L"gamelib-compat.id");
+            if (is_file(compat)) {
+                wchar_t *compat_text = read_text(compat, 0);
+                if (compat_text) {
+                    ok = gamelib_tokens_match(compat_text, inst_trimmed, desc, _countof(desc), &desc_len);
+                    free(compat_text);
+                }
+            }
+        }
+    }
+    if (!ok) {
+        const wchar_t *shown = *desc ? desc : trim(expected);
         swprintf(err, err_cap,
                  L"This co-op zip needs a different Savage Wind version than the one installed "
                  L"(game library %ls, the zip needs %ls). Update normal Savage Wind (or use the "
                  L"matching co-op zip), start it once normally, then try again.",
-                 trim(installed), trim(expected));
+                 inst_trimmed, shown);
     }
     free(expected);
     free(installed);
@@ -410,6 +548,7 @@ static const wchar_t *choose_program(const wchar_t *coop, const wchar_t *game, P
     copy_fonts(game, coop);
     copy_named(game, coop, L"colour-luts");
     copy_named(game, coop, L"icon.png");
+    sync_upscalers_and_assets(game, coop);
     return game;
 }
 
@@ -651,20 +790,146 @@ static DWORD child_exit_code(HANDLE child) {
     return code;
 }
 
-static LRESULT CALLBACK setup_window_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_CLOSE) return 0;
-    if (msg == WM_CTLCOLORSTATIC) {  /* (the texts and the icon on the window's white background) */
-        SetBkMode((HDC)wp, TRANSPARENT);
-        SetTextColor((HDC)wp, GetWindowLongPtrW((HWND)lp, GWLP_ID) == 2 ? RGB(0x5f, 0x63, 0x68) : RGB(0x20, 0x21, 0x24));
-        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
-    }
-    return DefWindowProcW(window, msg, wp, lp);
-}
+/* (2026-12-02 night, user report: window looked plain, progress bar kept looping, no close button)
+   The setup / update window is drawn by hand (no common controls): a heading, the current stage, a slim rounded bar,
+   the percentage and the minutes so far. The old bar was a common-control progress bar created with the marquee style;
+   turning the marquee off left the style on, so it kept looping even with a percentage. Now the bar only slides while
+   no percentage is known yet (the first seconds, or the update download), and once one is known it fills smoothly and
+   never goes back. The setup window has the normal close (X) and minimise buttons: closing asks, then stops the setup
+   (all of its programs, through a job object); it starts over the next time. The update window cannot be closed
+   (it is replacing files). */
+static struct {
+    HWND window;
+    int dpi;
+    int pct;            /* the newest percentage, -1 = not known yet */
+    float shown;        /* the drawn fill, 0..100, eased toward pct */
+    float slide;        /* the sliding segment's position while no percentage is known, 0..1 */
+    wchar_t heading[96], stage[220], left[64], right[96], hint[160];
+    BOOL can_close, cancel;
+    HICON icon;
+} prog;
 
-/* (0.2.0: a friendlier setup window with the icon, bigger) the setup window's fonts, made once */
+#define PROG_TIMER 1
+#define PS(v) MulDiv((v), prog.dpi, 96)
+
 static HFONT setup_font(int pixels, int weight) {
     return CreateFontW(-pixels, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+}
+
+static void prog_text(HDC dc, HFONT font, COLORREF colour, const wchar_t *text, int x, int y, int w, int h, UINT flags) {
+    RECT r = { x, y, x + w, y + h };
+    SelectObject(dc, font);
+    SetTextColor(dc, colour);
+    DrawTextW(dc, text, -1, &r, flags | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* a pill (fully rounded ends) from x0 to x1 */
+static void prog_pill(HDC dc, int x0, int x1, int y, int h, COLORREF colour) {
+    if (x1 - x0 < 1) return;
+    HBRUSH brush = CreateSolidBrush(colour);
+    HPEN pen = CreatePen(PS_SOLID, 1, colour);
+    HGDIOBJ ob = SelectObject(dc, brush), op = SelectObject(dc, pen);
+    RoundRect(dc, x0, y, x1, y + h, h, h);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
+static void prog_paint(HWND window) {
+    PAINTSTRUCT ps;
+    HDC screen_dc = BeginPaint(window, &ps);
+    RECT client;
+    GetClientRect(window, &client);
+    int w = client.right, h = client.bottom;
+    HDC dc = CreateCompatibleDC(screen_dc);
+    HBITMAP bmp = CreateCompatibleBitmap(screen_dc, w, h);
+    HGDIOBJ old_bmp = SelectObject(dc, bmp);
+    static HFONT f_head, f_body, f_pct, f_small;
+    static int font_dpi;
+    if (font_dpi != prog.dpi) {
+        if (f_head) DeleteObject(f_head), DeleteObject(f_body), DeleteObject(f_pct), DeleteObject(f_small);
+        f_head = setup_font(PS(19), FW_SEMIBOLD);
+        f_body = setup_font(PS(14), FW_NORMAL);
+        f_pct = setup_font(PS(14), FW_SEMIBOLD);
+        f_small = setup_font(PS(12), FW_NORMAL);
+        font_dpi = prog.dpi;
+    }
+    HBRUSH bg = CreateSolidBrush(RGB(0xff, 0xff, 0xff));
+    FillRect(dc, &client, bg);
+    DeleteObject(bg);
+    SetBkMode(dc, TRANSPARENT);
+    int pad = PS(28);
+    if (prog.icon) DrawIconEx(dc, pad, PS(26), prog.icon, PS(44), PS(44), 0, NULL, DI_NORMAL);
+    int tx = pad + PS(60), tw = w - tx - pad;
+    prog_text(dc, f_head, RGB(0x1b, 0x1d, 0x21), prog.heading, tx, PS(26), tw, PS(26), DT_LEFT | DT_VCENTER);
+    prog_text(dc, f_body, RGB(0x4a, 0x50, 0x58), prog.stage, tx, PS(52), tw, PS(20), DT_LEFT | DT_VCENTER);
+    /* the bar */
+    int bx0 = pad, bx1 = w - pad, by = PS(96), bh = PS(6), bw = bx1 - bx0;
+    if (bh < 4) bh = 4;
+    prog_pill(dc, bx0, bx1, by, bh, RGB(0xe4, 0xe7, 0xeb));
+    COLORREF accent = RGB(0x1f, 0x8f, 0xd8);
+    if (prog.pct < 0) {
+        int seg = bw / 4, x = bx0 - seg + (int)((bw + seg) * prog.slide);
+        int a = x < bx0 ? bx0 : x, b = x + seg > bx1 ? bx1 : x + seg;
+        if (b - a >= bh) prog_pill(dc, a, b, by, bh, accent);
+    } else {
+        int fill = (int)(bw * prog.shown / 100.0f + 0.5f);
+        if (fill > 0 && fill < bh) fill = bh;
+        prog_pill(dc, bx0, bx0 + fill, by, bh, accent);
+    }
+    /* under the bar: the percentage (left), the minutes (right), a hint */
+    prog_text(dc, f_pct, RGB(0x1b, 0x1d, 0x21), prog.left, bx0, by + PS(14), bw / 2, PS(20), DT_LEFT | DT_VCENTER);
+    prog_text(dc, f_small, RGB(0x6b, 0x71, 0x7a), prog.right, bx0 + bw / 3, by + PS(14), bw - bw / 3, PS(20),
+              DT_RIGHT | DT_VCENTER);
+    prog_text(dc, f_small, RGB(0x8a, 0x90, 0x98), prog.hint, bx0, h - PS(30), bw, PS(18), DT_LEFT | DT_VCENTER);
+    BitBlt(screen_dc, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    EndPaint(window, &ps);
+}
+
+static LRESULT CALLBACK setup_window_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CLOSE:
+        if (prog.can_close && !prog.cancel &&
+            MessageBoxW(window, L"Stop the co-op setup?\n\nNothing is lost: it starts over the next time you open "
+                                L"Savage Wind Co-op.", title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+            prog.cancel = TRUE;
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_DESTROY:
+        KillTimer(window, PROG_TIMER);
+        if (prog.window == window) prog.window = NULL;
+        return 0;
+    case WM_PAINT:
+        prog_paint(window);
+        return 0;
+    case WM_TIMER: {
+        BOOL dirty = FALSE;
+        if (prog.pct < 0) {
+            prog.slide += 0.012f;
+            if (prog.slide > 1) prog.slide = 0;
+            dirty = TRUE;
+        } else if (prog.shown < prog.pct) {
+            float step = (prog.pct - prog.shown) * 0.12f;
+            prog.shown = prog.pct - prog.shown < 0.2f ? (float)prog.pct : prog.shown + (step < 0.15f ? 0.15f : step);
+            dirty = TRUE;
+        }
+        if (dirty) InvalidateRect(window, NULL, FALSE);
+        return 0;
+    }
+    case 0x02E0 /* WM_DPICHANGED */: {
+        prog.dpi = HIWORD(wp);
+        RECT *r = (RECT *)lp;
+        SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    }
+    return DefWindowProcW(window, msg, wp, lp);
 }
 
 static void pump_messages(void) {
@@ -675,84 +940,152 @@ static void pump_messages(void) {
     }
 }
 
-static HWND progress_window(HINSTANCE inst, const wchar_t *heading_text, const wchar_t *body_text) {
-    /* Resolve the progress control at runtime so the launcher stays lightweight. */
-    static BOOL controls_ready = FALSE, class_ready = FALSE;
-    if (!controls_ready) {
-        HMODULE controls = LoadLibraryExW(L"comctl32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!controls) return NULL;
-        BOOL (WINAPI *init)(const INITCOMMONCONTROLSEX *) =
-            (BOOL (WINAPI *)(const INITCOMMONCONTROLSEX *))GetProcAddress(controls, "InitCommonControlsEx");
-        INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_PROGRESS_CLASS };
-        if (!init || !init(&icc)) return NULL;
-        controls_ready = TRUE;
-    }
+/* (2026-12-02, user report: setup reached 100% and never finished) Only a real change asks for a repaint: the wait loop called
+   this every pass, so a repaint was always pending, MsgWaitForMultipleObjects reported the pending input every time
+   (never the finished setup) and the launcher spun at 100% CPU with the window up at "Done". */
+static BOOL prog_copy(wchar_t *dst, size_t n, const wchar_t *src) {
+    if (!src || !wcsncmp(dst, src, n - 1)) return FALSE;
+    wcsncpy(dst, src, n - 1);
+    dst[n - 1] = 0;
+    return TRUE;
+}
+
+static void prog_set(const wchar_t *stage, const wchar_t *left, const wchar_t *right) {
+    BOOL changed = prog_copy(prog.stage, _countof(prog.stage), stage);
+    changed |= prog_copy(prog.left, _countof(prog.left), left);
+    changed |= prog_copy(prog.right, _countof(prog.right), right);
+    if (changed && prog.window) InvalidateRect(prog.window, NULL, FALSE);
+}
+
+static HWND progress_window(HINSTANCE inst, const wchar_t *heading_text, const wchar_t *body_text, BOOL can_close) {
+    static BOOL class_ready = FALSE;
     if (!class_ready) {
         WNDCLASSW cls = { .lpfnWndProc = setup_window_proc, .hInstance = inst,
                           .hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)),
                           .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
-                          .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1),
+                          .hbrBackground = NULL,
                           .lpszClassName = L"SavageWindCoopSetup" };
         if (!RegisterClassW(&cls)) return NULL;
         class_ready = TRUE;
     }
+    memset(&prog, 0, sizeof prog);
+    prog.pct = -1;
+    prog.can_close = can_close;
+    wcsncpy(prog.heading, heading_text, _countof(prog.heading) - 1);
+    wcsncpy(prog.stage, body_text, _countof(prog.stage) - 1);
+    if (can_close) wcscpy(prog.hint, L"You can close this window to stop; setup then starts over next time.");
+    else wcscpy(prog.hint, L"Please keep this window open.");
     /* Layout in 96-dpi pixels, scaled to the screen (the manifest makes the program DPI aware: sharp text) */
     HDC screen = GetDC(NULL);
-    int dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
+    prog.dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
     if (screen) ReleaseDC(NULL, screen);
-#define S(v) MulDiv((v), dpi, 96)
-    RECT frame = {0, 0, S(480), S(156)};
-    AdjustWindowRect(&frame, WS_CAPTION, FALSE);
+    DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT frame = {0, 0, PS(500), PS(172)};
+    AdjustWindowRect(&frame, style, FALSE);
     int width = frame.right - frame.left, height = frame.bottom - frame.top;
-    HWND window = CreateWindowExW(0, L"SavageWindCoopSetup", title, WS_CAPTION,
+    HWND window = CreateWindowExW(0, L"SavageWindCoopSetup", title, style,
                                  (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
                                  (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
                                  width, height, NULL, NULL, inst, NULL);
     if (!window) return NULL;
-    static HFONT heading_font, body_font;
-    if (!heading_font) heading_font = setup_font(S(20), FW_SEMIBOLD);
-    if (!body_font) body_font = setup_font(S(15), FW_NORMAL);
-    HWND icon = CreateWindowExW(0, L"STATIC", NULL, WS_CHILD | WS_VISIBLE | SS_ICON | SS_REALSIZEIMAGE,
-                                S(24), S(24), S(48), S(48), window, NULL, inst, NULL);
-    HICON big = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, S(48), S(48), 0);
-    if (big) SendMessageW(icon, STM_SETICON, (WPARAM)big, 0);
-    HWND heading = CreateWindowExW(0, L"STATIC", heading_text, WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
-                                   S(92), S(22), S(364), S(28), window, (HMENU)1, inst, NULL);
-    SendMessageW(heading, WM_SETFONT, (WPARAM)heading_font, TRUE);
-    HWND body = CreateWindowExW(0, L"STATIC", body_text,
-                                WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(92), S(52), S(364), S(44), window, (HMENU)2,
-                                inst, NULL);
-    SendMessageW(body, WM_SETFONT, (WPARAM)body_font, TRUE);
-    HWND progress = CreateWindowExW(0, PROGRESS_CLASSW, NULL, WS_CHILD | WS_VISIBLE | PBS_MARQUEE,
-                                    S(24), S(112), S(432), S(16), window, NULL, inst, NULL);
-#undef S
-    SendMessageW(progress, PBM_SETMARQUEE, TRUE, 30);
+    if (!can_close) EnableMenuItem(GetSystemMenu(window, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+    prog.icon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, PS(44), PS(44), 0);
+    prog.window = window;
+    SetTimer(window, PROG_TIMER, 16, NULL);
     ShowWindow(window, SW_SHOWNORMAL);
     UpdateWindow(window);
     return window;
 }
 
 static HWND setup_window(HINSTANCE inst) {
-    return progress_window(inst, L"Setting up Savage Wind Co-op",
-                           L"Making the co-op files from your own game files.\n"
-                           L"This takes about a minute, only the first time.");
+    HWND w = progress_window(inst, L"Setting up Savage Wind Co-op", L"Reading your game files and mods", TRUE);
+    prog_set(NULL, L"Starting", L"Usually takes 5-15 minutes");
+    return w;
 }
 
-static void wait_setup(HWND window, HANDLE child) {
+/* the builder's stage text, made friendlier: "figure 36/1781" -> "Building the co-op figures: 36 of 1781",
+   "a/b" -> "a of b", first letter in capitals */
+static void nice_stage(const wchar_t *in, wchar_t *out, size_t n) {
+    wchar_t tmp[220];
+    int a, b;
+    if (swscanf(in, L"figure %d/%d", &a, &b) == 2)
+        swprintf(tmp, _countof(tmp), L"Building the co-op figures: %d of %d", a, b);
+    else {
+        size_t j = 0;
+        for (size_t i = 0; in[i] && j + 4 < _countof(tmp); i++) {
+            if (in[i] == L'/' && i && iswdigit(in[i - 1]) && iswdigit(in[i + 1])) {
+                wcscpy(tmp + j, L" of ");
+                j += 4;
+            } else tmp[j++] = in[i];
+        }
+        tmp[j] = 0;
+    }
+    if (tmp[0]) tmp[0] = towupper(tmp[0]);
+    wcsncpy(out, tmp, n - 1);
+    out[n - 1] = 0;
+}
+
+static HANDLE setup_job;  /* the setup's programs (killed together when the player stops the setup) */
+
+static void wait_setup(HWND window, HANDLE child, const wchar_t *log) {
+    /* (2026-11-30) The builder prints "PROGRESS <0..100> <text>" lines; read the newest from the setup log and show
+       the percentage, the current stage and the minutes so far. */
+    ULONGLONG t0 = GetTickCount64();
     if (window) {
         DWORD result;
-        while ((result = MsgWaitForMultipleObjects(1, &child, FALSE, INFINITE, QS_ALLINPUT)) == WAIT_OBJECT_0 + 1) {
-            MSG msg;
-            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        for (;;) {
+            result = MsgWaitForMultipleObjects(1, &child, FALSE, 250, QS_ALLINPUT);
+            if (result == WAIT_OBJECT_0) break;
+            if (result == WAIT_OBJECT_0 + 1) pump_messages();
+            /* (pending input is reported before a finished child: look at the child itself too) */
+            if (WaitForSingleObject(child, 0) == WAIT_OBJECT_0) {
+                result = WAIT_OBJECT_0;
+                break;
             }
+            if (prog.cancel) {
+                if (setup_job) TerminateJobObject(setup_job, 1);
+                else TerminateProcess(child, 1);
+                WaitForSingleObject(child, 5000);
+                DestroyWindow(window);
+                ExitProcess(0);
+            }
+            static ULONGLONG last_read;  /* (the bar's animation timer wakes this loop often: read the log 4x a second) */
+            if (GetTickCount64() - last_read < 250) continue;
+            last_read = GetTickCount64();
+            ULONGLONG min = (GetTickCount64() - t0) / 60000;
+            wchar_t right[96];
+            if (min >= 1) swprintf(right, _countof(right), L"%llu min so far", (unsigned long long)min);
+            else wcscpy(right, L"Usually takes 5-15 minutes");
+            wchar_t *all = (log && is_file(log)) ? read_text(log, 0) : NULL;
+            if (all) {
+                wchar_t *hit = NULL, *p = all;
+                while ((p = wcsstr(p, L"PROGRESS "))) {
+                    hit = p;
+                    p += 9;
+                }
+                int pct = 0;
+                wchar_t label[200];
+                label[0] = 0;
+                if (hit && swscanf(hit + 9, L"%d %199[^\r\n]", &pct, label) >= 1) {
+                    if (pct < 0) pct = 0;
+                    if (pct > 100) pct = 100;
+                    if (pct > prog.pct) prog.pct = pct;  /* (never back) */
+                    wchar_t stage[220], left[64];
+                    nice_stage(label, stage, _countof(stage));
+                    swprintf(left, _countof(left), L"%d%%", prog.pct);
+                    prog_set(stage[0] ? stage : NULL, left, prog.pct >= 100 ? L"" : right);
+                } else prog_set(NULL, NULL, right);
+                free(all);
+            } else prog_set(NULL, NULL, right);
         }
         DestroyWindow(window);
+        prog.window = NULL;
         if (result == WAIT_OBJECT_0) return;
     }
     WaitForSingleObject(child, INFINITE);
 }
+
+#undef PS
 
 static BOOL current_stamp(const wchar_t *script, const wchar_t *stamp) {
     if (!is_file(stamp)) return FALSE;
@@ -779,18 +1112,23 @@ static void require_file(const wchar_t *path) {
     if (!is_file(path)) fail(L"A required co-op file is missing:\n%ls", path);
 }
 
-/* (2026-11-28) SWMM (github.com/ustruct/SWMM): its loader DLL sets SAVAGEWIND_ROMFS_OVERLAY to SWMM's merged mod
-   folder when the game starts, which used to replace the co-op folder (the other players then drew wrong). Now the
-   launcher reads SWMM's loader.ini, builds the co-op overlay on top of that folder (build_overlay.py --mods) and tells
-   the loader to leave the overlay alone (SWMM_MODS=0). SAVAGEWIND_COOP_MODS=0: ignore SWMM's mods;
-   SAVAGEWIND_COOP_SWMM_INI: another loader.ini (tests). */
-static BOOL swmm_mods(Path dir) {
+#include "swmm_plus.h"
+
+/* (2026-11-28) SWMM+ (Revivedx/SWMMPlus) & legacy SWMM (github.com/ustruct/SWMM): reads SWMM+'s settings.yml (or
+   incoming SAVAGEWIND_ROMFS_OVERLAY from SWMM+ Launch) first, falling back to legacy loader.ini; builds the co-op
+   overlay on top of that folder (build_overlay.py --mods) and tells the legacy loader to leave the overlay alone
+   (SWMM_MODS=0). SAVAGEWIND_COOP_MODS=0: ignore all mods; SAVAGEWIND_COOP_SWMMPLUS=0: ignore SWMM+. */
+static BOOL swmm_mods(const wchar_t *coop, const wchar_t *game, const wchar_t *data,
+                      const wchar_t *incoming_overlay, Path dir) {
     *dir = 0;
     wchar_t off[4];
     if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODS", off, _countof(off)) == 1 && *off == L'0') return FALSE;
+    if (swmm_plus_mods(coop, game, data, incoming_overlay, dir)) return TRUE;
+    if (swmm_plus_ini_disabled(data, game)) return FALSE;
     Path ini, appdata;
     DWORD n = GetEnvironmentVariableW(L"SAVAGEWIND_COOP_SWMM_INI", ini, _countof(ini));
     if (!n || n >= _countof(ini)) {
+        if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_SWMM_YML", appdata, _countof(appdata)) > 0) return FALSE;
         n = GetEnvironmentVariableW(L"APPDATA", appdata, _countof(appdata));
         if (!n || n >= _countof(appdata)) return FALSE;
         join(ini, appdata, L"SWMM\\loader.ini");
@@ -954,7 +1292,8 @@ static void modstab_hash_root(const wchar_t *root, unsigned long long *hash, uns
     free(text);
 }
 
-static void mods_state(const wchar_t *game, const wchar_t *data, Path mods, BOOL *has_modstab, wchar_t want[64]) {
+static void mods_state(const wchar_t *coop, const wchar_t *game, const wchar_t *data,
+                       const wchar_t *incoming_overlay, Path mods, BOOL *has_modstab, wchar_t want[64]) {
     *mods = 0;
     *has_modstab = FALSE;
     wcscpy(want, L"none");
@@ -962,8 +1301,9 @@ static void mods_state(const wchar_t *game, const wchar_t *data, Path mods, BOOL
     if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODS", off, _countof(off)) == 1 && *off == L'0') return;
     unsigned long long hash = 0;
     unsigned files = 0, mod_count = 0, order_idx = 0;
-    if (swmm_mods(mods)) {
+    if (swmm_mods(coop, game, data, incoming_overlay, mods)) {
         mods_walk(mods, wcslen(mods) + 1, &hash, &files, 0, FALSE, 0);
+        swmm_plus_hash_list(mods, &hash);
         if (!files) *mods = 0;
     }
     BOOL modstab_off = GetEnvironmentVariableW(L"SAVAGEWIND_COOP_MODSTAB", off, _countof(off)) == 1 && *off == L'0';
@@ -978,11 +1318,11 @@ static void mods_state(const wchar_t *game, const wchar_t *data, Path mods, BOOL
 }
 
 static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *game, const wchar_t *data,
-                            const wchar_t *romfs, Path overlay) {
+                            const wchar_t *incoming_overlay, const wchar_t *romfs, Path overlay) {
     Path local, script, stamp, tables, actor, sword, mods, mods_stamp;
     wchar_t mods_want[64];
     BOOL has_modstab = FALSE;
-    mods_state(game, data, mods, &has_modstab, mods_want);
+    mods_state(coop, game, data, incoming_overlay, mods, &has_modstab, mods_want);
     join(local, coop, L"local");
     join(overlay, local, L"overlay");
     join(script, coop, L"build_overlay.py");
@@ -1032,12 +1372,45 @@ static void prepare_overlay(HINSTANCE inst, const wchar_t *coop, const wchar_t *
             size_t used = wcslen(command);
             swprintf(command + used, _countof(command) - used, L" --mods-stamp %ls", mods_want);
         }
+        /* (2026-12-01) With mods the arguments come from setup_coop.ps1 (launcher_common.ps1 Get-CoopModArgs): one co-op
+           look per character mod (SWMM's per-mod packages, Mods tab) and the mods' world files. The merged SWMM overlay
+           above would give ONE mashed-up "SWMM" look. Without PowerShell (or the script) the plain command above runs. */
+        Path ps1, psexe, sysdir;
+        const wchar_t *run_exe = python;
+        join(ps1, coop, L"setup_coop.ps1");
+        UINT sysn = GetSystemDirectoryW(sysdir, _countof(sysdir));
+        if ((*mods || has_modstab) && is_file(ps1) && sysn && sysn < _countof(sysdir) - 40) {
+            join(psexe, sysdir, L"WindowsPowerShell\\v1.0\\powershell.exe");
+            if (is_file(psexe)) {
+                run_exe = psexe;
+                swprintf(command, _countof(command),
+                         L"\"%ls\" -NoProfile -ExecutionPolicy Bypass -File \"%ls\" -SkipIni -ModsStamp %ls",
+                         psexe, ps1, mods_want);
+                const wchar_t *leaf = wcsrchr(data, L'\\');
+                if (leaf && !wcsncmp(leaf + 1, L"play", 4)) {
+                    size_t used = wcslen(command);
+                    swprintf(command + used, _countof(command) - used, L" -Profile \"%ls\"", leaf + 1);
+                }
+            }
+        }
         if (*test_log) message(setup_text, MB_ICONINFORMATION);
         HWND window = setup_window(inst);
         HANDLE out = child_log(log);
-        HANDLE child = start_child(python, command, coop, out, out);
-        wait_setup(window, child);
+        HANDLE child = start_child(run_exe, command, coop, out, out);
+        /* (the setup's programs in one job: stopping the setup from its window stops all of them) */
+        setup_job = CreateJobObjectW(NULL, NULL);
+        if (setup_job) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = {0};
+            lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(setup_job, JobObjectExtendedLimitInformation, &lim, sizeof lim) ||
+                !AssignProcessToJobObject(setup_job, child)) {
+                CloseHandle(setup_job);
+                setup_job = NULL;
+            }
+        }
+        wait_setup(window, child, log);
         DWORD code = child_exit_code(child);
+        if (setup_job) CloseHandle(setup_job), setup_job = NULL;
         if (code || !current_stamp(script, stamp)) {
             wchar_t *tail = read_text(log, 2600);
             fail(L"Co-op setup could not finish (code %lu).\n\n%ls\n\nSetup log:\n%ls",
@@ -1054,7 +1427,7 @@ static void set_env(const wchar_t *key, const wchar_t *value) {
         fail(L"Could not set up the game environment. Windows error %lu.", (unsigned long)GetLastError());
 }
 
-static void game_environment(const wchar_t *dlls, const wchar_t *data, const wchar_t *save,
+static void game_environment(const wchar_t *dlls, const wchar_t *game, const wchar_t *data, const wchar_t *save,
                              const wchar_t *ini, const wchar_t *library, const wchar_t *overlay) {
     static const wchar_t *clear[] = {
         L"SAVAGEWIND_SAVE_DIR", L"SAVAGEWIND_HIDDEN", L"SAVAGEWIND_TEST_WARP", L"SAVAGEWIND_INPUT",
@@ -1068,6 +1441,7 @@ static void game_environment(const wchar_t *dlls, const wchar_t *data, const wch
     set_env(L"SAVAGEWIND_DEFAULT_SAVE_DIR", save);
     set_env(L"SAVAGEWIND_SETTINGS", ini);
     set_env(L"SAVAGEWIND_GAME_LIB", library);
+    set_env(L"SAVAGEWIND_DLL_DIR", game);
     set_env(L"SAVAGEWIND_NO_LAUNCHER", L"1");
     set_env(L"SAVAGEWIND_ROMFS_OVERLAY", overlay);
     set_env(L"SWMM_MODS", L"0");  /* (SWMM's loader: keep our overlay; its mods are already in it, prepare_overlay) */
@@ -1885,7 +2259,10 @@ static BOOL run_tar_extract(const wchar_t *zip_path, const wchar_t *dst_dir, con
     CloseHandle(pi.hThread);
     if (progress_hwnd) {
         DWORD res;
-        while ((res = MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT)) == WAIT_OBJECT_0 + 1)
+        /* (the sliding bar repaints all the time and pending input is reported before a finished child: also look at
+           the child itself, or this never ends) */
+        while ((res = MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT)) == WAIT_OBJECT_0 + 1 &&
+               WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0)
             pump_messages();
     } else {
         WaitForSingleObject(pi.hProcess, INFINITE);
@@ -2038,8 +2415,8 @@ static BOOL apply_update(HINSTANCE inst, const wchar_t *coop, const wchar_t *gam
     }
 
     HWND win = *test_log ? NULL : progress_window(inst, L"Updating Savage Wind Co-op",
-                                                  L"Downloading and checking the new version.\n"
-                                                  L"Your saves and settings will be kept.");
+                                                  L"Downloading and checking the new version", FALSE);
+    if (win) wcscpy(prog.hint, L"Your saves and settings will be kept. Please keep this window open.");
     BOOL swapped_and_restarting = FALSE;
 
     if (!rel->zip_url[0] || !rel->sha_url[0]) {
@@ -2376,6 +2753,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
     wchar_t current_ver[64];
     load_current_version(coop, current_ver, _countof(current_ver));
     swprintf(title, _countof(title), L"Savage Wind Co-op %ls", current_ver);
+    {  /* (dev) SAVAGEWIND_COOP_UI_PREVIEW=<seconds>: show the setup window with made-up progress, then quit */
+        wchar_t pv[16];
+        if (GetEnvironmentVariableW(L"SAVAGEWIND_COOP_UI_PREVIEW", pv, _countof(pv)) && _wtoi(pv) > 0) {
+            int secs = _wtoi(pv);
+            HWND w = setup_window(inst);
+            ULONGLONG t0 = GetTickCount64(), end = t0 + (ULONGLONG)secs * 1000;
+            while (w && GetTickCount64() < end && !prog.cancel) {
+                MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+                pump_messages();
+                double f = (double)(GetTickCount64() - t0) / (secs * 1000.0);
+                if (f > 0.15) {
+                    int pct = 10 + (int)(60 * (f - 0.15) / 0.85), n = 1781 * (pct - 10) / 60 + 1;
+                    wchar_t raw[64], stage[220], left[16];
+                    swprintf(raw, _countof(raw), L"figure %d/1781", n);
+                    nice_stage(raw, stage, _countof(stage));
+                    prog.pct = pct;
+                    swprintf(left, _countof(left), L"%d%%", pct);
+                    prog_set(stage, left, L"2 min so far");
+                }
+            }
+            ExitProcess(0);
+        }
+    }
+
+    Path incoming_overlay = {0};
+    {
+        DWORD ov_n = GetEnvironmentVariableW(L"SAVAGEWIND_ROMFS_OVERLAY", incoming_overlay, _countof(incoming_overlay));
+        if (!ov_n || ov_n >= _countof(incoming_overlay)) *incoming_overlay = 0;
+    }
 
     int argc;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -2391,6 +2797,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
             fresh = TRUE;
         } else if (!_wcsicmp(argv[i], L"-Exclusive")) {
             exclusive = TRUE;
+        } else if (swmm_plus_ignore_arg(argv[i])) {
+            continue;
         } else {
             fail(L"Unknown option: %ls\n\nAvailable options: -Profile NAME, -FreshSave, -Exclusive.", argv[i]);
         }
@@ -2422,7 +2830,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
         Path mods;
         wchar_t want[64];
         BOOL has_modstab = FALSE;
-        mods_state(game, data, mods, &has_modstab, want);  /* (test_mods_launcher: SWMM + Mods-tab detection) */
+        mods_state(coop, game, data, incoming_overlay, mods, &has_modstab, want);  /* (test_mods_launcher: SWMM+ + Mods-tab detection) */
         updater_log(coop, "test: SWMM mods %ls, fingerprint %ls (modstab %ls)",
                     *mods ? L"found" : L"none", want, has_modstab ? L"found" : L"none");
         updater_log(coop, "test: reached launch point, skipping game start");
@@ -2430,10 +2838,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
         CloseHandle(mutex);
         return 0;
     }
-    prepare_overlay(inst, coop, game, data, romfs, overlay);
+    prepare_overlay(inst, coop, game, data, incoming_overlay, romfs, overlay);
     migrate(coop, game);
     prepare_data(game, data, save, ini, fresh, exclusive);
-    game_environment(dlls, data, save, ini, library, overlay);
+    game_environment(dlls, game, data, save, ini, library, overlay);
     int code = run_game(exe, extracted, data);
     ReleaseMutex(mutex);
     CloseHandle(mutex);

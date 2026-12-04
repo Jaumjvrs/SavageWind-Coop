@@ -1287,6 +1287,10 @@ void menu_tabs_focus(bool first_tab);
 // SWMM+, the mod manager: found where its installers put it (an SWMM+ folder in the data folder or beside it - a portable copy;
 // Programs\SWMM for the user; Program Files\SWMM), or SAVAGEWIND_SWMM (test). Not found: Home offers its download page.
 #define SWMM_RELEASES_URL "https://github.com/Revivedx/SWMMPlus/releases"
+static bool swmmplus_ui_on(void) {
+    const char *e = getenv("SAVAGEWIND_COOP_SWMMPLUS_UI");
+    return !(e && e[0] == '0' && e[1] == '\0');
+}
 static std::string swmm_find(bool now_ = false) {
     static uint64_t next;
     static std::string found;
@@ -1296,17 +1300,34 @@ static std::string swmm_find(bool now_ = false) {
     found.clear();
     std::vector<std::string> c;
     if (const char *e = getenv("SAVAGEWIND_SWMM")) c.push_back(e);
+    auto dir_parent = [](const std::string &p) -> std::string {
+        size_t sl = p.find_last_of("/\\");
+        return sl == std::string::npos ? "" : p.substr(0, sl);
+    };
     std::string root = rt_data_root();
     // (a portable copy beside Savage Wind's own folder: <parent>/SWMM+ next to <parent>/Savage Wind)
-    std::string parent = root.substr(0, root.find_last_of("/\\") == std::string::npos ? 0 : root.find_last_of("/\\"));
+    std::string parent = dir_parent(root);
+    bool coop_ui = swmmplus_ui_on();
+    std::string parent2 = coop_ui && !parent.empty() ? dir_parent(parent) : "";
+    std::string parent3 = coop_ui && !parent2.empty() ? dir_parent(parent2) : "";
+    const char *dll_dir = coop_ui ? getenv("SAVAGEWIND_DLL_DIR") : NULL;
+    std::string dll_s = (dll_dir && *dll_dir) ? std::string(dll_dir) : "";
+    std::string dll_p = !dll_s.empty() ? dir_parent(dll_s) : "";
 #ifdef _WIN32
-    c.push_back(root + "/SWMM+/swmm.exe");
-    if (!parent.empty()) c.push_back(parent + "/SWMM+/swmm.exe");
+    const char *swmm_rel = "/SWMM+/swmm.exe";
+#else
+    const char *swmm_rel = "/SWMM+/swmm";
+#endif
+    c.push_back(root + swmm_rel);
+    if (!parent.empty()) c.push_back(parent + swmm_rel);
+    if (!parent2.empty()) c.push_back(parent2 + swmm_rel);
+    if (!parent3.empty()) c.push_back(parent3 + swmm_rel);
+    if (!dll_s.empty()) c.push_back(dll_s + swmm_rel);
+    if (!dll_p.empty()) c.push_back(dll_p + swmm_rel);
+#ifdef _WIN32
     if (const char *la = getenv("LOCALAPPDATA")) c.push_back(std::string(la) + "/Programs/SWMM/swmm.exe");
     if (const char *pf = getenv("ProgramFiles")) c.push_back(std::string(pf) + "/SWMM/swmm.exe");
 #else
-    c.push_back(root + "/SWMM+/swmm");
-    if (!parent.empty()) c.push_back(parent + "/SWMM+/swmm");
     if (const char *h = getenv("HOME")) c.push_back(std::string(h) + "/.local/bin/swmm");
     c.push_back("/usr/local/bin/swmm");
     c.push_back("/usr/bin/swmm");
@@ -1399,8 +1420,11 @@ static uint64_t g_swmm_started;
 // starts Savage Wind with that folder as SAVAGEWIND_ROMFS_OVERLAY; Play does the same, so SWMM+ is opened only to add
 // or change mods. Mods turned off in SWMM+: its list names none, and Play loads none.
 static std::string swmm_settings_path(const std::string &exe) {
-    std::string dir = exe.substr(0, exe.find_last_of("/\\"));
-    if (is_dir(dir + "/config")) return dir + "/config/settings.yml";  // (a portable copy: its settings beside it)
+    if (!exe.empty()) {
+        size_t sl = exe.find_last_of("/\\");
+        std::string dir = sl == std::string::npos ? "" : exe.substr(0, sl);
+        if (!dir.empty() && is_dir(dir + "/config")) return dir + "/config/settings.yml";  // (a portable copy: its settings beside it)
+    }
 #ifdef _WIN32
     const char *ad = getenv("APPDATA");
     return ad && *ad ? std::string(ad) + "\\SWMM\\settings.yml" : "";  // (i18n-skip: a path)
@@ -1458,7 +1482,14 @@ struct SwmmMods {
 };
 static SwmmMods swmm_mods_read(const std::string &exe) {
     SwmmMods m;
-    std::string dir = exe.empty() ? "" : swmm_deploy_dir(swmm_settings_path(exe));
+    std::string yml;
+    if (swmmplus_ui_on()) {
+        const char *env_yml = getenv("SAVAGEWIND_COOP_SWMM_YML");
+        yml = (env_yml && *env_yml) ? std::string(env_yml) : swmm_settings_path(exe);
+    } else if (!exe.empty()) {
+        yml = swmm_settings_path(exe);
+    }
+    std::string dir = yml.empty() ? "" : swmm_deploy_dir(yml);
     FILE *f = dir.empty() ? NULL : fopen((dir + "/savagewind-mods.txt").c_str(), "rb");  // (i18n-skip: a file)
     if (!f) return m;
     char line[1024];

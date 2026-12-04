@@ -539,6 +539,7 @@ int control_console_names(const char *prefix, const char **out, int max) {
 extern void bench_frame(uint64_t frame);
 extern bool bench_active(void);
 extern void control_tp_frame(uint64_t frame);
+extern bool control_tp_busy(void);  // (control_tp.c: a request queued or running; the co-op "teleport to partner" uses it)
 #include "control_cells.h"
 extern bool assists_no_fall_damage_enabled(void);
 
@@ -556,7 +557,7 @@ void control_frame(uint64_t frame) {
     control_place_frame();
     bench_frame(frame);
     assists_frame();
-    if (!dev_mode && bench_active()) control_tp_frame(frame);
+    if (!dev_mode && (bench_active() || control_tp_busy())) control_tp_frame(frame);
     if (dev_mode) control_game_frame(frame);
     console_pump();
     if (!queued) return;

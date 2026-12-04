@@ -33,6 +33,7 @@ static const int8_t rag_parent_guess[COOP_POSE_BONES] = {-1, 0, 1, 2, 3, 4, 3, 6
 #define RAG_IN_S 0.15f
 #define RAG_OUT_S 0.35f
 static volatile uint64_t rag_dev_until_ns;
+static bool downed_is_down(void);  // (downed.inc; (108) our Link lies in the revive window)
 
 static bool rag_on(void) {
     static int on = -1;
@@ -98,7 +99,9 @@ static void r9_tmul(const float a[9], const float b[9], float o[9]) {  // o = a^
 
 // ---- sender
 static bool rag_as(const char *as) {
-    return !strncmp(as, "SlippingDown", 12) || !strcmp(as, "DeadRagdoll") || !strcmp(as, "DamageL");
+    // (108) LandDamage (a fall death) is a Havok ragdoll too
+    return !strncmp(as, "SlippingDown", 12) || !strcmp(as, "DeadRagdoll") || !strcmp(as, "DamageL") ||
+           !strcmp(as, "LandDamage");
 }
 static void rag_send(Cpu *c) {
     static bool sending, active_was;
@@ -108,9 +111,13 @@ static void rag_send(Cpu *c) {
     char as[40] = "";
     bool ok = rag_on() && pinfo && in_guest(pa) && local_in_world();
     if (ok) player_as_name(c, pa, as, sizeof as);
-    bool active = ok && (rag_as(as) || now < rag_dev_until_ns);
+    // (108) while our Link lies in the revive window the pose is sent every frame, ACTIVE: a Havok ragdoll that settled
+    // on a slope is then the avatar's pose too (the bones are the lying pose even when the AS shows a stand-up clip).
+    bool ragdoll_pose = rag_as(as);
+    bool active = ok && (ragdoll_pose || downed_is_down() || now < rag_dev_until_ns);
+    bool stream = ok && (active || downed_is_down());
     if (active) tail_until_ns = now + RAG_TAIL_NS;
-    if (!ok || (!active && now >= tail_until_ns)) {
+    if (!ok || (!stream && now >= tail_until_ns)) {
         if (sending) {
             coop_net_set_pose(NULL);
             if (said++ < 60) LOG("[coop] ragdoll: our Link is up again (AS %s): pose no longer sent\n", as[0] ? as : "-");
@@ -187,6 +194,8 @@ static struct {
     uint64_t last_ns;
 } rag;
 static struct { uint64_t actor; uint64_t node[COOP_POSE_BONES]; bool on[COOP_POSE_BONES], failed[COOP_POSE_BONES]; } rag_pup[COOP_ARMOR_SLOTS];
+// (108) true while a fresh ragdoll pose is blended into the avatar's bones (the downed lying pose must not fight it)
+static bool rag_active_pose(void) { return rag.actor && rag.have_target && rag.w > 0.05f; }
 
 static void rag_node_del(Cpu *c, uint64_t node, uint64_t actor) {
     Cpu saved = *c;

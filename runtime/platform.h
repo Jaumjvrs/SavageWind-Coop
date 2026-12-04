@@ -110,6 +110,11 @@ bool plat_file_flush(const char *path);
 // The display's peak luminance from the active Windows HDR calibration ICC profile (MHC2 tag, nits), 0 if unknown.
 // hwnd: the game window (SDL_PROP_WINDOW_WIN32_HWND_POINTER), may be NULL. profile: the applied ICC file name.
 int plat_hdr_peak_nits(void *hwnd, char *profile, size_t profile_size);
+// (co-op split screen, 2026-12-02 PADVIRT) Virtual controllers made by ViGEm / Nefarius VirtualPad (DSX,
+// DS4Windows...: a virtual Xbox 360 pad that mirrors a real DualSense). The number of such Xbox 360 pads present
+// (XInput gives SDL no device path to tell which slot is which), and whether an SDL HID device path is one.
+int plat_pad_virtual_xinput(void);
+bool plat_pad_path_virtual(const char *sdl_path);
 #endif
 
 // ---- diagnostics

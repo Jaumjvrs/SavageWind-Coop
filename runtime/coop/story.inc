@@ -160,6 +160,7 @@ static void event_dev_frame(Cpu *c) {
 #define STORY_RADIUS 50.0f
 #define STORY_WAIT_NS 150000000000ull  // (2026-11-13: longer than the partner waits for us, STORY_HOLD_NS)
 #define STORY_DEDUP_NS 60000000000ull
+#define STORY_GIVEUP_NS 10000000000ull  // (STORYGIVEUP: refused this long while free: "not started")
 typedef struct EvStory { char flow[48], entry[48]; float pos[3]; uint32_t area; } EvStory;
 static bool story_on(void) {
     static int on = -1;
@@ -187,6 +188,23 @@ static bool story_own(const char *flow) {
     // each chooses which pouch to grow)
     for (size_t i = 0; i < sizeof own / sizeof *own; i++)
         if (!strncmp(flow, own[i], strlen(own[i]))) return true;
+    // (2026-12-02, player report on 0.3.0, log `local/user_issue_heart_host.log` 16885-17037: the guest's Goddess
+    // Statue offering (Demo034_0, heart container or stamina vessel, called inside TwnObj_GoddesStatue_*'s Talk) was
+    // replayed in the host's game as a shared cutscene; with no choice made there it auto-picked a heart container
+    // for the host. Each player trades their own orbs and picks their own reward. SAVAGEWIND_COOP_STATUEOWN=0: old way.)
+    static int statue_own = -1;
+    if (!strncmp(flow, "Demo034_", 8) && env_on("SAVAGEWIND_COOP_STATUEOWN", &statue_own)) return true;
+    // (2026-12-02, GitHub #22 "shared cutscenes leave one player stuck at the start: the road to Zora's Domain, the
+    // Trials of Strength shrine intro"; event flows read from the user's romfs) Demo026_0 is the Guardian Scout's
+    // appearance in a Test of Strength shrine: the Scout starts it itself (actor Starter, IsOnLinkTag, its
+    // Demo_Transform / Demo_FindPlayer); replayed by name in the partner's game, with that Link as the actor and no
+    // Scout behind it, it has nothing to wait on. Demo401_0 (Sidon's first meeting on the road, flag PrinceMeeting,
+    // two dialogue choices) and Demo401_1 (Sidon cheering from the river, ZoraPrinceCheer01..04, one flag each) are the
+    // quest's own scenes, started where each player walks. Each game plays its own when its player gets there.
+    // SAVAGEWIND_COOP_STORYOWN2=0: shared as before.
+    static int own2 = -1;
+    if ((!strncmp(flow, "Demo026_", 8) || !strncmp(flow, "Demo401_", 8)) && env_on("SAVAGEWIND_COOP_STORYOWN2", &own2))
+        return true;
     return false;
 }
 // (a conversation - entry "Talk*", which each player starts by pressing A at an NPC - stays each player's own: seen
@@ -220,7 +238,20 @@ static bool monk_signal(Cpu *c) {
     *c = saved;
     return true;
 }
+// (2026-12-01, Reddit report: asking the old man about the secret recipe, one player saw him sitting and the other
+// walking to chop a tree. His routine (apple/torch/recipe steps) runs per game and his actor is not synced, so his
+// quest conversations (Npc_King_Vagrant*, Npc_King_Common) started by name in the other game drove a Rhoam at another
+// step. They are each player's own now; the Parasail appearance stays shared. SAVAGEWIND_COOP_KINGTALK=0: old way.)
+static bool king_talk_personal(const char *flow) {
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_KINGTALK", &on)) return false;
+    return !strncmp(flow, "Npc_King_Vagrant", 16) || !strcmp(flow, "Npc_King_Common");
+}
 static bool story_shared(const char *flow, const char *entry) {
+    // (2026-12-02, protocol 111, GitHub #22) the host's Options > Co-op "Shared cutscenes" off: every cutscene is each
+    // player's own (as with SAVAGEWIND_COOP_STORY=0, but chosen by the host for everyone). -1 (not heard yet): on.
+    if (coop_net_on() && coop_net_shared_story() == 0) return false;
+    if (king_talk_personal(flow)) return false;
     if (story_monk(flow, entry)) return true;
     // (2026-11-12) A Divine Beast terminal (Demo044_0 Access00..04) lowers the terminal count: played for the partner
     // too it would count twice. Its flag is shared instead (beast.inc).
@@ -251,7 +282,7 @@ static float story_range(const char *flow, const char *entry) {
     return castle_story_range(flow, entry, beast_enter ? 400.0f : STORY_RADIUS);
 }
 static uint64_t story_busy_until;  // (dev `coop storybusy <s>`, FAKE: we act as if an event (a talk) ran until then)
-static struct { EvStory e; bool pending; uint64_t at; } story_in;  // the other player's event, to start here
+static struct { EvStory e; bool pending; uint64_t at, idle_since; } story_in;  // the other player's event, to start here
 static struct { char flow[48], entry[48]; uint64_t at; } story_done[8];  // events that ran here (dedup)
 static struct { char flow[48], entry[48]; uint64_t at; } story_mine;  // the event we started for them (not sent back)
 static void story_ack(const char *flow, const char *entry, bool started);
@@ -266,7 +297,7 @@ static void story_ev(const uint8_t *data, int len) {
         story_ack(e.flow, e.entry, false);
         return;
     }
-    story_in.e = e, story_in.pending = true, story_in.at = plat_now_ns();
+    story_in.e = e, story_in.pending = true, story_in.at = plat_now_ns(), story_in.idle_since = 0;
     LOG("[coop] story: the other player's cutscene %s / %s\n", e.flow, e.entry);
 }
 // ---- waiting for the partner (2026-11-13: if one finishes first, the game should wait for the other one to
@@ -364,6 +395,19 @@ static bool calldemo_shape(uint64_t l) {
         char t[48];
         if (!in_guest(e) || !text_at(LD64(e + 0x18), t, sizeof t)) return false;
     }
+    return true;
+}
+// The cutscene playing inside the running event right now (depth > 0), without the watcher's state; false: none.
+// (2026-12-02, rest.inc: an inn's sleep, Demo007_2 / INN_Night, is called from the innkeeper's talk)
+static bool calldemo_current(uint64_t ev, char flow[48], char entry[48]) {
+    if (!calldemo_shape(ev)) return false;
+    uint32_t depth = LD32(ev + 0x1f0);
+    if (!depth) return false;
+    uint8_t idx = LD8(ev + 0x1e8 + depth);
+    if (idx >= LD32(ev + 8)) return false;
+    uint64_t e = LD64(LD64(ev + 0x10) + idx * 8);
+    if (!text_at(LD64(e + 0x18), flow, 48)) return false;
+    if (!text_at(LD64(e + 0x70), entry, 48)) snprintf(entry, 48, "%s", flow);
     return true;
 }
 // (Probe 2026-11-13, a probe: L is the event object itself - Demo344_1 calling Demo120_0 read "depth 1
@@ -512,7 +556,24 @@ static void story_frame(Cpu *c) {
         }
         return;
     }
-    if (in_guest(ev) || !local_in_world() || now < story_busy_until) return;  // (wait: an event is running, or a load)
+    if (in_guest(ev) || !local_in_world() || now < story_busy_until) {  // (wait: an event is running, or a load)
+        story_in.idle_since = 0;
+        return;
+    }
+    // (2026-12-02, STORYGIVEUP, GitHub #22 "stuck at the start of a shared cutscene") Our game is free (no event, in the
+    // world) but keeps refusing to start the other player's cutscene (event_start fails: an event that needs an actor
+    // or a quest state this game does not have): the other game held its first frame for us up to STORY_HOLD_NS
+    // (2 min, "stuck"). After STORY_GIVEUP_NS of refusals while free, answer "not started": it goes on at once.
+    // (A partner busy in its own talk still makes it wait, as designed.) SAVAGEWIND_COOP_STORYGIVEUP=0: off.
+    static int giveup = -1;
+    if (story_in.idle_since && now - story_in.idle_since > STORY_GIVEUP_NS && env_on("SAVAGEWIND_COOP_STORYGIVEUP", &giveup)) {
+        story_in.pending = false;
+        story_ack(e->flow, e->entry, false);
+        LOG("[coop] story: %s / %s not started here: our game refused it for %d s while free (the other game goes on)\n",
+            e->flow, e->entry, (int)(STORY_GIVEUP_NS / 1000000000ull));
+        return;
+    }
+    if (!story_in.idle_since) story_in.idle_since = now;
     uint64_t link = LD64(player_info_ptr() + 0x60), pa = memories_actor(c, e->flow, e->entry, link);  // (memories.inc)
     bool monk = story_monk(e->flow, e->entry) && monk_signal(c);
     if (monk) monk_sent_ns = now;

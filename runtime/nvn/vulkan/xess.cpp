@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../paths.h"
 #include "../../rt.h"
 #include "../../settings.h"  // (UPQ_*: the game's quality mode, handed to XeSS as its own setting)
 #include "vk.h"
@@ -94,12 +95,7 @@ static bool load_library(void) {
     lib_tried = true;
 #ifdef _WIN32
     wchar_t path[MAX_PATH + 64];
-    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (!n || n >= MAX_PATH) return false;
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (!slash) return false;
-    wcscpy(slash + 1, L"libxess.dll");
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return false;
+    if (!rt_win_find_dll(L"libxess.dll", path, sizeof path / sizeof *path, NULL, 0)) return false;
     lib = (void *)LoadLibraryW(path);
     if (!lib) {
         LOG("[xess] libxess.dll did not load (error %lu)\n", (unsigned long)GetLastError());

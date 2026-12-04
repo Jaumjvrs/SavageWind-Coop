@@ -108,12 +108,14 @@ static_assert(sizeof(Entry) == 0x30);
 enum { KIND_TOGGLE = 0, KIND_CHOICE = 1, KIND_BUTTON = 2 };
 
 enum Page { P_MAIN, P_GAMEPLAY, P_VIDEO, P_COLOUR, P_AUDIO, P_CONTROLS, P_BINDS, P_LANGUAGE, P_ACCESS, P_VIDEO_ADV, P_HDR,
-            P_HUD, P_ACHIEVEMENTS, P_COOP, P_COOP_LOBBY, P_COOP_ONLINE, P_COOP_SPLIT, P_COOP_OPTS, P_COOP_DISH, P_COUNT };
-bool is_coop_page(int p) { return p >= P_COOP && p <= P_COOP_DISH; }  // (the setup, the lobby and their sub-menus)
-bool is_coop_sub(int p) { return p > P_COOP_LOBBY && p <= P_COOP_DISH; }
+            P_HUD, P_ACHIEVEMENTS, P_COOP, P_COOP_LOBBY, P_COOP_ONLINE, P_COOP_SPLIT, P_COOP_OPTS, P_COOP_DISH, P_COOP_PLAYER,
+            P_COOP_MARKS, P_COOP_VOICE, P_COUNT };
+bool is_coop_page(int p) { return p >= P_COOP && p <= P_COOP_VOICE; }  // (the setup, the lobby and their sub-menus)
+bool is_coop_sub(int p) { return p > P_COOP_LOBBY && p <= P_COOP_VOICE; }
 int coop_page_of(int row_page) {  // coop_menu.h COOP_PAGE_*
-    static const int k[] = {P_COOP, P_COOP_LOBBY, P_COOP_ONLINE, P_COOP_SPLIT, P_COOP_OPTS, P_COOP_DISH};
-    return row_page >= 0 && row_page < 6 ? k[row_page] : P_COOP;
+    static const int k[] = {P_COOP, P_COOP_LOBBY, P_COOP_ONLINE, P_COOP_SPLIT, P_COOP_OPTS, P_COOP_DISH, P_COOP_PLAYER,
+                            P_COOP_MARKS, P_COOP_VOICE};
+    return row_page >= 0 && row_page < (int)(sizeof k / sizeof k[0]) ? k[row_page] : P_COOP;
 }
 // A_FIXED: a greyed row for an input that can never be rebound (Item.arg: 0 Esc, 1 F2); A_BIND: Item.arg is a binding slot (an input, or BIND_ACTION + an action); the next key, mouse button or controller button binds it
 enum Action { A_NONE, A_PAGE, A_BIND, A_BINDS_HEADER, A_RESET_BINDS, A_RESTART, A_QUIT, A_SIZE_LIST, A_FIXED, A_REPORT, A_SAVE_HDR_LOOK, A_COOP };
@@ -265,6 +267,9 @@ static_assert(k_fov[FOV_DEFAULT_INDEX] == 100);
 constexpr int k_hud_size[] = HUD_SIZE_CHOICES;  // the HUD's size, % of the game's own (0: hidden)
 constexpr int HUD_SIZE_DEFAULT_INDEX = 11;
 static_assert(k_hud_size[HUD_SIZE_DEFAULT_INDEX] == 100);
+constexpr int k_hud_elem_size[] = HUD_ELEM_SIZE_CHOICES;
+constexpr int HUD_ELEM_SIZE_DEFAULT_INDEX = 5;
+static_assert(k_hud_elem_size[HUD_ELEM_SIZE_DEFAULT_INDEX] == 100);
 constexpr int k_menu_speed[] = MENU_SPEED_CHOICES;  // menu cursor/UI speed, % of the game's own
 constexpr int MENU_SPEED_DEFAULT_INDEX = 3;
 static_assert(k_menu_speed[MENU_SPEED_DEFAULT_INDEX] == 100);
@@ -561,7 +566,37 @@ void build_items(void) {
     v.push_back(toggle(P_GAMEPLAY, "Dynamic HUD", "Hides the HUD while exploring and shows it for 5 seconds when Link takes damage.",
                        [](const Item &) { return (int)g_settings.dynamic_hud; },
                        [](const Item &, int x) { g_settings.dynamic_hud = x; }, 0));
-    v.push_back(button(P_GAMEPLAY, "Hide HUD elements", "Hide individual parts of the HUD such as hearts, stamina, abilities, sensors, minimap or enemy health bars.", "Open", A_PAGE, P_HUD));
+    v.push_back(button(P_GAMEPLAY, "HUD elements", "Resize or hide individual parts of the HUD such as hearts, stamina, minimap, D-pad, sensors or action prompts.", "Open", A_PAGE, P_HUD));
+    auto hud_elem_label = [](const Item &, int x) -> const char * {
+        static std::string str;
+        str = pct(k_hud_elem_size[x]);
+        return str.c_str();
+    };
+    auto hud_elem_count = [](const Item &) { return N(k_hud_elem_size); };
+    v.push_back(choice(P_HUD, "Hearts size", "Relative scale of the heart containers (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_hearts); },
+                       [](const Item &, int x) { g_settings.hud_size_hearts = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
+    v.push_back(choice(P_HUD, "Stamina size", "Relative scale of the stamina wheel (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_stamina); },
+                       [](const Item &, int x) { g_settings.hud_size_stamina = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
+    v.push_back(choice(P_HUD, "Minimap size", "Relative scale of the minimap during play (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_minimap); },
+                       [](const Item &, int x) { g_settings.hud_size_minimap = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
+    v.push_back(choice(P_HUD, "D-pad & abilities size", "Relative scale of the quick-status D-pad and champion abilities (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_dpad); },
+                       [](const Item &, int x) { g_settings.hud_size_dpad = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
+    v.push_back(choice(P_HUD, "Sensors & weather size", "Relative scale of the Sheikah Sensor, sound, temperature, weather, clock and rupees (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_sensors); },
+                       [](const Item &, int x) { g_settings.hud_size_sensors = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
+    v.push_back(choice(P_HUD, "Action prompts size", "Relative scale of the on-screen button prompts (multiplies HUD size).",
+                       hud_elem_count, hud_elem_label,
+                       [](const Item &) { return nearest(k_hud_elem_size, N(k_hud_elem_size), (float)g_settings.hud_size_prompts); },
+                       [](const Item &, int x) { g_settings.hud_size_prompts = k_hud_elem_size[x]; }, HUD_ELEM_SIZE_DEFAULT_INDEX));
     v.push_back(toggle(P_HUD, "Hide hearts", "Hides the heart containers on the HUD.",
                        [](const Item &) { return (int)g_settings.hud_hide_hearts; },
                        [](const Item &, int x) { g_settings.hud_hide_hearts = x; }, 0));

@@ -568,12 +568,19 @@ int main(int argc, char **argv) {
         }
     }
 #elif defined(__linux__)
-    // (split banner on Linux, runtime/coop_split_linux.inc: the window made now, the game never loaded)
-    if (mode == LAUNCHER_NONE && getenv("SAVAGEWIND_COOP_SPLIT_BANNER") && getenv("SAVAGEWIND_COOP_SPLIT_CHILD")) {
-        extern void ui_window_init_hidden(void);
-        extern void boot_splash_banner(const char *root);
-        ui_window_init_hidden();
-        boot_splash_banner(root);
+    // (split guests & banner on Linux, runtime/coop_split_linux.inc: open the child pane before boot() so
+    // boot_splash_start() draws the boot picture instead of leaving the pane black while swgame.so/RomFS/shaders load)
+    if (mode == LAUNCHER_NONE && getenv("SAVAGEWIND_COOP_SPLIT_CHILD")) {
+        const char *split_boot = getenv("SAVAGEWIND_COOP_SPLITBOOT");
+        int banner = getenv("SAVAGEWIND_COOP_SPLIT_BANNER") != NULL;
+        if (banner || !(split_boot && !strcmp(split_boot, "0"))) {
+            extern void ui_window_init_hidden(void);
+            ui_window_init_hidden();
+            if (banner) {
+                extern void boot_splash_banner(const char *root);
+                boot_splash_banner(root);
+            }
+        }
     }
 #endif
     for (;;) {

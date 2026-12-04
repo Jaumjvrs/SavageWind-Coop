@@ -78,6 +78,7 @@ static const Setting settings[] = {
     I(text_language, 0, 0, NULL), I(voice_language, 0, 0, NULL), B(save_backups), B(stick_cam_on), I(stick_cam_x, STICK_CAM_MIN, STICK_CAM_MAX, NULL),
     I(stick_cam_y, STICK_CAM_MIN, STICK_CAM_MAX, NULL), B(toggle_zl), B(toggle_zr), B(toggle_sprint), I(menu_text_size, 80, 150, NULL),
     B(menu_remember_pos), B(auto_continue), B(menu_tip_seen), B(camera_keep_stealth),
+    B(coop_share_prog), B(coop_share_inv), B(coop_share_rupees), B(coop_shared_story), B(coop_player_damage),
 };
 #undef B
 #undef I

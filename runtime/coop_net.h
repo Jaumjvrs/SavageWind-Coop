@@ -261,6 +261,11 @@ typedef struct {
 } CoopNetConfig;
 bool coop_net_env_config(CoopNetConfig *out);  // false: no SAVAGEWIND_COOP_PORT / _PEER (menu decides)
 bool coop_net_start(const CoopNetConfig *cfg);  // false: not started (coop_net_error says why); already on: false
+// (2026-12-01, LOOKAPPLY) before an in-place restart of the game: remember the running session (false: none) so that
+// coop_net_resume_poll (game thread, each frame) starts it again by itself once coop_net_stop has run
+bool coop_net_resume_arm(void);
+bool coop_net_resume_pending(void);
+void coop_net_resume_poll(void);
 void coop_net_stop(void);  // ends the network thread and forgets every player (the game side: reboot after it)
 bool coop_net_env_driven(void);  // started from the environment (a launcher / test), not the menu
 const char *coop_net_room_code(void);  // current host code for display, empty for an open room
@@ -288,8 +293,9 @@ enum { COOP_TINT_NONE, COOP_TINT_RED, COOP_TINT_BLUE, COOP_TINT_GREEN, COOP_TINT
        COOP_TINT_BLACK, COOP_TINT_WHITE, COOP_TINT_COUNT };
 void coop_net_set_tint(int tint);         // ours
 int coop_net_player_tint(int pid);        // that player's (0 unknown / none)
-// (104, LOOK) A player's look: 0 Link, 1 the mods' look (SWMM, e.g. Linkle; Options > Co-op "Your look"), sent in the
-// name list beside the tunic colour. Ours is what this game loaded (fs_coop_look_active), not the menu's next choice.
+// (104, LOOK; 109 LOOKS) A player's look: 0 Link, 1..15 the overlay's look <n> (SWMM/mod character; Options > Co-op
+// "Your look"), sent in the name list beside the tunic colour (its high nibble). Ours is the one this game loaded
+// (fs_coop_look_index), not the menu's next choice.
 void coop_net_set_look(int look);
 int coop_net_player_look(int pid);
 // (ENEMYHP) Enemy life percent added per extra player (0 off, max COOP_ENEMY_HP_MAX). The host decides: set ours (the
@@ -297,11 +303,53 @@ int coop_net_player_look(int pid);
 #define COOP_ENEMY_HP_MAX 400
 void coop_net_set_enemy_hp(int per);
 int coop_net_enemy_hp(void);
-// (103, REVIVE) What happens when a player's Link dies (Options > Co-op "When a player dies"): the host decides, like
-// the enemy life. Read: ours when hosting or solo, the host's as a guest (-1 until heard).
-enum { COOP_REVIVE_OFF, COOP_REVIVE_WINDOW, COOP_REVIVE_SHARED, COOP_REVIVE_MODES };
+// (103, REVIVE; 106: WINDOW_SOLO) What happens when a player's Link dies (Options > Co-op "When a player dies"): the
+// host decides, like the enemy life. Read: ours when hosting or solo, the host's as a guest (-1 until heard).
+enum { COOP_REVIVE_OFF, COOP_REVIVE_WINDOW, COOP_REVIVE_SHARED, COOP_REVIVE_WINDOW_SOLO, COOP_REVIVE_MODES };
 void coop_net_set_revive(int mode);
 int coop_net_revive(void);
+// (106, RESPAWN) Where a player respawns after Game Over reload (Options > Co-op "Respawn after Game Over"):
+// host decides, synced in CoopNamePacket.respawn. 0 partner's location, 1 death location, 2 last save point.
+enum { COOP_RESPAWN_PARTNER, COOP_RESPAWN_DEATH, COOP_RESPAWN_SAVE, COOP_RESPAWN_MODES };
+void coop_net_set_respawn(int mode);
+int coop_net_respawn(void);
+// (106, Issue #9) Host options: shared progression stats (hearts, stamina, shrines/towers) and shared inventory.
+// Read: ours (0/1) when hosting or solo, the host's as a guest (-1 until heard).
+void coop_net_set_share_prog(bool on);
+int coop_net_share_prog(void);
+void coop_net_set_share_inv(bool on);
+int coop_net_share_inv(void);
+// (108) Host option "Share rupees" (Options > Co-op, only shown while Shared inventory is on). Read: ours when hosting
+// or solo, the host's as a guest (-1 until heard).
+void coop_net_set_share_rupees(bool on);
+int coop_net_share_rupees(void);
+// (108) The session id of player pid as we know it (the host knows every guest's; a guest the host's and 0 for another
+// guest); our own id for ourselves; 0 when there is no world link. Changes when that player restarts or reconnects.
+uint64_t coop_net_player_session(int pid);
+// (107) Host-controlled voice range (0..3: 15 m, 30 m, 60 m, Everywhere) and campfire/inn rest mode (0 Vote, 1 Host only).
+// Read: ours when hosting or solo, the host's as a guest (-1 until heard).
+void coop_net_set_voice_range(int range);
+int coop_net_voice_range(void);
+enum { COOP_REST_VOTE = 0, COOP_REST_HOST_ONLY = 1, COOP_REST_MODES = 2 };
+void coop_net_set_rest_mode(int mode);
+int coop_net_rest_mode(void);
+// (111, #22) Host options "Shared cutscenes" and "Player damage" (Options > Co-op), and (111, #23 LYNELARENA) the host's
+// Coliseum Lynel level (1..4: which BattleArena_LevelN flag is on in its game, 0 none), sent in the high byte of
+// CoopNamePacket.revive: COOP_HOST_OPT2_KNOWN | _STORY_OFF | _PVP_OFF | level << COOP_HOST_OPT2_ARENA_SHIFT.
+// Read: ours (1 on / 0 off; the level) when hosting or solo, the host's as a guest (-1 until heard).
+#define COOP_HOST_OPT2_KNOWN 0x01u
+#define COOP_HOST_OPT2_STORY_OFF 0x02u
+#define COOP_HOST_OPT2_PVP_OFF 0x04u
+#define COOP_HOST_OPT2_ARENA_SHIFT 3u
+#define COOP_HOST_OPT2_ARENA_MASK 0x38u
+#define COOP_HOST_OPT2_MASK 0x3fu
+#define COOP_ARENA_LEVELS 4
+void coop_net_set_shared_story(bool on);
+int coop_net_shared_story(void);
+void coop_net_set_player_damage(bool on);
+int coop_net_player_damage(void);
+void coop_net_set_arena(int level);
+int coop_net_arena(void);
 bool coop_net_player_name(int pid, char *out, size_t cap);  // that player's name; false: none known
 // Detailed co-op log (names, every animation change, map arrows...): on in developer runs (SAVAGEWIND_CONTROL set) or
 // with SAVAGEWIND_COOP_LOG=detail. Off for players: their log is shared in bug reports, so it never names anyone.
@@ -309,12 +357,59 @@ bool coop_log_detail(void);
 static inline const char *coop_log_name(const char *name) { return coop_log_detail() ? name : "(name hidden)"; }
 // (coop-looks) Names above the other players' heads: the game thread places them (coop/looks.inc), the overlay
 // (ui/menu.mm) draws them. x, y: in the window, 0..1; alpha 0..1; size: a scale (1 near).
-typedef struct { float x, y, alpha, size, aspect; int tint; bool talking; char name[COOP_NAME_LEN + 24]; } CoopNameTag;  // (103: + " - hold A (30)"; 105: talking)  // (aspect: the game image's)
+typedef struct {
+    float x, y, alpha, size, aspect;  // (aspect: the game image's)
+    int tint;
+    bool talking;         // (105)
+    bool downed;          // (106) partner is downed: draw Revive badge + stamina-style hold-A ring
+    bool revive_near;     // (106) local player within REVIVE_REACH_M
+    bool show_name;       // (106) true when coop_names is on (false: downed-only badge)
+    int revive_secs;      // (106) > 0 while downed
+    float revive_progress;// (106) 0..1 while holding A to revive
+    char name[COOP_NAME_LEN + 24];
+} CoopNameTag;
 int coop_name_tags(CoopNameTag *out, int max);  // the tags to draw now (0: none)
+// (106, revive QoL) Corner countdown pills while our Link or a partner is downed (looks.inc -> menu.mm).
+typedef struct {
+    bool self_downed;           // true: our own Link is downed ("Down — 24s"); false: a partner is downed
+    int corner;                 // 1 = top right, 2 = top left
+    int secs;                   // seconds left (1..60)
+    float frac;                 // remaining fraction 0..1
+    int tint;                   // partner's tunic colour (0 if self)
+    char name[COOP_NAME_LEN];   // downed partner's name ("" if self)
+} CoopReviveHud;
+int coop_revive_huds(CoopReviveHud *out, int max);
+// (106, revive QoL) Directional edge arrows pointing toward off-screen / distant / downed partners (looks.inc -> menu.mm).
+typedef struct {
+    float x, y;                 // 0..1 inside the game image (along edge ellipse)
+    float angle;                // screen-space radians (0 = right, +pi/2 = down)
+    float dist;                 // metres to partner
+    float aspect;               // game image aspect
+    int tint;                   // COOP_TINT_*
+    bool downed;                // urgent red-amber highlight when partner is downed
+    int outline;                // (issue #19) outline colour: 0 black, 1 white, 2 yellow, 3 cyan
+    bool head;                  // (issue #19) small arrow above the partner's head (x,y = the nameplate spot), not an edge arrow
+    float size;                 // (2026-12-01, issue #19) ui scale for the arrow and its label (coop_arrow_size)
+    uint8_t label;              // (2026-12-02) head arrow text above it: 0 none, 1 "name Nm", 2 "Nm" (nameplate shown)
+    float lift;                 // (2026-12-02) head arrow: ui px above x,y (0: 44, above the nameplate)
+    char name[COOP_NAME_LEN];
+} CoopPartnerArrow;
+int coop_partner_arrows(CoopPartnerArrow *out, int max);
+// (107, rest vote) Non-intrusive HUD banner for campfire/inn rest votes and notices (rest.inc -> menu.mm).
+typedef struct {
+    int kind;          // 1 = other player proposed (can accept), 2 = our proposal (waiting), 3 = brief notice
+    int secs;          // seconds left (0 for notice)
+    int target_hour;   // 5, 12, or 21 (0 for generic notice)
+    float hold_frac;   // 0..1 while holding D-Pad Down to agree
+    char text[128];
+} CoopRestHud;
+bool coop_rest_hud(CoopRestHud *out);
 // (coop-mapmark) The other players as arrows on our map (coop/mapmark.inc places them, ui/menu.mm draws them). x, y:
 // the game's UI layout (1280x720, origin at the centre, y up); angle: radians, counter-clockwise from "up"; size:
 // layout pixels; alpha 0..1; tint: COOP_TINT_*.
-typedef struct { float x, y, angle, size, alpha; int tint; } CoopMapArrow;
+// pid: that player's id; hover: (full map) the map's cursor is on it, A teleports there (coop/mapmark.inc maptp): 1 the
+// overlay labels it, 2 the game's own tooltip already shows the name and "Teleport"
+typedef struct { float x, y, angle, size, alpha, dist, lx, ly; int tint, pid, hover, rim; } CoopMapArrow;  // dist: metres (rim pins, -1 none) shown at lx,ly
 int coop_map_arrows(CoopMapArrow *out, int max);  // the arrows to draw now (0: none)
 typedef struct {
     int pid;                    // player id (host 0)
@@ -745,6 +840,27 @@ typedef struct {
     float pos[3];     // the sender's Link; finite, |x| <= 10000
 } CoopRevive;
 bool coop_revive_ok(const CoopRevive *e);  // (the receiver's validation; tests)
+// (106, Issue #9; 107: initial reconciliation kinds; 108: rupees) Shared progression stats & shared inventory event
+// (runtime/coop/sharedinv.inc).
+#define COOP_EV_SHAREDINV 40
+enum {
+    COOP_SINV_ITEM = 1,
+    COOP_SINV_PROG = 2,
+    COOP_SINV_SYNC_REQ = 3,
+    COOP_SINV_ITEM_FLOOR = 4,
+    COOP_SINV_KOROK_COUNT = 5,
+    COOP_SINV_RUPEE_DELTA = 6,  // (108) rupees gained (+1..999) or spent (-999..-1)
+    COOP_SINV_RUPEE_FLOOR = 7,  // (108) the giver's CurrentRupee; receiver raises its own to it
+};
+typedef struct {
+    uint8_t kind;      // COOP_SINV_*
+    int8_t orb_delta;  // PROG: spirit orb delta consumed by upgrade (-4..0); others: 0
+    uint8_t pad[2];    // 0
+    int32_t delta;     // ITEM: -999..999 !=0; PROG: max_life (12..120 step 4); SYNC_REQ: mask 1..7; ITEM_FLOOR: 1..999; KOROK_COUNT: 0..900; RUPEE_DELTA: -999..999 !=0; RUPEE_FLOOR: 0..999999
+    int32_t val2;      // PROG: max_stamina (1000..3000 step 200); others: 0
+    char name[48];     // ITEM / ITEM_FLOOR: actor name (letters/digits/_ only, NUL-terminated); others: ""
+} CoopSharedInv;
+bool coop_sharedinv_ok(const CoopSharedInv *e);  // (the receiver's validation; tests)
 #define COOP_EV_MAPMARK 34
 enum { COOP_MAPMARK_ADD = 1, COOP_MAPMARK_DEL = 2 };
 typedef struct {
@@ -754,6 +870,16 @@ typedef struct {
     float pos[3];    // world position, finite, |x|, |z| <= 10000, |y| <= 10000
 } CoopMapMark;
 bool coop_mapmark_ok(const CoopMapMark *e);  // (the receiver's validation; tests)
+// (107, REST) Campfire / inn rest vote and shared clock advance (runtime/coop/rest.inc).
+#define COOP_EV_REST 41
+enum { COOP_REST_EV_PROPOSE = 1, COOP_REST_EV_ACCEPT = 2, COOP_REST_EV_COMMIT = 3, COOP_REST_EV_CANCEL = 4 };
+typedef struct {
+    uint8_t what;         // COOP_REST_EV_*
+    uint8_t proposer;     // player id who proposed (< COOP_MAX_PLAYERS)
+    uint8_t target_hour;  // 5 (Morning), 12 (Noon), or 21 (Night)
+    uint8_t vote_id;      // non-zero vote sequence id (1..255)
+} CoopRest;
+bool coop_rest_ok(const CoopRest *e);  // (the receiver's validation; tests)
 #define COOP_EV_LIGHTNING 30
 typedef struct {
     uint64_t at_ns;  // host monotonic clock at impact
@@ -768,11 +894,13 @@ typedef struct {
     uint32_t id;     // COOP_DROP_ID set
     uint32_t area;   // the sender's area (crc, as CoopState.area)
     float pos[3];    // finite, |x| <= 100000
-    float yaw;       // degrees, finite, |x| <= 720
+    float rot[4];    // (108, THROWPOSE) unit quaternion (x, y, z, w): its orientation; all 0 = unknown
     int32_t life;    // weapons: durability (-1: the item's default), -1..10000000
     uint8_t flags, pad[3];  // (34) COOP_DROP_F_* only; pad 0
     char name[COOP_DROP_NAME];  // actor name: Weapon_* / Item_* / Obj_*, letters/digits/_ only, NUL-terminated
     float vel[3];    // (102) MOVING: its speed when sent (m/s, finite, |x| <= 60; the copy flies on with it), else 0
+    int16_t angvel[3];  // (108) its angular velocity in rad/s * 256, each -32512..32512; 0: none
+    uint16_t pad2;      // 0
 } CoopDrop;
 // (protocol 34) A drop is sent as soon as it leaves the dropper's Link (dropped from the menu while the menu is still
 // open, put down from the hands, thrown): MOVING = it was not at rest yet (the copy falls with its own physics). When
@@ -891,6 +1019,27 @@ typedef struct {
     float level;
     uint32_t ingredient[COOP_DISH_INGREDIENTS];  // ActorInfo name hashes, 0 for empty slots
 } CoopDish;
+// (108, SHAREDISH) A cooked dish added/removed from a shared pouch, or the owner's initial dish list, broadcast by the
+// player that owns the change and relayed by the host like COOP_EV_SHAREDINV (runtime/coop/sharedinv.inc).
+#define COOP_EV_SHAREDINV_DISH 42
+enum { COOP_SDISH_ADD = 1, COOP_SDISH_REMOVE = 2, COOP_SDISH_FLOOR = 3 };
+typedef struct {
+    uint8_t kind, count, pad[2];  // kind COOP_SDISH_*; how many copies (1..9; FLOOR 0 = 1); pad 0
+    CoopDish dish;
+} CoopSharedDish;
+bool coop_shared_dish_ok(const CoopSharedDish *e);  // (the receiver's validation; tests)
+// (110, KOROKAPPEAR) A hidden Korok appeared for this player (its puzzle solved here): a partner close by makes it
+// appear too (runtime/coop/korok.inc).
+#define COOP_EV_KOROK 43
+enum { COOP_KOROK_APPEAR = 1 };
+typedef struct {
+    uint32_t hashid;  // the Korok's map HashId (non-zero)
+    uint32_t area;    // the sender's area (non-zero)
+    float pos[3];     // where it appeared: finite, |x|, |y|, |z| <= 10000
+    uint8_t kind;     // COOP_KOROK_APPEAR
+    uint8_t pad[3];   // 0
+} CoopKorok;
+bool coop_korok_ok(const CoopKorok *e);  // (the receiver's validation; tests)
 // (DISHINV, more than two players) A dish goes to one player only (the nearest one within 10 m): sent with
 // coop_net_send_event_to(to_pid) (guest -> guest through the host); never broadcast (coop_net_send_event refuses it).
 // Only player to_pid takes it: every receiver checks to_pid / to against itself, from_pid against the sender.

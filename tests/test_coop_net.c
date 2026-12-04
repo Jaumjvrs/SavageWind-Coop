@@ -183,6 +183,17 @@ static void upnp_parse_test(void) {
                          "<NewEnabled>1</NewEnabled><NewPortMappingDescription>Savage &bogus; Co-op"
                          "</NewPortMappingDescription></u:GetSpecificPortMappingEntryResponse></s:Body></s:Envelope>";
     assert(coop_upnp_mapping(broken, &entry) && !entry.description[0] && !coop_upnp_is_ours(entry.description));
+    // (2026-12-02) a router's odd NewEnabled / lease no longer hides the entry: only client and port must read
+    const char *odd = "<s:Envelope><s:Body><u:GetSpecificPortMappingEntryResponse>"
+                      "<NewInternalPort>47001</NewInternalPort><NewInternalClient>192.168.1.21</NewInternalClient>"
+                      "<NewEnabled></NewEnabled><NewPortMappingDescription>Savage Wind Co-op</NewPortMappingDescription>"
+                      "<NewLeaseDuration>-1</NewLeaseDuration></u:GetSpecificPortMappingEntryResponse></s:Body></s:Envelope>";
+    assert(coop_upnp_mapping(odd, &entry) && entry.enabled && entry.lease == 0 && entry.port == 47001);
+    assert(coop_upnp_decide(true, true, 47001, entry.description, 47001) == COOP_UPNP_ADOPT);
+    const char *noclient = "<s:Envelope><s:Body><u:GetSpecificPortMappingEntryResponse>"
+                           "<NewInternalPort>47001</NewInternalPort><NewEnabled>1</NewEnabled>"
+                           "</u:GetSpecificPortMappingEntryResponse></s:Body></s:Envelope>";
+    assert(!coop_upnp_mapping(noclient, &entry));
     assert(!coop_upnp_is_ours("Savage Wind co-op 0123") && !coop_upnp_is_ours("Savage Wind Co") && !coop_upnp_is_ours(NULL));
 
     CoopUpnpHttp head;
@@ -598,9 +609,73 @@ static int events_main(void) {
       b.what=COOP_REVIVE_EV_REVIVE; b.target=3; assert(coop_revive_ok(&b)); b.target=COOP_MAX_PLAYERS; assert(!coop_revive_ok(&b));
       b.what=COOP_REVIVE_EV_DIE; b.target=0; assert(coop_revive_ok(&b));
       coop_net_set_revive(COOP_REVIVE_SHARED); assert(coop_net_revive()==COOP_REVIVE_SHARED);
-      coop_net_set_revive(9); assert(coop_net_revive()==COOP_REVIVE_OFF); }
+      coop_net_set_revive(COOP_REVIVE_WINDOW_SOLO); assert(coop_net_revive()==COOP_REVIVE_WINDOW_SOLO && COOP_REVIVE_MODES==4);
+      coop_net_set_revive(COOP_REVIVE_MODES); assert(coop_net_revive()==COOP_REVIVE_OFF);
+      coop_net_set_revive(9); assert(coop_net_revive()==COOP_REVIVE_OFF);
+      coop_net_set_respawn(COOP_RESPAWN_DEATH); assert(coop_net_respawn()==COOP_RESPAWN_DEATH);
+      coop_net_set_respawn(COOP_RESPAWN_SAVE); assert(coop_net_respawn()==COOP_RESPAWN_SAVE);
+      coop_net_set_respawn(COOP_RESPAWN_MODES); assert(coop_net_respawn()==COOP_RESPAWN_PARTNER); }
+    { CoopSharedInv s={COOP_SINV_ITEM,0,{0,0},5,0,"Item_Fruit_A"}, b;  // (106, Issue #9)
+      assert(sizeof s==60 && coop_sharedinv_ok(&s) && COOP_EV_SHAREDINV==40);
+      b=s; b.delta=0; assert(!coop_sharedinv_ok(&b));
+      b=s; b.delta=1000; assert(!coop_sharedinv_ok(&b));
+      b=s; b.delta=-1000; assert(!coop_sharedinv_ok(&b));
+      b=s; b.delta=-3; assert(coop_sharedinv_ok(&b));
+      b=s; b.pad[0]=1; assert(!coop_sharedinv_ok(&b));
+      b=s; b.orb_delta=-1; assert(!coop_sharedinv_ok(&b));
+      b=s; b.val2=1; assert(!coop_sharedinv_ok(&b));
+      b=s; b.name[0]=0; assert(!coop_sharedinv_ok(&b));
+      b=s; strcpy(b.name,"bad name"); assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv pr={COOP_SINV_PROG,-4,{0,0},44,1200,""};
+      assert(coop_sharedinv_ok(&pr));
+      b=pr; b.orb_delta=-5; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.orb_delta=1; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.delta=42; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.delta=8; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.delta=124; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.val2=1100; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.val2=800; assert(!coop_sharedinv_ok(&b));
+      b=pr; b.val2=3200; assert(!coop_sharedinv_ok(&b));
+      b=pr; strcpy(b.name,"x"); assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv sr={COOP_SINV_SYNC_REQ,0,{0,0},3,0,""};  // (107) reconciliation kinds; (108) bit 4 = rupees
+      assert(coop_sharedinv_ok(&sr));
+      b=sr; b.delta=0; assert(!coop_sharedinv_ok(&b));
+      b=sr; b.delta=4; assert(coop_sharedinv_ok(&b));
+      b=sr; b.delta=7; assert(coop_sharedinv_ok(&b));
+      b=sr; b.delta=8; assert(!coop_sharedinv_ok(&b));
+      b=sr; strcpy(b.name,"x"); assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv fl={COOP_SINV_ITEM_FLOOR,0,{0,0},12,0,"Obj_KorokNuts"};
+      assert(coop_sharedinv_ok(&fl));
+      b=fl; b.delta=0; assert(!coop_sharedinv_ok(&b));
+      b=fl; b.delta=-1; assert(!coop_sharedinv_ok(&b));
+      b=fl; b.delta=1000; assert(!coop_sharedinv_ok(&b));
+      b=fl; b.name[0]=0; assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv kc={COOP_SINV_KOROK_COUNT,0,{0,0},42,0,""};
+      assert(coop_sharedinv_ok(&kc));
+      b=kc; b.delta=-1; assert(!coop_sharedinv_ok(&b));
+      b=kc; b.delta=901; assert(!coop_sharedinv_ok(&b));
+      b=kc; strcpy(b.name,"x"); assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv rd={COOP_SINV_RUPEE_DELTA,0,{0,0},25,0,""};  // (108) rupees
+      assert(coop_sharedinv_ok(&rd));
+      b=rd; b.delta=0; assert(!coop_sharedinv_ok(&b));
+      b=rd; b.delta=-999; assert(coop_sharedinv_ok(&b));
+      b=rd; b.delta=-1000; assert(!coop_sharedinv_ok(&b));
+      b=rd; b.delta=1000; assert(!coop_sharedinv_ok(&b));
+      b=rd; b.val2=1; assert(!coop_sharedinv_ok(&b));
+      b=rd; b.name[0]='x'; assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv rf={COOP_SINV_RUPEE_FLOOR,0,{0,0},999999,0,""};
+      assert(coop_sharedinv_ok(&rf));
+      b=rf; b.delta=-1; assert(!coop_sharedinv_ok(&b));
+      b=rf; b.delta=1000000; assert(!coop_sharedinv_ok(&b));
+      b=rf; b.orb_delta=-1; assert(!coop_sharedinv_ok(&b));
+      coop_net_set_share_prog(true); assert(coop_net_share_prog()==1);
+      coop_net_set_share_prog(false); assert(coop_net_share_prog()==0);
+      coop_net_set_share_inv(true); assert(coop_net_share_inv()==1);
+      coop_net_set_share_inv(false); assert(coop_net_share_inv()==0);
+      coop_net_set_share_rupees(true); assert(coop_net_share_rupees()==1);
+      coop_net_set_share_rupees(false); assert(coop_net_share_rupees()==0); }
     { CoopShrineRide e={0xf7d0622fu,{-673.2f,173.1f,1513.0f}}, got;
-      assert(COOP_VERSION==105 && sizeof e==16 && coop_shrine_ride_ok(&e));
+      assert(COOP_VERSION==111 && sizeof e==16 && coop_shrine_ride_ok(&e));
       assert(!coop_net_send_event(COOP_EV_SHRINE_RIDE,&e,sizeof e));
       p.seq++; deliver(sender,&target,&p,0);
       assert(coop_net_send_event_to(partner_pid,COOP_EV_SHRINE_RIDE,&e,sizeof e));
@@ -755,8 +830,16 @@ static int events_main(void) {
       b=a; b.dir[2]=INFINITY; assert(!coop_areafx_ok(&b)); b=a; b.dir[0]=2; assert(!coop_areafx_ok(&b));
       b=a; b.radius=21; assert(!coop_areafx_ok(&b)); b.radius=-1; assert(!coop_areafx_ok(&b)); b.radius=NAN; assert(!coop_areafx_ok(&b)); }
     // (protocol 32) dropped items: the receiver's validation
-    { CoopDrop d={0}; d.id=COOP_DROP_ID|7; d.area=99; d.pos[0]=3320.5f; d.pos[1]=255.8f; d.pos[2]=-497.8f; d.yaw=10; d.life=1500;
-      strcpy(d.name,"Weapon_Sword_002"); assert(sizeof d==92 && sizeof d<=COOP_EVENT_DATA && coop_drop_ok(&d));
+    { CoopDrop d={0}; d.id=COOP_DROP_ID|7; d.area=99; d.pos[0]=3320.5f; d.pos[1]=255.8f; d.pos[2]=-497.8f;
+      d.rot[3]=1.0f; d.angvel[1]=256; d.life=1500;
+      strcpy(d.name,"Weapon_Sword_002"); assert(sizeof d==112 && sizeof d<=COOP_EVENT_DATA && coop_drop_ok(&d));  // (108)
+      { CoopDrop q=d; memset(q.rot,0,sizeof q.rot); assert(coop_drop_ok(&q)); }           // unknown orientation
+      { CoopDrop q=d; q.rot[0]=1.0f; assert(!coop_drop_ok(&q)); }                          // not a unit quaternion
+      { CoopDrop q=d; q.rot[2]=NAN; assert(!coop_drop_ok(&q)); }
+      { CoopDrop q=d; q.rot[1]=1.2f; assert(!coop_drop_ok(&q)); }
+      { CoopDrop q=d; q.angvel[0]=32513; assert(!coop_drop_ok(&q)); }
+      { CoopDrop q=d; q.angvel[2]=-32512; assert(coop_drop_ok(&q)); }
+      { CoopDrop q=d; q.pad2=1; assert(!coop_drop_ok(&q)); }
       { CoopDrop f=d; f.vel[1]=-12.5f; assert(coop_drop_ok(&f)); f.vel[0]=61; assert(!coop_drop_ok(&f)); f.vel[0]=NAN; assert(!coop_drop_ok(&f)); }  // (102)
       { CoopDrop f=d; f.flags=COOP_DROP_F_MOVING; assert(coop_drop_ok(&f)); f.flags=COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f));  // (34)
         f.flags=COOP_DROP_F_MOVING|COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f)); f.flags=4; assert(!coop_drop_ok(&f));
@@ -772,7 +855,6 @@ static int events_main(void) {
       e=d; memset(e.name,'A',sizeof e.name); memcpy(e.name,"Item_",5); assert(!coop_drop_ok(&e));  // (not terminated)
       e=d; e.life=-2; assert(!coop_drop_ok(&e)); e.life=10000001; assert(!coop_drop_ok(&e));
       e=d; e.pos[1]=NAN; assert(!coop_drop_ok(&e)); e=d; e.pos[0]=-1e6f; assert(!coop_drop_ok(&e));
-      e=d; e.yaw=INFINITY; assert(!coop_drop_ok(&e)); e.yaw=1000; assert(!coop_drop_ok(&e));
       CoopDropGone g={COOP_DROP_ID|7,COOP_DROP_PICKED,{0,0,0}}; assert(sizeof g==8 && coop_drop_gone_ok(&g));
       g.reason=COOP_DROP_VANISHED; assert(coop_drop_gone_ok(&g));
       CoopDropGone h=g; h.reason=0; assert(!coop_drop_gone_ok(&h)); h.reason=3; assert(!coop_drop_gone_ok(&h));
@@ -908,7 +990,60 @@ static int events_main(void) {
                   seen=true;
       }
       assert(seen); }
-    printf("PASS events: order, gaps, duplicates, acks, length check, restart; run-time enemy names; area effects; dropped items; bombs; waterpuz; lightning; cooked dishes\n");
+    // (108, SHAREDISH) cooked dishes added / removed from a shared pouch
+    { CoopSharedDish sd={COOP_SDISH_ADD,2,{0,0},{"Item_Cook_A_01",16,150,30,6,2.0f,{0x12ab,0,0,0,0}}};
+      assert(sizeof sd==68 && sizeof sd<=COOP_EVENT_DATA && coop_shared_dish_ok(&sd) && COOP_EV_SHAREDINV_DISH==42);
+      CoopSharedDish sv=sd; sv.kind=COOP_SDISH_REMOVE; assert(coop_shared_dish_ok(&sv));
+      sv.kind=COOP_SDISH_FLOOR; sv.count=0; assert(coop_shared_dish_ok(&sv));
+      sv.count=1; assert(coop_shared_dish_ok(&sv));
+      sv.count=10; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.kind=0; assert(!coop_shared_dish_ok(&sv)); sv.kind=4; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.pad[0]=1; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; strcpy(sv.dish.name,"Weapon_Sword_002"); assert(!coop_shared_dish_ok(&sv));
+      // (110, KOROKAPPEAR)
+      CoopKorok kk={0}; kk.hashid=3534313189u; kk.area=7; kk.pos[0]=-2201; kk.pos[1]=358.4f; kk.pos[2]=730.8f;
+      kk.kind=COOP_KOROK_APPEAR; assert(sizeof kk==24 && COOP_EV_KOROK==43 && coop_korok_ok(&kk));
+      CoopKorok kb=kk; kb.hashid=0; assert(!coop_korok_ok(&kb));
+      kb=kk; kb.area=0; assert(!coop_korok_ok(&kb));
+      kb=kk; kb.kind=2; assert(!coop_korok_ok(&kb));
+      kb=kk; kb.pad[1]=1; assert(!coop_korok_ok(&kb));
+      kb=kk; kb.pos[1]=NAN; assert(!coop_korok_ok(&kb));
+      kb=kk; kb.pos[2]=20000; assert(!coop_korok_ok(&kb));
+      sv=sd; sv.dish.name[11]='/'; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; memset(sv.dish.name,'x',sizeof sv.dish.name); assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.hearts=-1; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.seconds=1801; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.price=100000; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.effect=33; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.level=INFINITY; assert(!coop_shared_dish_ok(&sv));
+      sv=sd; sv.dish.level=1.5f; assert(!coop_shared_dish_ok(&sv)); }
+    // (108) a spawned entry the sender stopped sending is stale and must not fill the caller's list
+    { pthread_mutex_lock(&lock);
+      WorldLink *w=&wl[partner_pid];
+      int saved_n=w->n;
+      CoopEnemyDamage saved_en[REMOTE_ENEMIES];
+      uint64_t saved_heard[REMOTE_ENEMIES];
+      memcpy(saved_en,w->en,sizeof saved_en); memcpy(saved_heard,w->heard,sizeof saved_heard);
+      uint64_t now=plat_now_ns();
+      if (w->n < 100) {
+          for (int i=w->n;i<100;i++) {  // 100 spawned entries; the first 10 no longer heard
+              w->en[i]=(CoopEnemyDamage){(uint32_t)(0x81000000u+(uint32_t)i),1,COOP_ENEMY_SPAWNED};
+              w->heard[i]=i<10?now-4000000000ull:now;
+          }
+          w->n=100;
+      }
+      pthread_mutex_unlock(&lock);
+      CoopEnemyDamage rem2[REMOTE_ENEMIES]; double h2[REMOTE_ENEMIES];
+      int got=coop_net_remote_spawned(rem2,h2,REMOTE_ENEMIES);
+      int stale=0;
+      for (int i=0;i<got;i++) if (h2[i]>=3.0) stale++;
+      assert(stale==0);  // no stale entry is listed
+      assert(got>0);
+      pthread_mutex_lock(&lock);
+      w->n=saved_n;
+      memcpy(w->en,saved_en,sizeof saved_en); memcpy(w->heard,saved_heard,sizeof saved_heard);
+      pthread_mutex_unlock(&lock); }
+    printf("PASS events: order, gaps, duplicates, acks, length check, restart; run-time enemy names; area effects; dropped items; bombs; waterpuz; lightning; cooked dishes; shared dishes; stale enemy entries\n");
     closesocket(sender);
     return 0;
 }
@@ -1122,7 +1257,7 @@ static int names_main(void) {
     bad=np; bad.echo=12345; SENDN(bad); assert(names[1][0]==0);                                   // not our session
     bad=np; bad.session=999; SENDN(bad); assert(names[1][0]==0);                                  // not that guest's
     bad=np; bad.e[0].tint=COOP_TINT_COUNT; SENDN(bad); assert(names[1][0]==0 && tints[1]==0);    // (65) colour range
-    bad=np; bad.e[0].tint=0x20|COOP_TINT_BLUE; SENDN(bad); assert(names[1][0]==0 && looks[1]==0); // (104) unknown bits
+    bad=np; bad.e[0].tint=0x20|0x0f; SENDN(bad); assert(names[1][0]==0 && looks[1]==0); // (109) a look with a colour out of range
     bad=np; bad.enemy_hp=COOP_ENEMY_HP_MAX+2; SENDN(bad); assert(names[1][0]==0);                // (101) enemy life range
     bad=np; strcpy(bad.e[0].name,"Jo\xc3o"); SENDN(bad); assert(names[1][0]==0);                // (DISHINV) broken UTF-8
     bad=np; strcpy(bad.e[0].name,"Jo\xc0\xa3o"); SENDN(bad); assert(names[1][0]==0);            // overlong
@@ -1134,12 +1269,14 @@ static int names_main(void) {
     assert(recv_kind(ga,&r,sizeof r,COOP_NAME_MAGIC,names_has) && r.echo==301);
     assert(r.e[0].pid==0 && !strcmp(r.e[0].name,"H\xc3\xb4st?Name") && r.e[1].pid==1 && !strcmp(r.e[1].name,"Pal"));
     assert(r.e[0].tint==COOP_TINT_RED && r.e[1].tint==COOP_TINT_BLUE);  // (65) colours relayed
-    // (104) a player's look rides in the tint byte (bit 4); the colour stays as it was
-    np.e[0].tint=COOP_TINT_BLUE|COOP_LOOK_BIT; SENDN(np);
+    // (109) a player's look index rides in the tint byte's high nibble; the colour stays as it was
+    np.e[0].tint=COOP_TINT_BLUE|(1<<4); SENDN(np);
     assert(coop_net_player_look(1)==1 && coop_net_player_tint(1)==COOP_TINT_BLUE && coop_net_player_look(0)==0);
-    coop_net_set_look(1);
+    np.e[0].tint=COOP_TINT_BLUE|(2<<4); SENDN(np);  // (multi-look) a second look, same colour
+    assert(coop_net_player_look(1)==2 && coop_net_player_tint(1)==COOP_TINT_BLUE);
+    coop_net_set_look(2);
     { bool seen=false; for (int i=0;i<10 && !seen;i++) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,names_has)) continue;
-        seen = q.e[0].tint==(COOP_TINT_RED|COOP_LOOK_BIT) && q.e[1].tint==(COOP_TINT_BLUE|COOP_LOOK_BIT); } assert(seen); }
+        seen = q.e[0].tint==(COOP_TINT_RED|(2<<4)) && q.e[1].tint==(COOP_TINT_BLUE|(2<<4)); } assert(seen); }
     coop_net_set_look(0); np.e[0].tint=COOP_TINT_BLUE; SENDN(np); assert(coop_net_player_look(1)==0);
     assert(r.enemy_hp==0+1);  // (101) the host's enemy life (default 0: off) to its guests
     Sleep(20);  // GetTickCount64 can return the same tick for the echoed clock and the next receive.
@@ -1170,7 +1307,25 @@ static int names_main(void) {
     coop_net_set_enemy_hp(200); assert(coop_net_enemy_hp()==-1);  // (101) a guest: the host's, none heard yet
     hn.enemy_hp=COOP_ENEMY_HP_MAX+2; SENDN(hn); assert(coop_net_enemy_hp()==-1);  // out of range: dropped
     hn.enemy_hp=76;
-    SENDN(hn); assert(coop_net_enemy_hp()==75);
+    hn.revive=COOP_REVIVE_MODES+1; SENDN(hn); assert(coop_net_revive()==-1);  // (106) out of range (5 > 4): dropped
+    hn.revive=COOP_REVIVE_WINDOW_SOLO+1;
+    hn.respawn=COOP_RESPAWN_MODES+1; SENDN(hn); assert(coop_net_respawn()==-1);  // (106) respawn out of range (4 > 3): dropped
+    hn.respawn=COOP_RESPAWN_DEATH+1;
+    hn.share_opts=0x80; SENDN(hn); assert(coop_net_share_prog()==-1 && coop_net_share_inv()==-1 && coop_net_share_rupees()==-1);  // (106) unknown bits dropped
+    hn.share_opts=COOP_SHARE_OPT_KNOWN|COOP_SHARE_OPT_PROG|COOP_SHARE_OPT_INV;
+    SENDN(hn); assert(coop_net_enemy_hp()==75 && coop_net_revive()==COOP_REVIVE_WINDOW_SOLO && coop_net_respawn()==COOP_RESPAWN_DEATH &&
+                      coop_net_share_prog()==1 && coop_net_share_inv()==1 && coop_net_share_rupees()==0);
+    hn.share_opts|=COOP_SHARE_OPT_RUPEES; SENDN(hn); assert(coop_net_share_rupees()==1);  // (108)
+    // (111) host options 2 + the Coliseum Lynel level in revive's high byte; none heard yet: -1
+    assert(coop_net_shared_story()==-1 && coop_net_player_damage()==-1 && coop_net_arena()==-1);
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | (0x40u<<8)); SENDN(hn); assert(coop_net_shared_story()==-1);  // unknown bit: dropped
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|(5u<<COOP_HOST_OPT2_ARENA_SHIFT))<<8)); SENDN(hn);
+    assert(coop_net_arena()==-1);  // level 5 > 4: dropped
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_PVP_OFF|(3u<<COOP_HOST_OPT2_ARENA_SHIFT))<<8));
+    SENDN(hn); assert(coop_net_shared_story()==1 && coop_net_player_damage()==0 && coop_net_arena()==3 && coop_net_revive()==COOP_REVIVE_WINDOW_SOLO);
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_STORY_OFF)<<8));
+    SENDN(hn); assert(coop_net_shared_story()==0 && coop_net_player_damage()==1 && coop_net_arena()==0);
+    assert(coop_net_player_session(1)==local_session && coop_net_player_session(0)==401 && coop_net_player_session(2)==0);  // (108)
     assert(!strcmp(names[0],"Host") && !strcmp(names[2],"Third") && names[1][0]==0 && pings[2]==42);
     assert(coop_net_player_tint(2)==COOP_TINT_PURPLE && coop_net_player_tint(0)==COOP_TINT_GREEN && coop_net_player_tint(1)==COOP_TINT_YELLOW);
     { int seen=0; for (int i=0;i<20 && !seen;i++) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,NULL)) break;
@@ -1183,8 +1338,38 @@ static int names_main(void) {
     return 0;
 }
 
+// `test_coop_net rejoin` (2026-12-02, REJOIN, GitHub #22): a guest that leaves (coop_net_stop) and joins the same host
+// again in the same process takes the host's packets (same host session); with SAVAGEWIND_COOP_REJOIN=0 it does not.
+static int rejoin_main(void) {
+    WSADATA w; assert(!WSAStartup(MAKEWORD(2,2),&w));
+    SOCKET ga = loop_socket();
+    struct sockaddr_in hostaddr, target;
+    int len = sizeof hostaddr; getsockname(ga,(struct sockaddr *)&hostaddr,&len);
+    CoopNetConfig cfg = {.mode = COOP_MODE_JOIN};
+    snprintf(cfg.peer, sizeof cfg.peer, "127.0.0.1:%d", ntohs(hostaddr.sin_port));
+    CoopPacket a={0}; a.magic=COOP_MAGIC; a.version=COOP_VERSION; a.flags=1; a.session=601;
+    // pass 0: first join; 1: join again after a Leave (must take the host); then a Leave with REJOIN=0 (the old way
+    // retires the host's session); 2: join again (must refuse it)
+    for (int pass = 0; pass < 3; pass++) {
+        assert(coop_net_start(&cfg) && coop_net_on() && !coop_net_is_host());
+        len=sizeof target; getsockname(sock,(struct sockaddr *)&target,&len);
+        target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        a.echo=local_session; a.seq=(uint32_t)(10 + pass * 10);
+        deliver(ga,&target,&a,0); a.seq++; deliver(ga,&target,&a,0);
+        uint32_t got = count();
+        printf("rejoin pass %d: %u packets taken\n", pass, got);
+        assert(pass < 2 ? got >= 1 : got == 0);
+        if (pass == 1) _putenv("SAVAGEWIND_COOP_REJOIN=0");
+        coop_net_stop();
+    }
+    _putenv("SAVAGEWIND_COOP_REJOIN=");
+    printf("PASS rejoin: a guest that left takes the same host again; REJOIN=0 keeps the old refusal\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     _putenv("SAVAGEWIND_COOP_BIND=127.0.0.1");
+    if (argc > 1 && !strcmp(argv[1], "rejoin")) return rejoin_main();
     if (argc > 1 && !strcmp(argv[1], "upnp")) return upnp_main();
     if (argc > 1 && !strcmp(argv[1], "names")) return names_main();
     if (argc > 1 && !strcmp(argv[1], "multi-dish")) return multidish_main();
@@ -1213,6 +1398,11 @@ int main(int argc, char **argv) {
     if(guest) snprintf(setting,sizeof setting,"SAVAGEWIND_COOP_PEER=127.0.0.1:%d",ntohs(from.sin_port));
     _putenv(setting); _putenv("SAVAGEWIND_COOP_PORT=0"); _putenv("SAVAGEWIND_COOP_CODE= Tri Force ");
     coop_net_init(); assert(coop_net_on());
+    assert(!strcmp(coop_net_room_code(), "Tri Force"));
+    if (guest) {
+        _putenv("SAVAGEWIND_COOP_GUESTCODE=0"); assert(!*coop_net_room_code());
+        _putenv("SAVAGEWIND_COOP_GUESTCODE=");  assert(!strcmp(coop_net_room_code(), "Tri Force"));
+    }
     { uint64_t k0, k1;  // (case, spaces; derived aside: the running network thread keeps the live key)
       code_key_derive("tri force", &k0, &k1); assert(k0==code_k0 && k1==code_k1);
       code_key_derive("triforce", &k0, &k1); assert(k0!=code_k0); }
@@ -1538,6 +1728,39 @@ int main(int argc, char **argv) {
       assert(!coop_net_send_voice(NULL, 0, 1, 0));
       assert(!coop_net_send_voice(vbuf, COOP_VOICE_MAX_BYTES + 1, 1, 0));
       assert(coop_net_send_voice(NULL, 0, 1, COOP_VOICE_F_END));
+    }
+    // (protocol 107) host-controlled voice_range + rest_mode in CoopNamePacket.share_opts & COOP_EV_REST validation
+    { CoopRest rv = {COOP_REST_EV_PROPOSE, 1, 21, 1};
+      assert(sizeof rv == 4 && coop_rest_ok(&rv));
+      rv.what = COOP_REST_EV_ACCEPT; rv.target_hour = 5; assert(coop_rest_ok(&rv));
+      rv.what = COOP_REST_EV_COMMIT; rv.target_hour = 12; assert(coop_rest_ok(&rv));
+      rv.what = COOP_REST_EV_CANCEL; rv.target_hour = 21; assert(coop_rest_ok(&rv));
+      CoopRest bad = rv; bad.what = 0; assert(!coop_rest_ok(&bad));
+      bad = rv; bad.what = 5; assert(!coop_rest_ok(&bad));
+      bad = rv; bad.proposer = COOP_MAX_PLAYERS; assert(!coop_rest_ok(&bad));
+      bad = rv; bad.vote_id = 0; assert(!coop_rest_ok(&bad));
+      bad = rv; bad.target_hour = 0; assert(!coop_rest_ok(&bad));
+      bad = rv; bad.target_hour = 10; assert(!coop_rest_ok(&bad));
+      CoopNamePacket np = {0};
+      np.magic = COOP_NAME_MAGIC; np.version = COOP_VERSION; np.session = 101; np.echo = local_session;
+      np.count = 1; np.e[0].pid = 0; snprintf(np.e[0].name, COOP_NAME_LEN, "Host");
+      np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (2u << COOP_SHARE_OPT_VRANGE_SHIFT) | COOP_SHARE_OPT_REST_HOST);
+      assert(coop_name_packet_ok(&np));
+      np.share_opts = 0x80; assert(!coop_name_packet_ok(&np));  // unknown upper bit rejected
+      np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | COOP_SHARE_OPT_RUPEES); assert(coop_name_packet_ok(&np));  // (108)
+      np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (2u << COOP_SHARE_OPT_VRANGE_SHIFT) | COOP_SHARE_OPT_REST_HOST);
+      if (guest) {
+          sendto(sender, (char *)&np, sizeof np, 0, (struct sockaddr *)&target, sizeof target); Sleep(80);
+          assert(coop_net_voice_range() == 2 && coop_net_rest_mode() == COOP_REST_HOST_ONLY);
+          np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (3u << COOP_SHARE_OPT_VRANGE_SHIFT));
+          sendto(sender, (char *)&np, sizeof np, 0, (struct sockaddr *)&target, sizeof target); Sleep(80);
+          assert(coop_net_voice_range() == 3 && coop_net_rest_mode() == COOP_REST_VOTE);
+      } else {
+          coop_net_set_voice_range(0); coop_net_set_rest_mode(COOP_REST_HOST_ONLY);
+          assert(coop_net_voice_range() == 0 && coop_net_rest_mode() == COOP_REST_HOST_ONLY);
+          coop_net_set_voice_range(99); coop_net_set_rest_mode(99);
+          assert(coop_net_voice_range() == 1 && coop_net_rest_mode() == COOP_REST_VOTE);
+      }
     }
     // (protocol 30) shared objects: OWNED and CARRIED flags kept, other bits dropped, bad numbers rejected
     { CoopObjPacket op={0}; CoopObject ro; double age;

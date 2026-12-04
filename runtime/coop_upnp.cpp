@@ -11,11 +11,27 @@ extern "C" {
 #include "settings.h"
 }
 
+#if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#else
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <fstream>
+#include <map>
+#include <sstream>
+#endif
 
+#include <stdint.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -31,6 +47,30 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+
+#ifdef _WIN32
+using SockFd = SOCKET;
+constexpr SockFd kInvalidSock = INVALID_SOCKET;
+using SockLen = int;
+constexpr int kSendFlags = 0;
+void close_sock(SockFd fd) { closesocket(fd); }
+bool set_nonblock(SockFd fd) {
+    u_long nb = 1;
+    return ioctlsocket(fd, FIONBIO, &nb) == 0;
+}
+bool connect_in_progress() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+#else
+using SockFd = int;
+constexpr SockFd kInvalidSock = -1;
+using SockLen = socklen_t;
+constexpr int kSendFlags = MSG_NOSIGNAL;
+void close_sock(SockFd fd) { close(fd); }
+bool set_nonblock(SockFd fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+bool connect_in_progress() { return errno == EINPROGRESS; }
+#endif
 
 struct Session {
     std::mutex m;
@@ -50,20 +90,21 @@ bool stopping(Session *s) {
 }
 
 struct Socket {
-    SOCKET fd = INVALID_SOCKET;
-    explicit Socket(SOCKET fd = INVALID_SOCKET) : fd(fd) {}
+    SockFd fd = kInvalidSock;
+    explicit Socket(SockFd fd = kInvalidSock) : fd(fd) {}
     Socket(const Socket &) = delete;
-    Socket(Socket &&other) noexcept : fd(std::exchange(other.fd, INVALID_SOCKET)) {}
-    ~Socket() { if (fd != INVALID_SOCKET) closesocket(fd); }
+    Socket(Socket &&other) noexcept : fd(std::exchange(other.fd, kInvalidSock)) {}
+    ~Socket() { if (fd != kInvalidSock) close_sock(fd); }
 };
 
 struct Adapter {
     in_addr lan;
-    std::vector<ULONG> gateways;
+    std::vector<uint32_t> gateways;
 };
 
 std::vector<Adapter> local_adapters() {
     std::vector<Adapter> out;
+#ifdef _WIN32
     ULONG bytes = 15000;
     // IP_ADAPTER_ADDRESSES needs its natural alignment.
     std::vector<IP_ADAPTER_ADDRESSES> data;
@@ -76,11 +117,11 @@ std::vector<Adapter> local_adapters() {
         if (rc != NO_ERROR) break;
         for (auto *a = data.data(); a; a = a->Next) {
             if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-            std::vector<ULONG> gateways;
+            std::vector<uint32_t> gateways;
             for (auto *g = a->FirstGatewayAddress; g; g = g->Next) {
                 auto *sa = g->Address.lpSockaddr;
                 if (sa && sa->sa_family == AF_INET && g->Address.iSockaddrLength >= (int)sizeof(sockaddr_in)) {
-                    ULONG ip = ((sockaddr_in *)sa)->sin_addr.s_addr;
+                    uint32_t ip = ((sockaddr_in *)sa)->sin_addr.s_addr;
                     if (ip) gateways.push_back(ip);
                 }
             }
@@ -89,13 +130,45 @@ std::vector<Adapter> local_adapters() {
                 auto *sa = u->Address.lpSockaddr;
                 if (!sa || sa->sa_family != AF_INET || u->Address.iSockaddrLength < (int)sizeof(sockaddr_in)) continue;
                 in_addr ip = ((sockaddr_in *)sa)->sin_addr;
-                ULONG host = ntohl(ip.s_addr);
+                uint32_t host = ntohl(ip.s_addr);
                 if (!host || (host >> 24) == 127 || (host >> 16) == 0xa9fe) continue;
                 out.push_back({ip, gateways});
             }
         }
         break;
     }
+#else
+    std::map<std::string, std::vector<uint32_t>> gw_by_iface;
+    if (std::ifstream f("/proc/net/route"); f) {
+        std::string line;
+        std::getline(f, line);
+        while (std::getline(f, line)) {
+            std::istringstream iss(line);
+            std::string iface;
+            unsigned long dest = 0, gw = 0, flags = 0;
+            if ((iss >> iface >> std::hex >> dest >> gw >> flags) && dest == 0 && gw != 0 && (flags & 0x2))
+                gw_by_iface[iface].push_back((uint32_t)gw);
+        }
+    }
+    ifaddrs *ifa = nullptr;
+    if (getifaddrs(&ifa) == 0 && ifa) {
+        for (ifaddrs *p = ifa; p; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+            if (!(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) continue;
+            std::vector<uint32_t> gateways;
+            if (p->ifa_name) {
+                auto it = gw_by_iface.find(p->ifa_name);
+                if (it != gw_by_iface.end()) gateways = it->second;
+            }
+            if (gateways.empty() && (p->ifa_flags & IFF_POINTOPOINT)) continue;
+            in_addr ip = ((sockaddr_in *)p->ifa_addr)->sin_addr;
+            uint32_t host = ntohl(ip.s_addr);
+            if (!host || (host >> 24) == 127 || (host >> 16) == 0xa9fe) continue;
+            out.push_back({ip, std::move(gateways)});
+        }
+        freeifaddrs(ifa);
+    }
+#endif
     std::stable_partition(out.begin(), out.end(), [](const Adapter &a) { return !a.gateways.empty(); });
     return out;
 }
@@ -114,7 +187,7 @@ sockaddr_in endpoint(in_addr ip, unsigned port) {
     sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_addr = ip;
-    addr.sin_port = htons((u_short)port);
+    addr.sin_port = htons((uint16_t)port);
     return addr;
 }
 
@@ -127,7 +200,13 @@ struct Reply {
 
 std::vector<Reply> discover(const std::vector<Adapter> &adapters, Session &session, Clock::time_point start) {
     std::vector<Socket> sockets;
-    std::vector<WSAPOLLFD> poll;
+#ifdef _WIN32
+    std::vector<WSAPOLLFD> pfds;
+    constexpr short kPollIn = POLLRDNORM;
+#else
+    std::vector<struct pollfd> pfds;
+    constexpr short kPollIn = POLLIN;
+#endif
     std::vector<const Adapter *> listening;
     in_addr multicast;
     inet_pton(AF_INET, "239.255.255.250", &multicast);
@@ -141,8 +220,7 @@ std::vector<Reply> discover(const std::vector<Adapter> &adapters, Session &sessi
         if (stopping(&session)) break;
         Socket sock(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
         auto local = endpoint(a.lan, 0);
-        u_long nonblocking = 1;
-        if (sock.fd == INVALID_SOCKET || ioctlsocket(sock.fd, FIONBIO, &nonblocking) ||
+        if (sock.fd == kInvalidSock || !set_nonblock(sock.fd) ||
             bind(sock.fd, (sockaddr *)&local, sizeof local) ||
             setsockopt(sock.fd, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&a.lan, sizeof a.lan))
             continue;
@@ -151,31 +229,36 @@ std::vector<Reply> discover(const std::vector<Adapter> &adapters, Session &sessi
             char msg[512];
             int n = snprintf(msg, sizeof msg, "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
                              "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: %s\r\n\r\n", target);
-            if (sendto(sock.fd, msg, n, 0, (sockaddr *)&to, sizeof to) == n) sent = true;
+            if (sendto(sock.fd, msg, n, kSendFlags, (sockaddr *)&to, sizeof to) == n) sent = true;
         }
         if (!sent) continue;
-        poll.push_back({sock.fd, POLLRDNORM, 0});
+        pfds.push_back({sock.fd, kPollIn, 0});
         sockets.push_back(std::move(sock));
         listening.push_back(&a);
     }
 
     std::vector<Reply> replies;
     auto end = Clock::now() + 3s;
-    while (!poll.empty() && Clock::now() < end && !stopping(&session)) {
-        int n = WSAPoll(poll.data(), (ULONG)poll.size(), 100);
+    while (!pfds.empty() && Clock::now() < end && !stopping(&session)) {
+#ifdef _WIN32
+        int n = WSAPoll(pfds.data(), (ULONG)pfds.size(), 100);
         if (n == SOCKET_ERROR) break;
+#else
+        int n = ::poll(pfds.data(), (nfds_t)pfds.size(), 100);
+        if (n < 0) { if (errno == EINTR) continue; break; }
+#endif
         if (!n) continue;
-        for (size_t i = 0; i < poll.size(); i++) {
-            if (!(poll[i].revents & POLLRDNORM)) continue;
+        for (size_t i = 0; i < pfds.size(); i++) {
+            if (!(pfds[i].revents & kPollIn)) continue;
             char msg[4097];
             sockaddr_in from = {};
-            int len = sizeof from;
-            int bytes = recvfrom(poll[i].fd, msg, sizeof msg - 1, 0, (sockaddr *)&from, &len);
+            SockLen len = sizeof from;
+            int bytes = (int)recvfrom(pfds[i].fd, msg, sizeof msg - 1, 0, (sockaddr *)&from, &len);
             if (bytes <= 0 || memchr(msg, 0, bytes) || from.sin_family != AF_INET) continue;
             msg[bytes] = 0;
             const Adapter &a = *listening[i];
             int preference = a.gateways.empty() ? 0 : 1;
-            if (std::find(a.gateways.begin(), a.gateways.end(), from.sin_addr.s_addr) != a.gateways.end()) preference = 2;
+            if (std::find(a.gateways.begin(), a.gateways.end(), (uint32_t)from.sin_addr.s_addr) != a.gateways.end()) preference = 2;
             long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             Reply reply = {a.lan, from.sin_addr, {}, preference, ms};
             if (!coop_upnp_ssdp(msg, ipv4(reply.router).c_str(), &reply.location)) continue;
@@ -210,6 +293,7 @@ class HttpSocket {
         while (!stopping(cancel)) {
             auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
             if (remaining <= 0) break;
+#ifdef _WIN32
             fd_set fds, errors;
             FD_ZERO(&fds);
             FD_ZERO(&errors);
@@ -218,6 +302,20 @@ class HttpSocket {
             timeval tv = {0, (long)std::min<decltype(remaining)>(remaining, 100000)};
             int n = select(0, write ? nullptr : &fds, write ? &fds : nullptr, &errors, &tv);
             if (n) return n > 0 && FD_ISSET(sock.fd, &fds) && !FD_ISSET(sock.fd, &errors);
+#else
+            struct pollfd pfd = {};
+            pfd.fd = sock.fd;
+            pfd.events = write ? POLLOUT : POLLIN;
+            int ms = (int)std::min<decltype(remaining)>((remaining + 999) / 1000, 100);
+            if (ms < 1) ms = 1;
+            int n = ::poll(&pfd, 1, ms);
+            if (n < 0) { if (errno == EINTR) continue; return false; }
+            if (n > 0) {
+                if (write) return (pfd.revents & POLLOUT) != 0 && !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL));
+                if (pfd.revents & (POLLERR | POLLNVAL)) return false;
+                if (pfd.revents & (POLLIN | POLLHUP)) return true;
+            }
+#endif
         }
         return false;
     }
@@ -225,7 +323,7 @@ class HttpSocket {
     int read_more() {
         if (!wait(false)) return -1;
         char data[4096];
-        int n = recv(sock.fd, data, sizeof data, 0);
+        int n = (int)recv(sock.fd, data, sizeof data, 0);
         if (n > 0) {
             if (incoming.size() + n > 2 * COOP_UPNP_HTTP_MAX || memchr(data, 0, n)) return -1;
             incoming.append(data, n);
@@ -257,18 +355,18 @@ public:
 
     bool send_request(const Reply &router, const CoopUpnpUrl &url, const std::string &request) {
         auto local = endpoint(router.lan, 0), remote = endpoint(router.router, url.port);
-        u_long nonblocking = 1;
-        if (sock.fd == INVALID_SOCKET || stopping(cancel) || ioctlsocket(sock.fd, FIONBIO, &nonblocking) ||
+        if (sock.fd == kInvalidSock || stopping(cancel) || !set_nonblock(sock.fd) ||
             bind(sock.fd, (sockaddr *)&local, sizeof local)) return false;
         if (connect(sock.fd, (sockaddr *)&remote, sizeof remote)) {
-            if (WSAGetLastError() != WSAEWOULDBLOCK || !wait(true)) return false;
-            int error = 0, len = sizeof error;
+            if (!connect_in_progress() || !wait(true)) return false;
+            int error = 0;
+            SockLen len = sizeof error;
             if (getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, (char *)&error, &len) || error) return false;
         }
         size_t sent = 0;
         while (sent < request.size()) {
             if (!wait(true)) return false;
-            int n = send(sock.fd, request.data() + sent, (int)(request.size() - sent), 0);
+            int n = (int)send(sock.fd, request.data() + sent, (int)(request.size() - sent), kSendFlags);
             if (n <= 0) return false;
             sent += n;
         }
@@ -398,7 +496,13 @@ MappingResult get_mapping(const Igd &igd, int port, CoopUpnpMapping &mapping, Se
                   {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(port)}, {"NewProtocol", "UDP"}}, cancel);
     if (r.ok && coop_upnp_mapping(r.xml.c_str(), &mapping)) return MAPPING_FOUND;
     if (r.fault == 714) return MAPPING_ABSENT;  // NoSuchEntryInArray
-    if (r.ok) LOG("[coop] upnp: the router's entry for UDP %d could not be read (%zu bytes)\n", port, r.xml.size());
+    if (r.ok) {
+        // (2026-12-02) show what the router sent, so an odd format can be fixed from a player's log
+        std::string shown;
+        for (char c : r.xml.substr(0, 700)) shown += (c >= 32 && c < 127) ? c : '.';
+        LOG("[coop] upnp: the router's entry for UDP %d could not be read (%zu bytes): %s\n", port, r.xml.size(),
+            shown.c_str());
+    }
     return MAPPING_UNKNOWN;
 }
 
@@ -450,8 +554,12 @@ void run(std::shared_ptr<Session> sp, std::shared_ptr<Session> prior) {
     int port = s.st.port;
     bool dry = s.st.dry_run;
     auto start = Clock::now();
+#ifdef _WIN32
     WSADATA wsa;
     bool wsa_up = !stopping(&s) && !WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+    bool wsa_up = !stopping(&s);
+#endif
     auto adapters = wsa_up ? local_adapters() : std::vector<Adapter>{};
     Igd igd;
     int state = COOP_UPNP_NO_ROUTER;
@@ -528,7 +636,26 @@ void run(std::shared_ptr<Session> sp, std::shared_ptr<Session> prior) {
                 break;
             }
         } else if (!stopping(&s)) {
-            LOG("[coop] upnp: could not verify the existing mapping for UDP %d: left alone\n", port);
+            // (2026-12-02, user report, paraphrased: the rule is already there, but the room won't come to life) an entry the router
+            // shows in a form we can't read is most often our own, left by a game that did not close normally.
+            // Adding ours again is safe: a router refuses (718 ConflictInMappingEntry) an entry that points at
+            // another PC, and accepts re-adding the same one.
+            if (dry) {
+                LOG("[coop] upnp: UDP %d has an unreadable mapping: would add ours again (dry run)\n", port);
+                owned = true, state = COOP_UPNP_OPEN;
+            } else {
+                auto r = add_mapping(igd, port, lan, 0);
+                if (!r.ok && r.fault && r.fault != 718 && !stopping(&s)) r = add_mapping(igd, port, lan, lease = 3600);
+                if (r.ok) {
+                    owned = true, state = COOP_UPNP_OPEN;
+                    LOG("[coop] upnp: UDP %d had an unreadable mapping: added ours over it (lease %u)\n", port, lease);
+                } else {
+                    lease = 0;
+                    if (r.fault == 718) state = COOP_UPNP_FOREIGN, other = "?";
+                    LOG("[coop] upnp: could not replace the existing mapping for UDP %d (UPnP fault %d): left alone\n",
+                        port, r.fault);
+                }
+            }
         }
         state = coop_upnp_final_state(state, ext.c_str());
         static const char *const kinds[] = {"public", "private", "shared (CGNAT)"};
@@ -578,7 +705,9 @@ void run(std::shared_ptr<Session> sp, std::shared_ptr<Session> prior) {
         s.cv.wait(l, [&] { return s.stop; });
     }
     if (owned) remove_ours(s, igd, lan);
+#ifdef _WIN32
     if (wsa_up) WSACleanup();
+#endif
     std::lock_guard<std::mutex> l(s.m);
     s.done = true;
     s.cv.notify_all();
@@ -603,6 +732,14 @@ extern "C" void coop_upnp_start(int port) {
     // (test instances: SAVAGEWIND_CONTROL is the developer control socket; players' games never set it)
     s->st.dry_run = env_on("SAVAGEWIND_COOP_UPNP_DRYRUN") || (env_on("SAVAGEWIND_CONTROL") && !env_off("SAVAGEWIND_COOP_UPNP_DRYRUN"));
     g_cur = s;
+#ifdef __linux__
+    if (env_off("SAVAGEWIND_COOP_LINUX_UPNP")) {
+        s->st.state = COOP_UPNP_UNSUPPORTED;
+        s->done = true;
+        LOG("[coop] upnp: off (SAVAGEWIND_COOP_LINUX_UPNP=0): the router is not asked about UDP %d\n", port);
+        return;
+    }
+#endif
     if (env_off("SAVAGEWIND_COOP_UPNP") || !g_settings.coop_upnp) {
         s->st.state = COOP_UPNP_DISABLED;
         s->done = true;
@@ -669,32 +806,37 @@ extern "C" void coop_upnp_status(CoopUpnpStatus *out) {
 // address, only through the home network) The UDP socket is only "connected" to pick the route: nothing is sent. Kept for
 // 5 s (the menu asks every redraw).
 extern "C" bool coop_lan_address(char *out, int cap) {
+#ifdef __linux__
+    if (env_off("SAVAGEWIND_COOP_LINUX_LAN")) return false;
+#endif
     static char cached[INET_ADDRSTRLEN];
-    static ULONGLONG at;
+    static Clock::time_point at;
+    static bool have_at = false;
     CoopUpnpStatus st;
     coop_upnp_status(&st);
     if (st.lan[0] && coop_upnp_addr_kind(st.lan) == COOP_ADDR_PRIVATE) return snprintf(out, cap, "%s", st.lan) < cap;
-    ULONGLONG now = GetTickCount64();
-    if (!at || now - at > 5000) {
+    auto now = Clock::now();
+    if (!have_at || now - at > 5s) {
+        have_at = true;
         at = now, cached[0] = 0;
-        SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (fd != INVALID_SOCKET) {
+        SockFd fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (fd != kInvalidSock) {
             sockaddr_in to = {}, me = {};
             to.sin_family = AF_INET, to.sin_port = htons(53);
             inet_pton(AF_INET, "8.8.8.8", &to.sin_addr);
-            int n = sizeof me;
+            SockLen n = sizeof me;
             char t[INET_ADDRSTRLEN];
             if (!connect(fd, (sockaddr *)&to, sizeof to) && !getsockname(fd, (sockaddr *)&me, &n) &&
                 inet_ntop(AF_INET, &me.sin_addr, t, sizeof t) && coop_upnp_addr_kind(t) == COOP_ADDR_PRIVATE &&
                 strncmp(t, "127.", 4) && strncmp(t, "169.254.", 8) && strncmp(t, "0.", 2))
                 snprintf(cached, sizeof cached, "%s", t);
-            closesocket(fd);
+            close_sock(fd);
         }
     }
     return cached[0] && snprintf(out, cap, "%s", cached) < cap;
 }
 
-#else  // (not Windows: no UPnP here; the player forwards the port)
+#else  // (not Windows or Linux: no UPnP here; the player forwards the port)
 
 #include <stdio.h>
 static CoopUpnpStatus g_st;

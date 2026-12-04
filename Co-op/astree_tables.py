@@ -22,11 +22,11 @@ def tables(player):
         tree = load(f'Actor/AS/{definitions[name]}.bas')
         for element in tree.lists['Elements'].lists.values():
             try:
-                kind = element.objects['Parameters'].params['TypeIndex'].v
+                kind = int(element.objects['Parameters'].params['TypeIndex'].v)
                 if kind not in STRING_SELECTORS:
                     continue
                 cases = element.lists['Extend'].lists['StringArray'].objects['StringArray0']
-            except KeyError:
+            except (KeyError, TypeError, ValueError):
                 continue
             strings.update(value for param in cases.params.values()
                            if (value := str(param.v)) and value != 'default')

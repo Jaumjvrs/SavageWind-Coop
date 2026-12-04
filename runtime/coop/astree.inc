@@ -17,6 +17,7 @@ static void fx_fill(uint64_t pa, CoopAsTree *t);          // (protocol 39, coop/
 static void fx_write(uint64_t actor, const CoopAsTree *t);
 static const char *xl_who = "frame";  // (ripple trace: which fx_write call changed a value)
 static void snd_write(uint64_t actor, const CoopAsTree *t);  // (2026-11-14, coop/avatarsnd.inc) the avatar's sound set
+static void lookvoice_play_as(const char *as);  // (2026-12-01, coop/voices.inc) the partner look's voice for a Voice AS
 #define ASIN_MAP 0xf0
 #define ACTOR_VEL 0x400
 
@@ -475,7 +476,50 @@ static struct {
     uint8_t clip_check[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS], clip_replayed[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS];
     const char *clip_back[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS];
     struct { bool active, had; uint8_t seq, kind; uint64_t start_ns; } eat;  // (protocol 81, coop/eat.inc)
+    struct { const char *as; bool seen, done; uint16_t face; uint8_t miss; } idf;  // (idlehair) the idle fidget the avatar plays for the sender
 } astree;
+
+// (2026-12-01 idlehair, user report, paraphrased: the partner's idle on my screen differs from what that player sees) The player's
+// Player_Wait.bas picks its idle fidgets (Random_Nml_Wait_Nemui / RelaxUpper / Kinnikujiman) with random nodes
+// (TypeIndex 48), so the avatar and each of its armor puppets, playing the same "Wait", rolled their own fidget. The
+// overlay's figures now play a Wait copy that never fidgets (build_overlay.py wait_without_fidget) and the avatar plays
+// the sender's own fidget when the sender's face slot shows it (the fidget clip starts FaceRandom<Name>): the classified
+// single-clip AS CoopIdleSleepy / Relax / Flex in 0.0 and 1.0, on the avatar and its puppets, once per fidget.
+// SAVAGEWIND_COOP_IDLESYNC=0: off (with an overlay built with it on, the figure then never fidgets).
+static bool idlesync_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_IDLESYNC"),
+                LOG("[coop] tree: the partner's idle fidgets follow the sender's (idle sync): %s\n", on ? "on" : "off");
+    return on;
+}
+// A fidget starts when the sender's face slot (3.0) CHANGES to FaceRandom<Name> while it stands in Wait (seen
+// 2026-12-01, local/idle-base-*: Link's face goes FaceRandomKinnikujiman at the fidget, FaceDefault ~5 s later when
+// Nml_Wait plays again; Zelda's Girly_Wait has no FaceDefault event, so her face stays on the fidget's name and is
+// re-played every 2 s: only the change counts). It ends when the face changes again, the body leaves Wait, or the
+// clip ended on the avatar. Returns the fidget being shown ("" none); start: the body layers must start now.
+static const char *idle_fidget_frame(const CoopAsTree *t, bool *start) {
+    *start = false;
+    if (!idlesync_on()) return NULL;
+    bool wait = t->as[0] && t->as[0] < COOP_AS_NAME_COUNT && !strcmp(coop_as_names[t->as[0]], "Wait");
+    uint16_t f = t->as[3 * COOP_AS_LAYERS];
+    const char *fn = f && f < COOP_AS_NAME_COUNT ? coop_as_names[f] : "";
+    bool changed = f != astree.idf.face;
+    astree.idf.face = f;
+    if (astree.idf.as && (changed || !wait)) {
+        if (!astree.idf.done && wait) *start = true;  // (back to the sender's Wait)
+        astree.idf.as = NULL;
+    }
+    if (changed && wait) {
+        const char *as = !strcmp(fn, "FaceRandomNemui") ? "CoopIdleSleepy" : !strcmp(fn, "FaceRandomRelaxUpper") ? "CoopIdleRelax"
+                       : !strcmp(fn, "FaceRandomKinnikujiman") ? "CoopIdleFlex" : NULL;
+        if (as) {
+            astree.idf.as = as, astree.idf.seen = false, astree.idf.done = false, astree.idf.miss = 0, *start = true;
+            static unsigned said;
+            if (said++ < 60 || coop_look_log()) LOG("[coop] tree: the other player's idle fidget (%s): avatar plays %s\n", fn, as);
+        }
+    }
+    return astree.idf.as && !astree.idf.done ? astree.idf.as : NULL;
+}
 
 static void astree_forget_target(uint64_t actor) {
     for (int i = 1; i < ASTREE_TARGETS; i++)
@@ -610,6 +654,7 @@ static bool puppet_as_same(const char *now, const char *want) {
 }
 
 static void astree_play_all(Cpu *c, const char *name, int s, int l) {
+    if (name && !strncmp(name, "Voice", 5)) lookvoice_play_as(name);  // (2026-12-01, coop/voices.inc)
     if (name) name = avatar_as_alias(name);
     for (int k = 0; k < ASTREE_TARGETS; k++)
         if (astree.targets[k]) {
@@ -991,6 +1036,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     if (!use) {
         avl.cf_armed = false, avl.cf_last = 0;
         astree.eat.active = false;
+        astree.idf.as = NULL;  // (idlehair)
         if (astree.active) {  // back to the classified path: stop the layers it never plays (it replays the rest)
             astree.have = 0;
             for (int i = 0; i < ASTREE_N; i++) {
@@ -1015,6 +1061,27 @@ static bool astree_frame(Cpu *c, bool resync) {
         int up = 1 * COOP_AS_LAYERS + 1, main = 1 * COOP_AS_LAYERS;
         if (t.as[up] && t.as[up] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[up]], "Grab"))
             t.as[main] = t.as[up], t.seq[main] = t.seq[up], t.as[up] = 0;
+    }
+    // (2026-11-30, issue #16) Unarmed draw-weapon (WeaponEquipNG): on the player it plays in 0.0 (legs) + 2.0
+    // (Clavicle_R only) while 1.0 stays Wait/Move, so on the avatar the torso and head stayed frozen in Wait/Move
+    // instead of turning toward the empty hand (shot1.png). Promote 2.0 WeaponEquipNG into 1.0 (when 0.0 is also
+    // WeaponEquipNG, so 0.0/1.0 stay phase-locked) or 1.1 (when moving, so astree_upper_weight zeroes 1.0 under it)
+    // and clear 2.0 so Clavicle_R does not double-blend. SAVAGEWIND_COOP_EQUIPNG=0: off.
+    {
+        static int equipng_on = -1;
+        static uint16_t equipng_idx;
+        if (equipng_on < 0) {
+            equipng_on = look_on("SAVAGEWIND_COOP_EQUIPNG");
+            equipng_idx = as_name_index("WeaponEquipNG");
+            LOG("[coop] tree: unarmed WeaponEquipNG upper-body promotion: %s\n", equipng_on ? "on" : "off");
+        }
+        int arm = 2 * COOP_AS_LAYERS, main = 1 * COOP_AS_LAYERS, up = 1 * COOP_AS_LAYERS + 1;
+        if (equipng_on && equipng_idx && t.as[arm] == equipng_idx && !t.as[up]) {
+            if (t.as[0] == equipng_idx)
+                t.as[main] = t.as[arm], t.seq[main] = t.seq[arm], t.as[arm] = 0;
+            else
+                t.as[up] = t.as[arm], t.seq[up] = t.seq[arm], t.as[arm] = 0;
+        }
     }
     astree_map(&t);
     if (nodepos_av_on < 0) {
@@ -1047,10 +1114,15 @@ static bool astree_frame(Cpu *c, bool resync) {
             if (loop1 && !attn1) start[u1] = true;  // (the guard is not restarted by the legs either: FUN_7100cf1adc)
         }
     }
+    // (idlehair) the sender's idle fidget: started with the body layers, played once, then Wait again
+    bool fid_start;
+    const char *fid = idle_fidget_frame(&t, &fid_start);
+    if (fid_start) start[0] = true, start[1 * COOP_AS_LAYERS] = start[1 * COOP_AS_LAYERS] || t.as[1 * COOP_AS_LAYERS] != 0;
     for (int i = 0; i < ASTREE_N; i++) {
         if (!start[i]) continue;
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
-        if (t.as[i]) astree_play_all(c, coop_as_names[t.as[i]], s, l);
+        bool fid_layer = fid && !astree.idf.done && (i == 0 || i == 1 * COOP_AS_LAYERS);
+        if (t.as[i]) astree_play_all(c, fid_layer ? fid : coop_as_names[t.as[i]], s, l);
         else if (astree.as[i] || enter) astree_play_all(c, NULL, s, l);
         if (t.as[i] != astree.as[i]) changed = true;
         else if (t.as[i] && t.seq[i] != astree.seq[i] && !enter && !resync) {
@@ -1063,12 +1135,24 @@ static bool astree_frame(Cpu *c, bool resync) {
     // An AS event can play another AS in a slot of the puppet (seen 2026-11-10: Nml_Wait's "FaceDefault" trigger
     // event ended up in the avatar's slot 1, the upper body; on the player it goes to the face slot). A layer that
     // plays some other AS than ours gets ours again (an ended one, "", is left alone: one-shots end by themselves).
+    // (idlehair) A fidget that ended on the avatar (or was replaced) is over: Wait again in the body layers.
+    if (fid && !astree.idf.done && astree.targets[0]) {
+        const char *n = as_layer_name(as_layer_rec(astree.targets[0], 0, 0));
+        if (!strcmp(n, fid)) astree.idf.seen = true;
+        else if (astree.idf.seen || ++astree.idf.miss > 10) {  // (never started: an overlay without it)
+            astree.idf.miss = 0;
+            astree.idf.done = true;
+            astree_play_all(c, coop_as_names[t.as[0]], 0, 0);
+            if (t.as[1 * COOP_AS_LAYERS]) astree_play_all(c, coop_as_names[t.as[1 * COOP_AS_LAYERS]], 1, 0);
+            if (coop_look_log()) LOG("[coop] tree: idle fidget %s over on the avatar: Wait again\n", fid);
+        }
+    }
     for (int i = 0; i < ASTREE_N; i++) {
         if (!astree.as[i]) continue;
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
         if (!l && s <= 1 && astree_end.idle && astree_end.as == astree.as[0] && astree_end.seq == astree.seq[0])
             continue;  // (the body holds its family's calm loop: astree_ended_guard)
-        const char *want = avatar_as_alias(coop_as_names[astree.as[i]]);
+        const char *want = fid && !astree.idf.done && !l && s <= 1 ? fid : avatar_as_alias(coop_as_names[astree.as[i]]);
         for (int k = 0; k < ASTREE_TARGETS; k++) {
             if (!astree.targets[k]) continue;
             const char *now = as_layer_name(as_layer_rec(astree.targets[k], s, l));

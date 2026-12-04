@@ -5,6 +5,7 @@
 #pragma once
 #include <stdbool.h>
 #include <math.h>
+#include <stdlib.h>
 
 // The anchor of a pane centred at c, on a screen from -edge to edge
 static inline float hud_anchor(float c, float edge) { return c < -edge / 3 ? -edge : c > edge / 3 ? edge : 0; }
@@ -176,6 +177,27 @@ static inline double hud_edge_scissor_dy(double y_center, double gh, double shap
 // icons left their counts (#913). The scope marker carries the part's layout kind (UI_LAYOUT_*, ui_layout.h) in the low
 // bits and its anchor, -1, 0 or 1 on each axis, above them.
 enum { HUD_KIND_MASK = 0xf, HUD_GROUP = 0x10, HUD_WORLD_3D = 0x200 };
+enum {
+    HUD_ELEM_NONE = 0,
+    HUD_ELEM_HEARTS = 1,
+    HUD_ELEM_STAMINA = 2,
+    HUD_ELEM_MINIMAP = 3,
+    HUD_ELEM_DPAD = 4,
+    HUD_ELEM_SENSORS = 5,
+    HUD_ELEM_PROMPTS = 6,
+    HUD_ELEM_SHIFT = 10,
+    HUD_ELEM_MASK = 0x7u << HUD_ELEM_SHIFT,
+};
+static inline unsigned hud_elem_tag(unsigned elem) { return (elem & 7u) << HUD_ELEM_SHIFT; }
+static inline unsigned hud_elem_of(unsigned kind) { return (kind & HUD_ELEM_MASK) >> HUD_ELEM_SHIFT; }
+static inline bool hud_elem_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_HUDELEM");
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on != 0;
+}
 static inline unsigned hud_group_kind(unsigned kind, int ax, int ay) {
     return HUD_GROUP | (kind & HUD_KIND_MASK) | (unsigned)(ax + 1) << 5 | (unsigned)(ay + 1) << 7;
 }

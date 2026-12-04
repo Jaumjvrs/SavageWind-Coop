@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>  // (2026-12-02) stat() in coop/voices.inc; Windows got it indirectly, Linux did not
 
 #include "control.h"
 #include "control_cells.h"
@@ -26,6 +27,7 @@
 #include "coop_split_hud.h"
 #include "coop_voice.h"
 #include "framepace.h"
+#include "game_flags.h"
 #include "game_sites.h"
 #include "platform.h"
 #include "hle.h"
@@ -333,10 +335,12 @@ static bool despawn_now(Cpu *c, uint64_t actor, int reason) {
 //    the refused armor piece was followed by three more creations, the third crashed. SAVAGEWIND_COOP_SPAWNBACKOFF=0
 //    turns this part off.
 #define SPAWN_HOLD_AFTER_NS 1500000000ull
+#define SPAWN_HOLD_TOWER_AFTER_NS 4000000000ull
 #define SPAWN_HOLD_EVENT_MAX_NS 20000000000ull
 #define SPAWN_FAIL_HOLD_NS 5000000000ull
 #define SPAWN_FAIL_HOLD_MAX_NS 60000000000ull
 const char *framepace_event_name(void);
+static bool evcalm_link_held(const char *as);  // (coop/evcalm.inc)
 static struct {
     uint64_t until_ns, event_since_ns, fail_until_ns, fail_hold_ns;
     bool in_event, held, demo_as, failhold;
@@ -355,24 +359,48 @@ static bool spawn_hold_on(void) {
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNHOLD"), "0"));
     return on;
 }
+// (2026-11-29, Sheikah Tower Demo025_2 host crash): Demo025_2 lasts >20 s and Link's AS is a scene AS (not "Demo*"),
+// so spawn_hold expired mid-cutscene and spawned Dm_CoopLinkS_M / PlayerFootStep -> c0000005 read at +0x68a.
+// Hold spawns across all Demo*/SDemo_* events, all Link-held ASes (evcalm_link_held), and chained Demo025_*/Demo004_*
+// tower transitions. SAVAGEWIND_COOP_TOWERHOLD=0: off.
+static bool towerhold_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_TOWERHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_TOWERHOLD"), "0"));
+    return on;
+}
+static bool spawn_hold_demo_event(const char *nm) {
+    return nm && (!strncmp(nm, "Demo", 4) || !strncmp(nm, "SDemo_", 6));
+}
+static bool spawn_hold_tower_event(const char *nm) {
+    return nm && (!strncmp(nm, "Demo025_", 8) || !strncmp(nm, "Demo004_", 8));
+}
 // Once per frame, before anything creates actors (rt_coop_game_frame).
 static void spawn_hold_frame(uint64_t now) {
     if (!spawn_hold_on()) return;
     bool ev = framepace_in_event(), load = framepace_loading_ui();
     const char *nm = ev ? framepace_event_name() : "";
-    if (ev && (!shold.in_event || strncmp(nm, shold.event, sizeof shold.event - 1))) {
+    bool th = towerhold_on();
+    if (ev && (!shold.in_event || (nm[0] && strncmp(nm, shold.event, sizeof shold.event - 1)))) {
         shold.event_since_ns = now;
         snprintf(shold.event, sizeof shold.event, "%s", nm);
+    } else if (!ev) {
+        shold.event[0] = 0;
     }
     shold.in_event = ev;
-    bool demo_as = ev && !strncmp(shold_local_as, "Demo", 4);  // (the event holds our Link: no time cap)
+    bool demo_ev = th && ev && (spawn_hold_demo_event(nm) || spawn_hold_demo_event(shold.event));
+    bool demo_as = ev && (th ? (evcalm_link_held(shold_local_as) || demo_ev) : !strncmp(shold_local_as, "Demo", 4));
     if (demo_as != shold.demo_as) {
         shold.demo_as = demo_as;
         if (demo_as) LOG("[coop] spawn hold: our Link is held by the event%s%s (AS %s)\n", shold.event[0] ? " " : "",
                          shold.event, shold_local_as);
     }
-    if ((ev && (now - shold.event_since_ns < SPAWN_HOLD_EVENT_MAX_NS || demo_as)) || load)
-        shold.until_ns = now + SPAWN_HOLD_AFTER_NS;
+    if ((ev && (now - shold.event_since_ns < SPAWN_HOLD_EVENT_MAX_NS || demo_as)) || load) {
+        uint64_t tail = (th && ev && (spawn_hold_tower_event(nm) || spawn_hold_tower_event(shold.event)))
+                            ? SPAWN_HOLD_TOWER_AFTER_NS
+                            : SPAWN_HOLD_AFTER_NS;
+        uint64_t want_until = now + tail;
+        if (want_until > shold.until_ns) shold.until_ns = want_until;
+    }
     bool held = now < shold.until_ns;
     if (held != shold.held) {
         if (held) LOG("[coop] spawn hold: nothing is created while %s%s%s\n", load ? "loading" : "an event runs",
@@ -621,6 +649,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/doors.inc"  // (2026-11-21) house doors the other player opens open here too
 #include "coop/multi.inc"  // (coop-multi) one avatar per extra player (n4: after objects.inc, its bodies are swapped too)
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
+#include "coop/outline.inc"  // (2026-12-01, issue #19) outline on the other players: capsules for the renderer's post pass
 #include "coop/mapmark.inc"  // (coop-mapmark, protocol 95) partner arrows on the map, shared map markers
 #include "coop/evcalm.inc"  // (2026-11-18) the avatars during our events: animated, no pushing, hidden in shared cutscenes
 
@@ -632,6 +661,12 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/splithud.inc"  // (2026-11-27) split map: this game's player line for the empty quarter's map  // (2026-11-21) split screen player 2 on shared speakers: quiet near player 1
 extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/downed.inc"  // (103, REVIVE) "When a player dies": Game Over / revive window / shared fate
+#include "coop/sharedinv.inc"  // (106, Issue #9) optional shared progression stats & shared inventory
+#include "coop/rest.inc"  // (107, REST) campfire / inn rest vote & shared clock advance
+#include "coop/korok.inc"  // (110, KOROKAPPEAR) a Korok found by one player appears for the close partners too
+#include "coop/lynel.inc"  // (111, #23 LYNELARENA) the Coliseum Lynel: the host's level in every game
+#include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
+#include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
@@ -642,6 +677,7 @@ void rt_coop_game_frame(void) {
         if (coop_net_on() && !getenv("SAVAGEWIND_COOP_NAME") && g_settings.coop_name[0]) coop_net_set_name(g_settings.coop_name);
         multi_snapshot();  // (multi: the avatar state as at start)
     }
+    lookapply_frame();  // (LOOKAPPLY) after a restart to apply the look: co-op and split-screen players come back
     puppet_frame();
     Cpu *gc = kernel_current_cpu();
     bool active = gc && coop_net_on() && code_matches();
@@ -700,6 +736,7 @@ void rt_coop_game_frame(void) {
         doors_dev_frame(gc);  // (dev `coop door <AS>`)
         rav_update();       // (n4: every remote avatar, for arrows and enemy targets)
         looks_frame(gc);    // (coop-looks: our tunic colour out + on our own Link; the name tags placed + occluded)
+        outline_frame(gc);  // (issue #19: the other players' bones as capsules for the outline pass)
         (void)enemy_hp_pct();  // (ENEMYHP: our enemy life setting out when hosting, also with no enemy near)
         asdev_frame(gc, avatar.actor && avatar_alive() && avatar.frames >= 6 ? avatar.actor : 0);
         {
@@ -733,7 +770,9 @@ void rt_coop_game_frame(void) {
         dish_frame(gc);
         world_frame(gc);
         arrow_fly_frame(gc);  // (protocol 74) partner's flying arrows (after world_frame: same-frame spawn)
-        revive_frame(plat_now_ns());
+        revive_frame(gc, plat_now_ns());
+        sk_frame(gc);  // (SESSIONKILLS, gate.inc: enemy kills after a reload / for a late joiner)
+        tpbuddy_frame(gc);
         leave_watch();
         leave_follow(gc);
         setflag_frame(gc);
@@ -742,6 +781,11 @@ void rt_coop_game_frame(void) {
         memories_frame(gc);
         rbscan_frame(gc);
         downed_frame(gc);
+        sharedinv_frame(gc);
+        rest_frame(gc);
+        korok_frame(gc);  // (110, KOROKAPPEAR)
+        lynel_frame(gc);  // (111, LYNELARENA)
+        korok_dev_frame(gc);
         bodyfind_frame();
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)
         objects_frame(gc);
@@ -778,6 +822,8 @@ void rt_coop_game_frame(void) {
         enemy_report = 0;
         report_enemies(code_matches() ? gc : NULL);
     }
+    if (stalwatch_until && gc && code_matches() && local_in_world()) stalwatch_frame(gc);
+    if (stalpart_op && gc && code_matches() && local_in_world()) stalpart_frame(gc);
     if (devcall.pending) {
         devcall.pending = 0;
         Cpu *c = kernel_current_cpu();
@@ -863,12 +909,25 @@ void rt_coop_game_frame(void) {
                 LD32(a + ENEMY_TARGET_LINK + 8), target_dev.mode == 1 && !av ? " (no avatar)" : "");
         }
     }
+    if (kill_dev.actor) {  // (dev, 2026-12-01) `coop kill <actor>`: life 0 (a sword kill's end state, no hit)
+        uint64_t a = kill_dev.actor;
+        kill_dev.actor = 0;
+        if (in_guest(a)) {
+            LOG("[coop] kill %llx: life %d -> 0\n", (unsigned long long)a, (int32_t)LD32(a + ENEMY_LIFE));
+            ST32(a + ENEMY_LIFE, 0);
+        }
+    }
     if (inject_dev.actor) {  // `coop inject <actor> <damage> [kind]` (dev): fake a received hit
         uint64_t a = inject_dev.actor;
         inject_dev.actor = 0;
         if (in_guest(a)) {
-            enemy_inject(a, inject_dev.damage, inject_dev.kind);
-            LOG("[coop] inject %llx damage %d kind %d\n", (unsigned long long)a, inject_dev.damage, inject_dev.kind);
+            bool took = enemy_inject(a, inject_dev.damage, inject_dev.kind);
+            if (!took) {  // (2026-12-01) no damage receiver here (a Stal head's own actor): write the life instead
+                int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
+                ST32(a + ENEMY_LIFE, (uint32_t)(life > inject_dev.damage ? life - inject_dev.damage : 0));
+            }
+            LOG("[coop] inject %llx damage %d kind %d (%s)\n", (unsigned long long)a, inject_dev.damage,
+                inject_dev.kind, took ? "hit" : "no damage receiver: life written");
         }
     }
     if (flinch_dev_actor) {

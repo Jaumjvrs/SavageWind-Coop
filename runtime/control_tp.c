@@ -306,6 +306,13 @@ bool control_tp_link_pos(float pos[3]) {
     return true;
 }
 
+// True while a request is queued or running, and for the few seconds after an arrival in which the fall height follows
+// Link down: control_frame ticks the helper then even outside developer mode (the co-op teleport to the partner).
+bool control_tp_busy(void) {
+    return atomic_load_explicit(&ui_req_pending, memory_order_acquire) || land_until ||
+           state == SCAN || state == PROBE || state == TEST || state == VERIFY || state == HOLD;
+}
+
 bool control_tp_request(float x, float y, float z) {
     if (atomic_load_explicit(&ui_req_pending, memory_order_acquire)) return false;
     if (state == SCAN || state == PROBE || state == TEST || state == VERIFY || state == HOLD) return false;

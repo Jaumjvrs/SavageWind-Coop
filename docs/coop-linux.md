@@ -92,17 +92,47 @@ The commands are the same for the package and a source build.
   On the title screen choose **Co-op** (or **Options > Co-op** in game), choose **Host** or **Join**, set your name,
   port (`47000` by default) and room code, and press **Start**.
 
-### Mods (Mods tab) and per-player look
+### Mods (SWMM+ and Mods tab) and per-player look
 
-- Co-op picks up enabled mods from Savage Wind 0.7.0's **Mods tab** (`mods.txt` + `mods/<id>/` in `Co-op/play/`,
-  the folder next to `Co-op/`, or `~/.local/share/savagewind/`). When you enable, disable, reorder, or change mods,
-  `play_coop.sh` rebuilds the co-op overlay automatically on the next start.
+- **SWMM+ (`Revivedx/SWMMPlus`):** Co-op automatically detects mods deployed by **SWMM+** (`~/.config/SWMM/settings.yml`,
+  `SWMM+/config/settings.yml`, `savagewind-mods.txt`, or `SWMM_LAUNCHED=1`), builds the co-op overlay on top of them,
+  and lists them under **Settings > Mods > From SWMM+** (with a **Load SWMM+'s mods** toggle). You can also launch
+  `Co-op/play_coop.sh` directly from SWMM+.
+- **Savage Wind 0.7.0's Mods tab:** Co-op also picks up enabled mods from Savage Wind's **Mods tab** (`mods.txt` +
+  `mods/<id>/` in `Co-op/play/`, the folder next to `Co-op/`, or `~/.local/share/savagewind/`). When you enable,
+  disable, reorder, or change mods in either SWMM+ or the Mods tab, `play_coop.sh` rebuilds the co-op overlay
+  automatically on the next start.
+- **Several character mods:** each character mod (e.g. Linkle and Zelda's Ballad) becomes its own look. Mods-tab
+  mods need nothing extra. For SWMM+ mods the setup unpacks each enabled mod's package from SWMM's storage
+  (`tmp/*.bnp`, `*.7z`) into `Co-op/play/looks-cache/`, which needs `7z` (package `p7zip-full` / `7zip`) or `bsdtar`
+  (`libarchive-tools`); without one, SWMM+'s mods give a single combined "Mod look". The options ticked for a mod in
+  SWMM+ (for example Linkle's Umbrella Glider) are unpacked too and laid over that mod's look.
+  `SAVAGEWIND_COOP_PERMOD=0` turns this split off.
 - **Per-player look:** if you have a character/armor mod (such as Linkle), each player can choose **Link** or
-  **Your mods** in **Options > Co-op > Your look** (`coop_look` in `savagewind.ini`). In split screen, each player has
-  their own `Co-op/play/split-playerN/savagewind.ini` (copied once from player 1's), so each player can pick their own
-  look independently.
-- Off switches (same as Windows): `SAVAGEWIND_COOP_MODSTAB=0` disables Mods-tab integration, and
-  `SAVAGEWIND_COOP_MODS=0` disables all mod integration.
+  one of the mod looks in **Options > Co-op > Your look** (`coop_look` in `savagewind.ini`). Per-look textures,
+  `Player_Animation`, and hair cloth are isolated so one player can use a character mod while another plays as vanilla
+  Link without cross-contamination. In split screen, each player has their own
+  `Co-op/play/split-playerN/savagewind.ini` (copied once from player 1's), so each player can pick their own look
+  independently.
+- Off switches (same as Windows): `SAVAGEWIND_COOP_SWMMPLUS=0` disables SWMM+ integration, `SAVAGEWIND_COOP_MODSTAB=0`
+  disables Mods-tab integration, and `SAVAGEWIND_COOP_MODS=0` disables all mod integration.
+
+### Feature parity with Windows (0.3.1 / 0.3.2)
+
+Linux shares the same co-op runtime and protocol (107) as Windows, including:
+- **Voice chat:** proximity voice chat (Opus), **Normalize quiet mics** (AGC/compressor, on by default), and
+  host-controlled **Voice range** (15 m / 30 m / 60 m / Everywhere).
+- **Optional Shared progression & Shared inventory** (with initial reconciliation to the higher count, live stackable
+  updates while paused, and pickup toasts).
+- **Campfire / bed rest vote** (`Vote (all players)` 15 s Hold D-Pad Down prompt, or `Host only`).
+- **Revive & HUD QoL:** **Revive window (solo)**, `[A] Revive` progress ring, corner revive countdown, off-screen
+  partner arrow, **Respawn after Game Over**, **HUD Size** up to **200%** + per-element sliders, and click-to-copy
+  **Room code** in the lobby (host & guest).
+- **Split screen polish:** instant guest boot splash in an up-front-sized pane, automatic Vulkan shader cache seeding
+  from Player 1's `cache/` on first boot (`SAVAGEWIND_COOP_SPLITCACHE=0` off switch), and SteamOS/Gamescope
+  `STEAM_GAME` / `_STEAM_GAME` property forwarding on the split container window.
+- **Upscalers:** Savage Wind's built-in **FSR 3.1** works on Linux Vulkan; NVIDIA DLSS and Intel XeSS DLLs are
+  Windows-only in upstream Savage Wind 0.7.0.
 
 - **Host directly from the command line:**
 
@@ -143,9 +173,14 @@ their own game, controller (the **Player N controller** row) and data folder `Co
 
 ### Networking notes on Linux
 
-- Automatic router port forwarding (UPnP) in the in-game menu is Windows-only; on Linux, the menu shows
-  `Forward UDP 47000 to this PC in your router's settings.` Forward **UDP port 47000** in your router when hosting over
-  the internet, or use a mesh VPN such as Tailscale / WireGuard.
+- **Automatic router port forwarding (UPnP), public IP copy, CGNAT warning, and Same Wi-Fi address copy** now work on
+  Linux just like on Windows: when you host, the game asks your router to forward **UDP port 47000** (or your chosen
+  `--port`) automatically and removes the mapping when you stop, shows your public address (or warns if your ISP uses
+  CGNAT), and provides the clickable **Same Wi-Fi address** row for local LAN players.
+  - Off switches: `SAVAGEWIND_COOP_LINUX_UPNP=0` disables Linux UPnP, `SAVAGEWIND_COOP_LINUX_LAN=0` disables Linux LAN
+    address lookup, and `SAVAGEWIND_COOP_UPNP=0` disables UPnP everywhere.
+  - If your router has UPnP disabled, forward **UDP port 47000** by hand in your router's settings, or use a mesh VPN
+    such as Tailscale / WireGuard.
 - If your Linux firewall (`ufw` / `firewalld` / `nftables`) blocks incoming UDP when hosting, allow UDP port `47000`
   (or whichever `--port` you chose).
 
@@ -157,15 +192,19 @@ I don't have a Linux system: everything below ran in Linux containers on a Windo
 - The ready-made package (built on Ubuntu 22.04) on Debian 13: extracting it, building the co-op files without Python,
   and starting the game as a host up to the opening movie. The game library used was built from this source, not by
   the official Savage Wind AppImage: that match is expected but not tried.
-- A full Linux x86-64 build (clang 19, SDL3 3.2.10, FFmpeg 7.1, lld). The Linux game library id differs from the
-  Windows one, which is expected.
-- The network unit tests (`tests/test_coop_net.c`) on Linux.
-- `setup_coop.sh` building the co-op files from the game files.
-- Booting into the world with software rendering (`llvmpipe`) and joining a Windows host.
-- Split screen under a bare X server without a window manager: adding and removing players, switching the keyboard,
-  resizing and exiting. The 3D world renders black there (for one player too), so the picture is not verified.
+- Full Linux x86-64 builds (clang 19, SDL3 3.2.10, FFmpeg 7.1, lld) including 0.3.2 runtime parity changes. The Linux
+  game library id differs from the Windows one, which is expected.
+- The network unit tests (`tests/test_coop_net.c`) on Linux (host, guest, sim, events).
+- Live Linux UPnP + LAN address verification against a mock SSDP + SOAP IGD router inside the Linux container
+  (`coop_lan_address()`, `/proc/net/route` gateway discovery, `GetExternalIPAddress`, `AddPortMapping`, and
+  `DeletePortMapping` cleanup on shutdown).
+- `setup_coop.sh` building the co-op files from the game files, and `play_coop.sh` SWMM+ / font / LUT handling.
+- Booting into the 3D world with software rendering (`llvmpipe`) and joining a Windows host.
+- Split screen under Xvfb (`test_linuxsplit.sh`): adding/removing players, instant guest boot splash (`[boot] picture up`
+  in an up-front `1024x288` pane, `FATAL=0`), keyboard switching, resizing, and clean exit.
 
 ### Not tested
-- Any real Linux desktop or Steam Deck, with a real graphics card, controllers, mouse camera, fullscreen or sound.
-- Linux as the host with a Windows guest, two Linux PCs, or long play sessions.
-- Automatic router port forwarding does not exist on Linux (forward the port by hand).
+- Any real Linux desktop or Steam Deck hardware (Gamescope, real GPU drivers, controllers, mouse camera, fullscreen,
+  or sound).
+- Real home router UPnP on Linux hardware, Linux as the host with a Windows guest over the internet, two Linux PCs, or
+  long play sessions.

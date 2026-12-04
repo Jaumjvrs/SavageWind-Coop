@@ -28,9 +28,15 @@ typedef struct {
     float last_dist;
     float mix_rms;
     float mix_peak;
+    bool agc_enabled;
+    int effective_range;
+    float agc_gain;
+    float tx_rms_in;
+    float tx_rms_out;
 } CoopVoiceStats;
 
 bool coop_voice_env_allowed(void);
+bool coop_voice_agc_env_allowed(void);
 void coop_voice_update_spatial(bool in_world, uint32_t area, const float pos[3], const float cam_right[3],
                                const bool p_valid[COOP_MAX_PLAYERS], const uint32_t p_area[COOP_MAX_PLAYERS],
                                const float p_pos[COOP_MAX_PLAYERS][3]);
@@ -42,6 +48,7 @@ void coop_voice_shutdown(void);
 // Developer / test helpers (driven by `coop voice ...` commands)
 void coop_voice_get_stats(CoopVoiceStats *out);
 bool coop_voice_inject_tone(float hz, int ms);
+bool coop_voice_inject_tone_amp(float hz, int ms, float amp, bool run_agc);
 bool coop_voice_inject_wav(const char *path);
 bool coop_voice_record_start(const char *path);
 void coop_voice_record_stop(void);

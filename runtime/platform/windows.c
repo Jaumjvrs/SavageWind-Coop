@@ -920,6 +920,88 @@ static int icc_registry_peak_for_display(int display, wchar_t *name, size_t name
     return peak;
 }
 
+// ---- (co-op split screen, PADVIRT) controllers made by ViGEm (Nefarius ViGEmBus / VirtualPad): DSX and DS4Windows
+// show one as an "Xbox 360 Controller" (045e:028e) beside the real DualSense, so two split-screen games would read
+// one controller (2026-12-02 user test). Found by walking the device's parents for a Nefarius hardware ID
+// (cfgmgr32 loaded at run time).
+typedef DWORD (WINAPI *PadLocateFn)(DWORD *, WCHAR *, ULONG);
+typedef DWORD (WINAPI *PadParentFn)(DWORD *, DWORD, ULONG);
+typedef DWORD (WINAPI *PadPropFn)(DWORD, ULONG, ULONG *, void *, ULONG *, ULONG);
+typedef DWORD (WINAPI *PadListSizeFn)(ULONG *, const WCHAR *, ULONG);
+typedef DWORD (WINAPI *PadListFn)(const WCHAR *, WCHAR *, ULONG, ULONG);
+static struct {
+    int state;  // 0 not tried, 1 ready, -1 unavailable
+    PadLocateFn locate;
+    PadParentFn parent;
+    PadPropFn prop;
+    PadListSizeFn list_size;
+    PadListFn list;
+} padcm;
+static bool padcm_load(void) {
+    if (!padcm.state) {
+        HMODULE m = LoadLibraryW(L"cfgmgr32.dll");
+        padcm.state = -1;
+        if (m) {
+            padcm.locate = (PadLocateFn)(void *)GetProcAddress(m, "CM_Locate_DevNodeW");
+            padcm.parent = (PadParentFn)(void *)GetProcAddress(m, "CM_Get_Parent");
+            padcm.prop = (PadPropFn)(void *)GetProcAddress(m, "CM_Get_DevNode_Registry_PropertyW");
+            padcm.list_size = (PadListSizeFn)(void *)GetProcAddress(m, "CM_Get_Device_ID_List_SizeW");
+            padcm.list = (PadListFn)(void *)GetProcAddress(m, "CM_Get_Device_ID_ListW");
+            if (padcm.locate && padcm.parent && padcm.prop && padcm.list_size && padcm.list) padcm.state = 1;
+        }
+    }
+    return padcm.state > 0;
+}
+static bool pad_devnode_virtual(DWORD dev) {
+    for (int level = 0; level < 8; level++) {
+        WCHAR hw[1024];
+        ULONG type = 0, len = sizeof hw - 2 * sizeof(WCHAR);
+        memset(hw, 0, sizeof hw);
+        if (padcm.prop(dev, 0x2 /* CM_DRP_HARDWAREID */, &type, hw, &len, 0) == 0)
+            for (WCHAR *p = hw; *p && p < hw + 1020; p += wcslen(p) + 1)
+                if (wcsstr(p, L"Nefarius") || wcsstr(p, L"ViGEm")) return true;
+        DWORD up = 0;
+        if (padcm.parent(&up, dev, 0) != 0) break;
+        dev = up;
+    }
+    return false;
+}
+int plat_pad_virtual_xinput(void) {
+    if (!padcm_load()) return 0;
+    const ULONG flags = 0x1 /* CM_GETIDLIST_FILTER_ENUMERATOR */ | 0x100 /* CM_GETIDLIST_FILTER_PRESENT */;
+    ULONG size = 0;
+    if (padcm.list_size(&size, L"USB", flags) != 0 || !size) return 0;
+    WCHAR *ids = calloc(size + 2, sizeof *ids);
+    if (!ids) return 0;
+    int n = 0;
+    if (padcm.list(L"USB", ids, size, flags) == 0)
+        for (WCHAR *p = ids; *p && p < ids + size; p += wcslen(p) + 1) {
+            WCHAR up[256];
+            size_t k = 0;
+            for (; p[k] && k < 255; k++) up[k] = towupper(p[k]);
+            up[k] = 0;
+            if (!wcsstr(up, L"VID_045E&PID_028E") || wcsstr(up, L"&IG_")) continue;  // (one per pad: not its interface)
+            DWORD dev = 0;
+            if (padcm.locate(&dev, p, 0) == 0 && pad_devnode_virtual(dev)) n++;
+        }
+    free(ids);
+    return n;
+}
+bool plat_pad_path_virtual(const char *sdl_path) {
+    // SDL's HID path "\\?\HID#<hw>#<instance>#{interface guid}" -> the device instance "HID\<hw>\<instance>"
+    const char *s = sdl_path ? strstr(sdl_path, "HID#") : NULL;
+    if (!s || !padcm_load()) return false;
+    WCHAR id[512];
+    int k = 0;
+    for (; *s && k < 511; s++) id[k++] = *s == '#' ? L'\\' : (WCHAR)(unsigned char)*s;
+    id[k] = 0;
+    WCHAR *last = wcsrchr(id, L'\\');
+    if (!last) return false;
+    *last = 0;
+    DWORD dev = 0;
+    return padcm.locate(&dev, id, 0) == 0 && pad_devnode_virtual(dev);
+}
+
 int plat_hdr_peak_nits(void *hwnd_, char *profile, size_t profile_size) {
     HWND hwnd = (HWND)hwnd_;
     HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)

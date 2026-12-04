@@ -1,0 +1,1402 @@
+// Part of runtime/coop.c (included there, same translation unit):
+// GitHub Issue #9 — Optional Shared Progression Stats & Optional Shared Inventory.
+//
+// Two host options in Options > Co-op (both OFF by default, propagated in CoopNamePacket.share_opts):
+//   1. Shared progression (`g_settings.coop_share_prog`, off switch SAVAGEWIND_COOP_SHAREPROG=0):
+//      - Heart container upgrades (MaxHartValue + live PlayerInfo+0xa0 / actor+0x848) and Stamina vessel
+//        upgrades (StaminaMax / StaminaCurrentMax + live PlayerInfo+0xa8) broadcast to all players via
+//        COOP_EV_SHAREDINV (COOP_SINV_PROG). When Shared inventory is off, Spirit Orb consumption (-4)
+//        at a Goddess Statue is deducted from partners too to avoid double upgrades from shared orbs.
+//      - Shrine clears (Clear_Dungeon*), shrine treasure (CompleteTreasure_Dungeon*), Sheikah Towers
+//        (MapTower_* / Location_MapTower*), and Divine Beast clears (Clear_Remains*) share globally
+//        regardless of distance or area (gate.inc `global_prog`).
+//   2. Shared inventory (`g_settings.coop_share_inv`, off switch SAVAGEWIND_COOP_SHAREINV=0):
+//      - Tracks local pouch deltas for stackable materials, roasted/frozen food, arrows, Spirit Orbs,
+//        Korok Seeds, weapons/bows/shields (except Master Sword / Light Bow), and armor.
+//      - Excludes cooked dishes (`Item_Cook_*`, which carry custom hearts/effects and use Give a dish)
+//        and non-countable key items (Sheikah Slate, runes, paraglider, Champion abilities).
+//      - Broadcasts signed deltas via COOP_EV_SHAREDINV (COOP_SINV_ITEM); incoming deltas queue while
+//        paused / loading / spawn_hold and drain 250 ms after closing the menu.
+//      - Anti-loop: updates sinv_prev, pouch_prev (world.inc), and drop_pouch (drops.inc) when applying
+//        remote changes, and gate.inc skips EV_ITEM for items handled by sharedinv while shared_inv_on().
+
+#define SINV_SETTLE_NS 250000000ull
+#define SINV_Q_MAX 256
+#define SINV_PROG_FLAGS_MAX 320
+#define SINV_PACE_NS 50000000ull
+#define SINV_PACE_BATCH 4
+#define SINV_SNAP_COOLDOWN_NS 5000000000ull
+
+static bool shared_prog_env_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_SHAREPROG");
+    return on;
+}
+static bool shared_inv_env_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_SHAREINV");
+    return on;
+}
+static bool sinv_livepause_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SHAREINV_LIVEPAUSE", &on);
+}
+static bool shared_prog_on(void) {
+    return shared_prog_env_on() && coop_net_share_prog() == 1;
+}
+static bool shared_inv_on(void) {
+    return shared_inv_env_on() && coop_net_share_inv() == 1;
+}
+// (108) Share rupees (only meaningful with Shared inventory on; the host decides) and cooked dish sharing.
+static bool shared_rupees_env_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SHARERUPEES", &on);
+}
+static bool shared_dish_env_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SHAREDISH", &on);
+}
+static bool shared_rupees_on(void) { return shared_rupees_env_on() && coop_net_share_rupees() == 1; }
+static bool shared_dish_on(void) { return shared_dish_env_on() && shared_inv_on(); }
+
+// (108) The session id of every player we share a world with (0 for the rest). A snapshot is sent again only when a
+// player's session changes (a restart / reconnect) or sharing was switched on, never merely because they paused long
+// enough for their state packets to go stale (that used to re-run the whole reconciliation every few seconds).
+static bool sinv_peer_sessions(uint64_t sess[COOP_MAX_PLAYERS]) {
+    bool changed = false;
+    int me = coop_net_my_id();
+    for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
+        if (p == me) continue;
+        uint64_t s = coop_net_player_session(p);
+        if (!s || sess[p] == s) continue;
+        sess[p] = s;
+        changed = true;
+    }
+    return changed;
+}
+
+// (108, live pause) The pause inventory screen, when it is safe to rebuild its grids after a pouch change: the game is
+// in its PauseMenuScreen, the Inventory tab is showing, nothing is scrolling, no item is carried in the hands and no
+// modal window (item action menu, recipe card, confirmation...) is open on top.
+#define SINV_PAUSE_SLOT     0x2eu
+#define SINV_PAUSE_VT       0x7001cf9ad8ull
+#define SINV_A_PAGES        0x7000e3add8ull  // total pages and category ranges from the pouch
+#define SINV_A_GRIDS        0x7000e3af74ull  // rebuild the visible item grids
+#define SINV_A_TABS         0x7000e3b20cull  // category header tabs (page)
+#define SINV_A_DOTS         0x7000e3b550ull  // page dots
+#define SINV_A_GRIDBTN      0x7000dc7248ull  // the grid's selected button id
+#define SINV_A_ITEM         0x7000d992acull  // (pouch mgr, page, index) -> the pouch record
+#define SINV_A_INFO         0x7000e33fe4ull  // PauseMenuInfo_00: show that item
+static uint64_t sinv_pause_screens(uint64_t *mgr_out, uint64_t *arr_out) {
+    uint64_t g = LD64(A_UI_SCREENS);
+    if (!in_guest(g)) return 0;
+    uint64_t mgr = LD64(g);
+    if (!in_guest(mgr) || LD32(mgr + 0x28) <= SINV_PAUSE_SLOT || !in_guest(mgr + 0x30)) return 0;
+    uint64_t arr = LD64(mgr + 0x30);
+    if (!in_guest(arr)) return 0;
+    uint64_t scr = LD64(arr + 8ull * SINV_PAUSE_SLOT);
+    if (!in_guest(scr) || LD64(scr) != SINV_PAUSE_VT) return 0;
+    if (mgr_out) *mgr_out = mgr;
+    if (arr_out) *arr_out = arr;
+    return scr;
+}
+static bool sinv_livepause_ready(uint64_t *scr_out) {
+    uint64_t mgr = 0, arr = 0, scr = sinv_pause_screens(&mgr, &arr);
+    if (!scr) return false;
+    if (LD8(scr + 0xfe) != 2) return false;                                       // open & active
+    if (LD32(scr + 0x3a48) != 0) return false;                                    // Inventory tab
+    if (LD16(scr + 0x3678) != 0 || LD32(scr + 0x3660) != LD32(scr + 0x365c)) return false;  // scrolling
+    if (LD8(scr + 0x3679) != 0) return false;                                     // an item carried in the hands
+    uint32_t count = LD32(mgr + 0x28);
+    for (uint32_t s = 0x30; s <= 0x3a && s < count; s++) {                        // a modal on top
+        uint64_t m = LD64(arr + 8ull * s);
+        if (in_guest(m) && LD8(m + 0xfe) == 2) return false;
+    }
+    if (scr_out) *scr_out = scr;
+    return true;
+}
+static uint64_t sinv_call(Cpu *c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
+    Cpu saved = *c;
+    c->x[0] = a0, c->x[1] = a1, c->x[2] = a2;
+    guest_call(c, fn);
+    uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+// The verified 5-step PauseMenuScreen refresh after the pouch changed while its inventory page is open.
+static void sinv_livepause_refresh(Cpu *c, uint64_t scr) {
+    uint64_t mgr = 0, arr = 0;
+    (void)sinv_pause_screens(&mgr, &arr);
+    if (!scr || !in_guest(arr)) return;
+    sinv_call(c, SINV_A_PAGES, scr, 0, 0);
+    int total = (int)LD32(scr + 0x363c);
+    if (total < 1) total = 1;
+    int cur = (int)LD32(scr + 0x365c), tgt = (int)LD32(scr + 0x3660);
+    if (cur < 0 || cur >= total) cur = 0;
+    if (tgt < 0 || tgt >= total) tgt = 0;
+    ST32(scr + 0x365c, (uint32_t)cur), ST32(scr + 0x3660, (uint32_t)tgt);
+    sinv_call(c, SINV_A_GRIDS, scr, 0, 0);
+    sinv_call(c, SINV_A_TABS, scr, (uint32_t)cur, 0);
+    sinv_call(c, SINV_A_DOTS, scr, 0, 0);
+    int slot = (int)LD8(scr + 0x3a30);
+    if (slot < 0 || slot > 2) slot = 0;
+    uint64_t pg = LD64(scr + 0x3a18 + 8ull * (uint64_t)slot);
+    uint32_t btn = LD32(scr + 0x3650);
+    int idx = in_guest(pg) ? (int32_t)sinv_call(c, SINV_A_GRIDBTN, pg, btn, 0) : -1;
+    uint64_t pmgr = LD64(A_POUCH_MGR), it = 0;
+    if (idx >= 0 && in_guest(pmgr))
+        it = sinv_call(c, SINV_A_ITEM, pmgr, (uint32_t)cur, (uint32_t)idx);
+    ST64(scr + 0x3648, it);
+    uint64_t info = LD64(arr + 8ull * 0x2f);
+    if (in_guest(info) && LD8(info + 0xfe) == 2) sinv_call(c, SINV_A_INFO, info, it, 1);
+}
+
+// (108) Cooked dishes in the shared pouch: a multiset diff, like the materials above. dishgive.inc calls
+// sharedinv_dish_resync() after a manual "Give a dish", so that transfer is never applied twice.
+static int sinv_dish_read(CoopDish *out) {
+    uint64_t mgr = LD64(A_POUCH_MGR);
+    if (!in_guest(mgr)) return -1;
+    int n = dish_scan(mgr, NULL, NULL);
+    if (n < 0) return -1;
+    if (n > COOP_DISH_MAX) n = COOP_DISH_MAX;
+    for (int i = 0; i < n; i++) out[i] = dish_list[i];
+    return n;
+}
+static void sinv_dish_send(uint8_t kind, const CoopDish *d, uint8_t count) {
+    CoopSharedDish sd = {0};
+    sd.kind = kind, sd.count = count, sd.dish = *d;
+    if (!coop_shared_dish_ok(&sd)) return;
+    bool ok = coop_net_send_event(COOP_EV_SHAREDINV_DISH, &sd, sizeof sd);
+    LOG("[coop] sharedinv: dish %s %s x%d: %s\n", kind == COOP_SDISH_ADD ? "add" : kind == COOP_SDISH_REMOVE ? "remove" : "floor",
+        d->name, (int)count, ok ? "sent" : "not sent");
+}
+
+// (108) rupees: the game's own CurrentRupee setter (0x7000d36080(value, 0) sets the flag and updates the HUD), with
+// the two GameDataMgr buffers written directly as the fallback (the game's own cheat does the same: runtime/rupees.c)
+bool game_data_s32_values(uint32_t hash, uint64_t values[2]);  // services/test_warp.c
+#define SINV_RUPEE_HASH 0x23149bf8u  // crc32("CurrentRupee")
+// (2026-12-02, RUPEEFIX; online session 12-01: rupees ran away to 999,999) game_data_s32_values() returns the
+// VALUE addresses (proxy + 0x10, primary + 0x18: runtime/rupees.c pokes them as is), but the fallback below added
+// + 0x18 again, writing the target into the next flag objects - and the setter's own pending write only shows in
+// the read buffer a frame later, so the fallback ran on every apply. After an applied partner change our wallet
+// came out higher than the target a frame later; that excess was taken for a local gain and sent back (host log
+// 669-734: each "rupees delta" followed by "local rupees +<before>"), doubling both wallets until the cap.
+// Now: the correct addresses, reads from the newest (pending) buffer, and an apply that first sends any local change
+// not yet sent and then moves the baseline to the applied value in one step. SAVAGEWIND_COOP_RUPEEFIX=0: old code.
+static bool sinv_rupeefix_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_RUPEEFIX", &on);
+}
+// Our wallet now: the read (current) buffer, the value the HUD and the game use
+// (the value addresses, cached: the flag search walks every s32 flag; checked each use - proxy+8 -> primary whose
+// +0x1c is the name hash - and searched again after a load replaced them)
+static bool sinv_rupee_addrs(uint64_t v[2]) {
+    static uint64_t cv[2];
+    if (cv[0] && in_guest(cv[0] - 0x10) && in_guest(cv[1] - 0x18) && LD64(cv[0] - 0x10 + 8) == cv[1] - 0x18 &&
+        LD32(cv[1] - 0x18 + 0x1c) == SINV_RUPEE_HASH) {
+        v[0] = cv[0], v[1] = cv[1];
+        return true;
+    }
+    cv[0] = cv[1] = 0;
+    if (!game_data_s32_values(SINV_RUPEE_HASH, cv) || !in_guest(cv[0]) || !in_guest(cv[1])) {
+        cv[0] = cv[1] = 0;
+        return false;
+    }
+    v[0] = cv[0], v[1] = cv[1];
+    return true;
+}
+static bool sinv_rupee_now(int32_t *out) {
+    if (sinv_rupeefix_on()) {
+        uint64_t v[2];
+        if (sinv_rupee_addrs(v)) {
+            int32_t p = (int32_t)LD32(v[1]);
+            if (p >= 0 && p <= 999999) {
+                *out = p;
+                return true;
+            }
+        }
+    }
+    return gdt_get_s32("CurrentRupee", out);
+}
+static bool sinv_rupee_set(Cpu *c, int32_t target, int32_t *after) {
+    if (target < 0) target = 0;
+    if (target > 999999) target = 999999;
+    if (sinv_rupeefix_on()) {
+        // Both buffers written directly, as the Infinite rupees cheat does (runtime/rupees.c). NOT 0x7000d36080:
+        // measured 2026-12-02 with sharing off, a call with T left the wallet at (read value + T) a frame later
+        // (500 -> "600" -> 1200, 1200 -> 2420, 2420 -> 4860): it behaves as an add, which is what doubled the
+        // session's wallets (234 + 370 = 604, host log 669-675).
+        uint64_t v[2];
+        if (sinv_rupee_addrs(v)) {
+            ST32(v[0], (uint32_t)target);  // pending
+            ST32(v[1], (uint32_t)target);  // current
+        } else {
+            gdt_set_s32(c, "CurrentRupee", target);
+        }
+        int32_t now = -1;
+        sinv_rupee_now(&now);
+        if (after) *after = now;
+        return now == target;
+    }
+    Cpu saved = *c;
+    c->x[0] = (uint64_t)(uint32_t)target, c->x[1] = 0, c->x[2] = 0;
+    guest_call(c, 0x7000d36080ull);
+    *c = saved;
+    int32_t now = 0;
+    if (gdt_get_s32("CurrentRupee", &now) && now == target) {
+        if (after) *after = now;
+        return true;
+    }
+    uint64_t v[2];
+    if (game_data_s32_values(SINV_RUPEE_HASH, v)) {
+        ST32(v[0] + 0x18, (uint32_t)target);  // pending
+        ST32(v[1] + 0x18, (uint32_t)target);  // current
+        if (after) *after = target;
+        return true;
+    }
+    if (after) *after = now;
+    return now == target;
+}
+static void sinv_rupee_to(Cpu *c, int32_t target) {
+    if (target < 0) target = 0;
+    if (target > 999999) target = 999999;
+    int32_t before = 0;
+    if (!sinv_rupee_now(&before) || before == target) return;
+    sinv_rupee_set(c, target, NULL);
+}
+
+// (108, SHAREDISH) cooked dishes: how many copies of `d` a list holds / our pouch holds
+static int sinv_dish_count(const CoopDish *list, int n, const CoopDish *d) {
+    int c = 0;
+    for (int i = 0; i < n; i++)
+        if (dish_same(&list[i], d)) c++;
+    return c;
+}
+static int sinv_dish_pouch_count(const CoopDish *d) {
+    CoopDish cur[COOP_DISH_MAX];
+    int n = sinv_dish_read(cur);
+    return n < 0 ? 0 : sinv_dish_count(cur, n, d);
+}
+
+static bool sharedinv_handles_name(const char *name) {
+    if (!name || !name[0]) return false;
+    if (!strncmp(name, "Item_Cook_", 10)) return false;
+    if (!strcmp(name, "Weapon_Bow_071") || !strcmp(name, "Weapon_Sword_070")) return false;
+    if (!strncmp(name, "Item_", 5) || !strncmp(name, "Animal_Insect_", 14) || !strcmp(name, "BeeHome")) return true;
+    if (strstr(name, "Arrow") != NULL) return true;
+    if (!strcmp(name, "Obj_DungeonClearSeal") || !strcmp(name, "Obj_KorokNuts")) return true;
+    if (!strncmp(name, "Weapon_", 7) || !strncmp(name, "Armor_", 6)) return true;
+    return false;
+}
+
+// GameDataMgr f32 helpers (mirrors runtime/services/test_warp.c flag_array for type_offset 0x20).
+static bool sinv_gdt_get_f32(const char *name, float *out) {
+    uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
+    if (!in_guest(tp)) return false;
+    uint32_t count = LD32(tp + 0x28), crc = crc_of(name);
+    uint64_t ptrs = LD64(tp + 0x30);
+    for (uint32_t i = 0; i < count && i < 20000 && in_guest(ptrs); i++) {
+        uint64_t f = LD64(ptrs + 8ull * i);
+        if (in_guest(f) && LD32(f + 0x1c) == crc) {
+            *out = LDF32(f + 0x18);
+            return isfinite(*out);
+        }
+    }
+    return false;
+}
+
+static bool sinv_gdt_set_f32(const char *name, float val) {
+    uint64_t mgr = LD64(A_GDT_MGR);
+    if (!in_guest(mgr)) return false;
+    uint64_t p0_slot = LD64(mgr + 0xbd8), p1_slot = LD64(mgr + 0xbe0);
+    uint64_t tp_pend = in_guest(p0_slot) ? LD64(p0_slot) : 0;
+    uint64_t tp_cur = in_guest(p1_slot) ? LD64(p1_slot) : LD64(mgr + 0xc00);
+    if (!in_guest(tp_cur)) return false;
+    uint32_t count = LD32(tp_cur + 0x28), crc = crc_of(name);
+    uint64_t ptrs = LD64(tp_cur + 0x30);
+    uint32_t count_p = in_guest(tp_pend) ? LD32(tp_pend + 0x28) : 0;
+    uint64_t ptrs_p = in_guest(tp_pend) ? LD64(tp_pend + 0x30) : 0;
+    for (uint32_t i = 0; i < count && i < 20000 && in_guest(ptrs); i++) {
+        uint64_t primary = LD64(ptrs + 8ull * i);
+        if (!in_guest(primary) || LD32(primary + 0x1c) != crc) continue;
+        STF(primary + 0x18, val);
+        if (i < count_p && in_guest(ptrs_p)) {
+            uint64_t proxy = LD64(ptrs_p + 8ull * i);
+            if (in_guest(proxy) && LD64(proxy + 8) == primary) STF(proxy + 0x10, val);
+        }
+        return true;
+    }
+    return false;
+}
+
+static struct {
+    struct PouchCount prev[POUCH_MAX];
+    int prev_n;
+    bool inv_was_on;
+
+    int32_t prev_life;   // quarter hearts (12..120), 0 = no baseline
+    int32_t prev_stam;   // 1000..3000, 0 = no baseline
+    int32_t prev_orbs;   // Obj_DungeonClearSeal count, -1 = unknown
+    bool prog_was_on;
+
+    int32_t prev_rupees;   // (108) CurrentRupee snapshot, -1 = unknown
+    bool rupees_was_on;
+    uint64_t inv_peer_sess[COOP_MAX_PLAYERS], prog_peer_sess[COOP_MAX_PLAYERS], rupee_peer_sess[COOP_MAX_PLAYERS];
+    CoopDish dish_base[COOP_DISH_MAX];  // (108, SHAREDISH) our cooked dishes as last seen
+    int dish_base_n;
+    bool dish_base_have;
+    uint64_t dish_peer_sess[COOP_MAX_PLAYERS];
+    CoopSharedDish dish_q[32];  // (108) incoming dish add/remove/floor, applied on the game thread
+    int dish_q_n;
+
+    CoopSharedInv in_q[SINV_Q_MAX];
+    int in_n;
+    uint64_t calm_ns;
+
+    // Initial reconciliation state (protocol 107)
+    struct PouchCount snap[POUCH_MAX];
+    int snap_n, snap_pos;
+    bool send_korok_count;
+    char prog_flags[SINV_PROG_FLAGS_MAX][40];
+    int prog_flag_n, prog_flag_pos;
+    bool send_prog_stats, want_inv_snap, want_prog_snap;
+    uint8_t send_sync_req;
+    uint64_t last_inv_snap_ns, last_prog_snap_ns, pace_ns;
+
+    // Dev command queue (game thread)
+    volatile int dev_op;  // 1=add, 2=sub, 3=hearts, 4=stamina, 5=korok, 6=safetest
+    char dev_name[48];
+    int32_t dev_val;
+} sinv;
+
+static void sharedinv_dish_resync(void) {
+    int n = sinv_dish_read(sinv.dish_base);
+    if (n < 0) return;
+    sinv.dish_base_n = n, sinv.dish_base_have = true;
+}
+static void sinv_dish_poll(bool send) {
+    CoopDish cur[COOP_DISH_MAX];
+    int cn = sinv_dish_read(cur);
+    if (cn < 0) return;
+    if (!sinv.dish_base_have) {
+        memcpy(sinv.dish_base, cur, sizeof *cur * (size_t)cn);
+        sinv.dish_base_n = cn, sinv.dish_base_have = true;
+        LOG("[coop] sharedinv: dish baseline taken (%d cooked dishes)\n", cn);
+        return;
+    }
+    if (!send) {
+        memcpy(sinv.dish_base, cur, sizeof *cur * (size_t)cn);
+        sinv.dish_base_n = cn;
+        return;
+    }
+    bool used[COOP_DISH_MAX] = {false};
+    for (int i = 0; i < cn; i++) {  // a copy we did not have: added (cooked / received)
+        int j = 0;
+        while (j < sinv.dish_base_n && (used[j] || !dish_same(&cur[i], &sinv.dish_base[j]))) j++;
+        if (j < sinv.dish_base_n) used[j] = true;
+        else sinv_dish_send(COOP_SDISH_ADD, &cur[i], 1);
+    }
+    for (int j = 0; j < sinv.dish_base_n; j++)  // a copy that is gone: eaten / dropped / given
+        if (!used[j]) sinv_dish_send(COOP_SDISH_REMOVE, &sinv.dish_base[j], 1);
+    memcpy(sinv.dish_base, cur, sizeof *cur * (size_t)cn);
+    sinv.dish_base_n = cn;
+}
+static void sharedinv_dish_ev(const uint8_t *data, int len, int origin) {
+    (void)origin;
+    // (the host only sends these while its Shared inventory is on; the guest may not have heard the setting yet when
+    // the initial list arrives, so only the local off switch is checked here)
+    if (len != (int)sizeof(CoopSharedDish) || !shared_dish_env_on()) return;
+    CoopSharedDish e;
+    memcpy(&e, data, sizeof e);
+    if (!coop_shared_dish_ok(&e)) {
+        LOG("[coop] sharedinv: bad dish event dropped\n");
+        return;
+    }
+    if (sinv.dish_q_n >= (int)(sizeof sinv.dish_q / sizeof sinv.dish_q[0])) return;
+    sinv.dish_q[sinv.dish_q_n++] = e;
+}
+static void sinv_dish_drain(Cpu *c) {
+    if (!sinv.dish_q_n) return;
+    if (!local_in_world() || spawn_hold()) return;
+    uint64_t scr = 0;
+    bool paused = local_paused();
+    if (paused && (!sinv_livepause_on() || !sinv_livepause_ready(&scr))) return;
+    uint64_t mgr = LD64(A_POUCH_MGR);
+    if (!in_guest(mgr)) return;
+    bool changed = false;
+    for (int i = 0; i < sinv.dish_q_n; i++) {
+        const CoopSharedDish *e = &sinv.dish_q[i];
+        if (e->kind == COOP_SDISH_ADD) {
+            int ok = 0, n = e->count ? e->count : 1;
+            for (int k = 0; k < n; k++)
+                if (dish_add(c, mgr, &e->dish)) ok++;
+            changed |= ok > 0;
+            LOG("[coop] sharedinv: dish add %s x%d: %d added\n", e->dish.name, n, ok);
+        } else if (e->kind == COOP_SDISH_REMOVE) {
+            int ok = 0, n = e->count ? e->count : 1;
+            for (int k = 0; k < n; k++)
+                if (dish_remove(c, mgr, &e->dish)) ok++;
+            changed |= ok > 0;
+            LOG("[coop] sharedinv: dish remove %s x%d: %d removed\n", e->dish.name, n, ok);
+        } else {  // floor: at least `count` copies (the owner's initial list)
+            int want = e->count ? e->count : 1, have = sinv_dish_pouch_count(&e->dish), ok = 0;
+            for (int k = have; k < want; k++)
+                if (dish_add(c, mgr, &e->dish)) ok++;
+            changed |= ok > 0;
+            LOG("[coop] sharedinv: dish floor %s %d (had %d): %d added\n", e->dish.name, want, have, ok);
+        }
+    }
+    sinv.dish_q_n = 0;
+    if (changed) {
+        sharedinv_dish_resync();
+        if (paused) sinv_livepause_refresh(c, scr);
+    }
+}
+
+static void sinv_set_baseline_count(struct PouchCount *arr, int *n, int cap, const char *name, int32_t count) {
+    if (*n < 0) return;
+    int k = 0;
+    while (k < *n && strcmp(arr[k].name, name)) k++;
+    if (count <= 0) {
+        if (k < *n) arr[k] = arr[--(*n)];
+        return;
+    }
+    if (k == *n) {
+        if (*n >= cap) return;
+        snprintf(arr[k].name, sizeof arr[k].name, "%s", name);
+        (*n)++;
+    }
+    arr[k].count = count;
+}
+
+static void sharedinv_note_applied(const char *name, int32_t delta) {
+    if (sinv.prev_n < 0 || !sharedinv_handles_name(name)) return;
+    int k = 0;
+    while (k < sinv.prev_n && strcmp(sinv.prev[k].name, name)) k++;
+    int32_t cur = k < sinv.prev_n ? sinv.prev[k].count : 0;
+    int32_t next = cur + delta;
+    if (next < 0) next = 0;
+    sinv_set_baseline_count(sinv.prev, &sinv.prev_n, POUCH_MAX, name, next);
+}
+
+static void sinv_sync_other_baselines(const char *name, int32_t now_has) {
+    sinv_set_baseline_count(sinv.prev, &sinv.prev_n, POUCH_MAX, name, now_has);
+    sinv_set_baseline_count(pouch_prev, &pouch_prev_n, POUCH_MAX, name, now_has);
+    for (int j = 0; j < drop_pouch_n; j++)
+        if (!strcmp(drop_pouch[j].name, name)) drop_pouch[j].count = now_has;
+}
+
+// Safely remove `count` of `name` from PauseMenuDataMgr using the game's own lock/recycle/rebuild/save APIs.
+// Must run on the game thread while !local_paused(). Returns number actually removed.
+static int32_t sinv_pouch_remove(Cpu *c, const char *name, int32_t count) {
+    if (count <= 0 || !name || !name[0]) return 0;
+    uint64_t mgr = LD64(A_POUCH_MGR);
+    if (!in_guest(mgr)) return 0;
+    int32_t had = pouch_count_of(name);
+    if (had <= 0) return 0;
+
+    bool is_equip = !strncmp(name, "Weapon_", 7) || !strncmp(name, "Armor_", 6);
+    if (is_equip) {
+        int32_t rem = count;
+        while (rem > 0) {
+            int32_t before = pouch_count_of(name);
+            if (before <= 0) break;
+            uint64_t s = world_safestring(name);
+            if (!s) break;
+            Cpu saved = *c;
+            c->x[0] = mgr;
+            c->x[1] = s;
+            guest_call(c, A_POUCH_REMOVE1);
+            *c = saved;
+            int32_t after = pouch_count_of(name);
+            if (after >= before && !strncmp(name, "Weapon_", 7)) {
+                s = world_safestring(name);
+                if (!s) break;
+                saved = *c;
+                c->x[0] = s;
+                guest_call(c, A_POUCH_REMOVE_EQUIPPED);
+                *c = saved;
+                after = pouch_count_of(name);
+            }
+            if (after >= before) break;
+            rem -= (before - after);
+        }
+        int32_t now_has = pouch_count_of(name);
+        return had > now_has ? had - now_has : 0;
+    }
+
+    // Stackable item (Materials, Arrows, Roasted/Frozen Food, Spirit Orbs, Korok Seeds):
+    // decrement under PauseMenuDataMgr mutex and rebuild/reindex/save (exact sequence of FUN_7100d93320).
+    int32_t rem = count;
+    int guard = 0;
+    while (rem > 0 && guard++ < 16) {
+        dish_call(c, A_DISH_LOCK, mgr + 0x28, 0);
+        uint64_t head = mgr + 0x68;
+        int32_t list_off = (int32_t)LD32(head + 0x14);
+        uint64_t node = LD64(head + 8);
+        uint64_t found_un = 0, found_eq = 0;
+        for (int step = 0; step < 1000 && in_guest(node) && node != head; step++, node = LD64(node + 8)) {
+            uint64_t item = node - list_off;
+            uint64_t np = in_guest(item) ? LD64(item + 0x30) : 0;
+            if (!in_guest(np) || strcmp((const char *)(uintptr_t)np, name)) continue;
+            if (LD8(item + 0x24) == 0) { found_un = item; break; }
+            if (!found_eq) found_eq = item;
+        }
+        uint64_t target = found_un ? found_un : found_eq;
+        if (!target) {
+            dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+            break;
+        }
+        int32_t val = (int32_t)LD32(target + 0x20);
+        bool eq = LD8(target + 0x24) != 0;
+        if (val > rem) {
+            ST32(target + 0x20, (uint32_t)(val - rem));
+            dish_call(c, A_DISH_REBUILD, mgr, head);
+            dish_call(c, A_DISH_REINDEX, mgr, 0);
+            dish_call(c, A_DISH_SAVE, mgr, head);
+            dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+            rem = 0;
+            break;
+        }
+        if (eq) {
+            // Equipped arrow stack reaching 0: unlock and use game's equipped removal helper so bow/arrow state stays valid.
+            dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+            uint64_t s = world_safestring(name);
+            if (!s) break;
+            int32_t before = pouch_count_of(name);
+            Cpu saved = *c;
+            c->x[0] = s;
+            guest_call(c, A_POUCH_REMOVE_EQUIPPED);
+            *c = saved;
+            int32_t after = pouch_count_of(name);
+            if (after >= before) break;
+            rem -= (before - after);
+        } else {
+            dish_recycle(c, mgr, target);
+            dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+            rem -= val > 0 ? val : 1;
+        }
+    }
+    int32_t now_has = pouch_count_of(name);
+    return had > now_has ? had - now_has : 0;
+}
+
+static int32_t sinv_pouch_add(Cpu *c, const char *name, int32_t count) {
+    if (count <= 0 || !name || !name[0]) return 0;
+    uint64_t s = world_safestring(name);
+    if (!s) return 0;
+    int32_t had = pouch_count_of(name);
+    Cpu saved = *c;
+    c->x[0] = s;
+    c->x[1] = (uint64_t)(uint32_t)count;
+    guest_call(c, A_POUCH_ADD);
+    *c = saved;
+    int32_t now_has = pouch_count_of(name);
+    return now_has > had ? now_has - had : 0;
+}
+
+static bool sinv_apply_hearts(Cpu *c, int32_t new_max_life) {
+    if (new_max_life < 12 || new_max_life > 120 || (new_max_life % 4) != 0) return false;
+    int32_t old_max = 0;
+    gdt_get_s32("MaxHartValue", &old_max);
+    bool ok = gdt_set_s32(c, "MaxHartValue", new_max_life);
+    uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
+    if (in_guest(pinfo)) STF(pinfo + HUD_PI_LIFE_MAX, (float)new_max_life);
+    if (in_guest(pa)) {
+        int32_t cur = (int32_t)LD32(pa + HUD_LIFE);
+        int32_t next_cur = new_max_life > old_max ? new_max_life : (cur > new_max_life ? new_max_life : cur);
+        if (next_cur != cur) {
+            ST32(pa + HUD_LIFE, (uint32_t)next_cur);
+            gdt_set_s32(c, "CurrentHart", next_cur);
+        }
+    }
+    return ok;
+}
+
+static bool sinv_apply_stamina(int32_t new_max_stam) {
+    if (new_max_stam < 1000 || new_max_stam > 3000 || (new_max_stam % 200) != 0) return false;
+    float old_max = 0.0f;
+    sinv_gdt_get_f32("StaminaMax", &old_max);
+    bool ok1 = sinv_gdt_set_f32("StaminaMax", (float)new_max_stam);
+    bool ok2 = sinv_gdt_set_f32("StaminaCurrentMax", (float)new_max_stam);
+    uint64_t pinfo = player_info_ptr();
+    if (in_guest(pinfo)) {
+        STF(pinfo + HUD_PI_STAMINA_MAX, (float)new_max_stam);
+        float cur = LDF32(pinfo + HUD_PI_STAMINA);
+        if ((float)new_max_stam > old_max || cur > (float)new_max_stam)
+            STF(pinfo + HUD_PI_STAMINA, (float)new_max_stam);
+    }
+    return ok1 || ok2;
+}
+
+// Live-while-paused in-place count edit for existing stackables (Materials, Arrows, Orbs, Korok Seeds).
+// Only edits item + 0x20 when the resulting count stays in 1..999 so PauseMenu UI never sees added/recycled nodes.
+static bool sinv_try_paused_stack_edit(Cpu *c, const char *name, int32_t delta) {
+    if (!delta || !name || !name[0]) return false;
+    if (!strncmp(name, "Weapon_", 7) || !strncmp(name, "Armor_", 6)) return false;
+    uint64_t mgr = LD64(A_POUCH_MGR);
+    if (!in_guest(mgr)) return false;
+    dish_call(c, A_DISH_LOCK, mgr + 0x28, 0);
+    uint64_t head = mgr + 0x68;
+    int32_t list_off = (int32_t)LD32(head + 0x14);
+    uint64_t node = LD64(head + 8);
+    uint64_t target = 0;
+    for (int step = 0; step < 1000 && in_guest(node) && node != head; step++, node = LD64(node + 8)) {
+        uint64_t item = node - list_off;
+        uint64_t np = in_guest(item) ? LD64(item + 0x30) : 0;
+        if (!in_guest(np) || strcmp((const char *)(uintptr_t)np, name)) continue;
+        target = item;
+        break;
+    }
+    bool ok = false;
+    if (target) {
+        int32_t val = (int32_t)LD32(target + 0x20);
+        int32_t next = val + delta;
+        if (val > 0 && next >= 1 && next <= 999) {
+            ST32(target + 0x20, (uint32_t)next);
+            dish_call(c, A_DISH_SAVE, mgr, head);
+            ok = true;
+        }
+    }
+    dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+    return ok;
+}
+
+static void sharedinv_ev(const uint8_t *data, int len, int origin) {
+    (void)origin;
+    if (len != (int)sizeof(CoopSharedInv)) return;
+    CoopSharedInv ev;
+    memcpy(&ev, data, sizeof ev);
+    if (!coop_sharedinv_ok(&ev)) {
+        LOG("[coop] sharedinv: bad event dropped\n");
+        return;
+    }
+    if (ev.kind == COOP_SINV_SYNC_REQ) {
+        if ((ev.delta & 1) && shared_inv_on()) sinv.want_inv_snap = true;
+        if ((ev.delta & 2) && shared_prog_on()) sinv.want_prog_snap = true;
+        return;
+    }
+    if ((ev.kind == COOP_SINV_ITEM || ev.kind == COOP_SINV_ITEM_FLOOR || ev.kind == COOP_SINV_KOROK_COUNT) &&
+        !shared_inv_on()) return;
+    if ((ev.kind == COOP_SINV_RUPEE_DELTA || ev.kind == COOP_SINV_RUPEE_FLOOR) && !shared_rupees_on()) return;
+    if (ev.kind == COOP_SINV_PROG && !shared_prog_on()) return;
+
+    // Coalesce queued item deltas / floors / korok counts
+    if (ev.kind == COOP_SINV_ITEM) {
+        for (int i = 0; i < sinv.in_n; i++) {
+            if (sinv.in_q[i].kind == COOP_SINV_ITEM && !strcmp(sinv.in_q[i].name, ev.name)) {
+                int32_t sum = sinv.in_q[i].delta + ev.delta;
+                if (sum > 999) sum = 999;
+                if (sum < -999) sum = -999;
+                sinv.in_q[i].delta = sum;
+                if (sum == 0) {
+                    memmove(&sinv.in_q[i], &sinv.in_q[i + 1], sizeof sinv.in_q[0] * (size_t)(sinv.in_n - 1 - i));
+                    sinv.in_n--;
+                }
+                return;
+            }
+        }
+    } else if (ev.kind == COOP_SINV_ITEM_FLOOR) {
+        for (int i = 0; i < sinv.in_n; i++) {
+            if (sinv.in_q[i].kind == COOP_SINV_ITEM_FLOOR && !strcmp(sinv.in_q[i].name, ev.name)) {
+                if (ev.delta > sinv.in_q[i].delta) sinv.in_q[i].delta = ev.delta;
+                return;
+            }
+        }
+    } else if (ev.kind == COOP_SINV_KOROK_COUNT) {
+        for (int i = 0; i < sinv.in_n; i++) {
+            if (sinv.in_q[i].kind == COOP_SINV_KOROK_COUNT) {
+                if (ev.delta > sinv.in_q[i].delta) sinv.in_q[i].delta = ev.delta;
+                return;
+            }
+        }
+    }
+    if (sinv.in_n >= SINV_Q_MAX) {
+        LOG("[coop] sharedinv: incoming queue full, dropping kind %u\n", (unsigned)ev.kind);
+        return;
+    }
+    sinv.in_q[sinv.in_n++] = ev;
+}
+
+// (RUPEEFIX) send our wallet change since the baseline (in steps of at most 999, the event's range; a bigger change
+// was cut to 999 before) and move the baseline to `rupee`
+static void sinv_rupee_send_local(int32_t rupee) {
+    if (sinv.prev_rupees < 0 || rupee == sinv.prev_rupees) {
+        if (sinv.prev_rupees >= 0) sinv.prev_rupees = rupee;
+        return;
+    }
+    int32_t d = rupee - sinv.prev_rupees, left = d;
+    bool sent = true;
+    for (int i = 0; left && i < 64; i++) {
+        CoopSharedInv ev = {0};
+        ev.kind = COOP_SINV_RUPEE_DELTA;
+        ev.delta = left > 999 ? 999 : left < -999 ? -999 : left;
+        left -= ev.delta;
+        if (coop_sharedinv_ok(&ev)) sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev) && sent;
+    }
+    LOG("[coop] sharedinv: local rupees %+d (%d -> %d): %s\n", d, sinv.prev_rupees, rupee, sent ? "sent" : "not sent");
+    sinv.prev_rupees = rupee;
+}
+
+static void sinv_apply_rupee(Cpu *c, const CoopSharedInv *ev) {
+    int32_t before = 0;
+    if (sinv_rupeefix_on()) {
+        if (!sinv_rupee_now(&before)) return;
+        // a change of ours not sent yet (both sides changed in the same moment): out first, so the baseline we
+        // set below never swallows it. Deltas add up the same in either order, so crossing packets end equal.
+        if (sinv.rupees_was_on && sinv.prev_rupees >= 0 && before != sinv.prev_rupees) sinv_rupee_send_local(before);
+        int32_t want = before;
+        if (ev->kind == COOP_SINV_RUPEE_DELTA) want = before + ev->delta;
+        else if (before < ev->delta) want = ev->delta;  // (floor: never take rupees away)
+        if (want < 0) want = 0;
+        if (want > 999999) want = 999999;
+        if (want == before) {
+            if (sinv.prev_rupees >= 0) sinv.prev_rupees = before;
+            return;
+        }
+        int32_t after = before;
+        sinv_rupee_set(c, want, &after);
+        if (sinv.prev_rupees >= 0) sinv.prev_rupees = after;  // (the baseline is what the wallet really holds now)
+        LOG("[coop] sharedinv: rupees %s %d->%d (applied %d)\n", ev->kind == COOP_SINV_RUPEE_DELTA ? "delta" : "floor",
+            before, want, after);
+        return;
+    }
+    if (!gdt_get_s32("CurrentRupee", &before)) return;
+    int32_t want = before;
+    if (ev->kind == COOP_SINV_RUPEE_DELTA) want = before + ev->delta;
+    else if (before < ev->delta) want = ev->delta;  // (floor: never take rupees away)
+    if (want < 0) want = 0;
+    if (want > 999999) want = 999999;
+    if (want == before) {
+        sinv.prev_rupees = before;
+        return;
+    }
+    int32_t after = before;
+    sinv_rupee_set(c, want, &after);
+    // (never echo a partner's change back: the current buffer may still read the old value this frame)
+    sinv.prev_rupees = want;
+    LOG("[coop] sharedinv: rupees %s %d->%d (applied %d)\n", ev->kind == COOP_SINV_RUPEE_DELTA ? "delta" : "floor",
+        before, want, after);
+}
+
+static void sinv_drain_in(Cpu *c, uint64_t now) {
+    if (!sinv.in_n) { sinv.calm_ns = 0; return; }
+    if (!local_in_world() || spawn_hold()) { sinv.calm_ns = 0; return; }
+    if (local_paused()) {
+        sinv.calm_ns = 0;
+        if (!sinv_livepause_on() || !shared_inv_on()) return;
+        uint64_t scr = 0;
+        bool live = sinv_livepause_ready(&scr);
+        bool changed = false;
+        int out = 0;
+        for (int i = 0; i < sinv.in_n; i++) {
+            const CoopSharedInv *ev = &sinv.in_q[i];
+            if (ev->kind == COOP_SINV_RUPEE_DELTA || ev->kind == COOP_SINV_RUPEE_FLOOR) {
+                if (shared_rupees_on()) sinv_apply_rupee(c, ev);
+                continue;
+            }
+            if (ev->kind == COOP_SINV_ITEM && sharedinv_handles_name(ev->name)) {
+                int32_t had = pouch_count_of(ev->name);
+                if (sinv_try_paused_stack_edit(c, ev->name, ev->delta)) {
+                    int32_t now_has = pouch_count_of(ev->name);
+                    sinv_sync_other_baselines(ev->name, now_has);
+                    LOG("[coop] sharedinv: live-paused %s %+d (pouch %d -> %d)\n", ev->name, ev->delta, had, now_has);
+                    changed = true;
+                    continue;
+                }
+            }
+            sinv.in_q[out++] = sinv.in_q[i];
+        }
+        sinv.in_n = out;
+        if (changed && live) {
+            sinv_livepause_refresh(c, scr);
+            LOG("[coop] sharedinv: pause inventory refreshed (%d queued changes left)\n", sinv.in_n);
+        }
+        return;
+    }
+    if (!sinv.calm_ns) { sinv.calm_ns = now; return; }
+    if (now - sinv.calm_ns < SINV_SETTLE_NS) return;
+
+    int n = sinv.in_n;
+    CoopSharedInv batch[SINV_Q_MAX];
+    memcpy(batch, sinv.in_q, sizeof batch[0] * (size_t)n);
+    sinv.in_n = 0;
+    sinv.calm_ns = 0;
+
+    for (int i = 0; i < n; i++) {
+        const CoopSharedInv *ev = &batch[i];
+        if (ev->kind == COOP_SINV_ITEM && shared_inv_on() && sharedinv_handles_name(ev->name)) {
+            int32_t had = pouch_count_of(ev->name);
+            if (ev->delta > 0) sinv_pouch_add(c, ev->name, ev->delta);
+            else if (ev->delta < 0) sinv_pouch_remove(c, ev->name, -ev->delta);
+            int32_t now_has = pouch_count_of(ev->name);
+            sinv_sync_other_baselines(ev->name, now_has);
+            if (ev->delta > 0 && now_has > had && pickup_toast_on() && getdemo_mode() >= 0)
+                getdemo_push(ev->name);
+            LOG("[coop] sharedinv: applied %s %+d (pouch %d -> %d)\n", ev->name, ev->delta, had, now_has);
+        } else if (ev->kind == COOP_SINV_ITEM_FLOOR && shared_inv_on() && sharedinv_handles_name(ev->name)) {
+            int32_t had = pouch_count_of(ev->name);
+            if (had >= 0 && ev->delta > had) {
+                sinv_pouch_add(c, ev->name, ev->delta - had);
+                int32_t now_has = pouch_count_of(ev->name);
+                sinv_sync_other_baselines(ev->name, now_has);
+                LOG("[coop] sharedinv: floor %s target %d (pouch %d -> %d)\n", ev->name, ev->delta, had, now_has);
+            }
+        } else if (ev->kind == COOP_SINV_KOROK_COUNT && shared_inv_on()) {
+            int32_t cur_k = 0;
+            if (gdt_get_s32("HiddenKorok_Number", &cur_k) && ev->delta > cur_k && ev->delta <= 900) {
+                bool ok = gdt_set_s32(c, "HiddenKorok_Number", ev->delta);
+                if (ok && ev->delta > session_korok_max) session_korok_max = ev->delta;
+                LOG("[coop] sharedinv: floor HiddenKorok_Number %d -> %d%s\n", cur_k, ev->delta, ok ? "" : " (failed)");
+            }
+        } else if (ev->kind == COOP_SINV_RUPEE_DELTA || ev->kind == COOP_SINV_RUPEE_FLOOR) {
+            if (shared_rupees_on()) sinv_apply_rupee(c, ev);
+        } else if (ev->kind == COOP_SINV_PROG && shared_prog_on()) {
+            int32_t cur_life = 0;
+            float cur_stam_f = 0.0f;
+            gdt_get_s32("MaxHartValue", &cur_life);
+            sinv_gdt_get_f32("StaminaMax", &cur_stam_f);
+            int32_t cur_stam = (int32_t)lroundf(cur_stam_f);
+            int32_t want_life = ev->delta > cur_life ? ev->delta : cur_life;
+            int32_t want_stam = ev->val2 > cur_stam ? ev->val2 : cur_stam;
+            if (want_life != cur_life) {
+                bool ok = sinv_apply_hearts(c, want_life);
+                LOG("[coop] sharedinv: applied max hearts %d -> %d%s\n", cur_life, want_life, ok ? "" : " (failed)");
+            }
+            if (want_stam != cur_stam) {
+                bool ok = sinv_apply_stamina(want_stam);
+                LOG("[coop] sharedinv: applied max stamina %d -> %d%s\n", cur_stam, want_stam, ok ? "" : " (failed)");
+            }
+            if (ev->orb_delta < 0 && !shared_inv_on()) {
+                int32_t had_orbs = pouch_count_of("Obj_DungeonClearSeal");
+                sinv_pouch_remove(c, "Obj_DungeonClearSeal", -ev->orb_delta);
+                int32_t now_orbs = pouch_count_of("Obj_DungeonClearSeal");
+                sinv_sync_other_baselines("Obj_DungeonClearSeal", now_orbs);
+                LOG("[coop] sharedinv: deducted %d spirit orbs for shared upgrade (pouch %d -> %d)\n",
+                    -ev->orb_delta, had_orbs, now_orbs);
+            }
+            sinv.prev_life = want_life;
+            sinv.prev_stam = want_stam;
+            sinv.prev_orbs = pouch_count_of("Obj_DungeonClearSeal");
+        }
+    }
+}
+
+static int sinv_read_filtered(struct PouchCount *out) {
+    static struct PouchCount raw[POUCH_MAX];
+    int rn = pouch_read(raw);
+    if (rn < 0) return -1;
+    int n = 0;
+    for (int i = 0; i < rn; i++)
+        if (sharedinv_handles_name(raw[i].name)) out[n++] = raw[i];
+    return n;
+}
+
+static void sinv_start_inv_snapshot(uint64_t now, bool req_peer) {
+    int n = sinv_read_filtered(sinv.snap);
+    if (n < 0) return;
+    sinv.snap_n = n;
+    sinv.snap_pos = 0;
+    sinv.send_korok_count = true;
+    sinv.last_inv_snap_ns = now;
+    if (req_peer) sinv.send_sync_req |= 1;
+    LOG("[coop] sharedinv: queued inventory reconciliation snapshot (%d kinds)\n", n);
+}
+
+static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
+    sinv.send_prog_stats = true;
+    sinv.prog_flag_n = 0;
+    sinv.prog_flag_pos = 0;
+    char flag[40];
+    for (int d = 0; d <= 135 && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; d++) {
+        snprintf(flag, sizeof flag, "Clear_Dungeon%03d", d);
+        if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+    }
+    for (int d = 0; d <= 135 && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; d++) {
+        snprintf(flag, sizeof flag, "CompleteTreasure_Dungeon%03d", d);
+        if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+    }
+    for (int t = 1; t <= 15 && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; t++) {
+        snprintf(flag, sizeof flag, "MapTower_%02d", t);
+        if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+        snprintf(flag, sizeof flag, "Location_MapTower%02d", t);
+        if (sinv.prog_flag_n < SINV_PROG_FLAGS_MAX && gdt_get_bool(flag) == 1)
+            snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+    }
+    static const char *const remains[] = {
+        "Clear_RemainsWater", "Clear_RemainsFire", "Clear_RemainsWind", "Clear_RemainsElectric",
+    };
+    for (unsigned i = 0; i < sizeof remains / sizeof *remains && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
+        if (gdt_get_bool(remains[i]) == 1)
+            snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", remains[i]);
+    sinv.last_prog_snap_ns = now;
+    if (req_peer) sinv.send_sync_req |= 2;
+    LOG("[coop] sharedinv: queued progression reconciliation (%d completed flags)\n", sinv.prog_flag_n);
+}
+
+static void sinv_pace_out(uint64_t now) {
+    if (now < sinv.pace_ns) return;
+    sinv.pace_ns = now + SINV_PACE_NS;
+    int budget = SINV_PACE_BATCH;
+
+    if (sinv.send_sync_req && budget > 0) {
+        CoopSharedInv ev = {0};
+        ev.kind = COOP_SINV_SYNC_REQ;
+        ev.delta = sinv.send_sync_req;
+        if (coop_sharedinv_ok(&ev) && coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) {
+            sinv.send_sync_req = 0;
+            budget--;
+        } else return;
+    }
+    if (sinv.send_prog_stats && shared_prog_on() && budget > 0) {
+        int32_t life = 0;
+        float stam_f = 0.0f;
+        bool have_l = gdt_get_s32("MaxHartValue", &life) && life >= 12 && life <= 120 && (life % 4) == 0;
+        bool have_s = sinv_gdt_get_f32("StaminaMax", &stam_f);
+        int32_t stam = have_s ? ((int32_t)lroundf(stam_f / 200.0f) * 200) : 0;
+        if (have_l && stam >= 1000 && stam <= 3000) {
+            CoopSharedInv ev = {0};
+            ev.kind = COOP_SINV_PROG;
+            ev.orb_delta = 0;
+            ev.delta = life;
+            ev.val2 = stam;
+            if (coop_sharedinv_ok(&ev)) {
+                if (!coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) return;
+                LOG("[coop] sharedinv: sent progression floor max_hearts=%d max_stamina=%d\n", life, stam);
+                budget--;
+            }
+        }
+        sinv.send_prog_stats = false;
+    }
+    if (sinv.send_korok_count && shared_inv_on() && budget > 0) {
+        int32_t kn = 0;
+        if (gdt_get_s32("HiddenKorok_Number", &kn) && kn >= 0 && kn <= 900) {
+            CoopSharedInv ev = {0};
+            ev.kind = COOP_SINV_KOROK_COUNT;
+            ev.delta = kn;
+            if (coop_sharedinv_ok(&ev)) {
+                if (!coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) return;
+                LOG("[coop] sharedinv: sent korok floor %d\n", kn);
+                budget--;
+            }
+        }
+        sinv.send_korok_count = false;
+    }
+    while (sinv.snap_pos < sinv.snap_n && shared_inv_on() && budget > 0) {
+        const struct PouchCount *it = &sinv.snap[sinv.snap_pos];
+        if (it->count <= 0 || !sharedinv_handles_name(it->name)) { sinv.snap_pos++; continue; }
+        CoopSharedInv ev = {0};
+        ev.kind = COOP_SINV_ITEM_FLOOR;
+        ev.delta = it->count > 999 ? 999 : it->count;
+        snprintf(ev.name, sizeof ev.name, "%s", it->name);
+        if (!coop_sharedinv_ok(&ev)) { sinv.snap_pos++; continue; }
+        if (!coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) return;
+        sinv.snap_pos++;
+        budget--;
+    }
+    while (sinv.prog_flag_pos < sinv.prog_flag_n && shared_prog_on() && budget > 0) {
+        EvWorld w = {0};
+        char area[96];
+        w.area = local_area(area, sizeof area);
+        player_pos(w.pos);
+        snprintf(w.flag, sizeof w.flag, "%s", sinv.prog_flags[sinv.prog_flag_pos]);
+        if (!coop_net_send_event(EV_WORLD, &w, sizeof w)) return;
+        sinv.prog_flag_pos++;
+        budget--;
+    }
+}
+
+static bool revive_pick_safe_spot(Cpu *c, const float ref[3], float yaw_deg, float out[3]);
+
+static void sinv_dev_frame(Cpu *c) {
+    int op = __atomic_exchange_n(&sinv.dev_op, 0, __ATOMIC_ACQ_REL);
+    if (!op) return;
+    if (op == 1) {
+        int32_t had = pouch_count_of(sinv.dev_name);
+        sinv_pouch_add(c, sinv.dev_name, sinv.dev_val);
+        int32_t now_has = pouch_count_of(sinv.dev_name);
+        LOG("[coop] sharedinv dev: add %s x%d (pouch %d -> %d)\n", sinv.dev_name, sinv.dev_val, had, now_has);
+    } else if (op == 2) {
+        int32_t had = pouch_count_of(sinv.dev_name);
+        sinv_pouch_remove(c, sinv.dev_name, sinv.dev_val);
+        int32_t now_has = pouch_count_of(sinv.dev_name);
+        LOG("[coop] sharedinv dev: sub %s x%d (pouch %d -> %d)\n", sinv.dev_name, sinv.dev_val, had, now_has);
+    } else if (op == 3) {
+        int32_t before = 0;
+        gdt_get_s32("MaxHartValue", &before);
+        bool ok = sinv_apply_hearts(c, sinv.dev_val);
+        LOG("[coop] sharedinv dev: hearts %d -> %d%s\n", before, sinv.dev_val, ok ? "" : " (failed)");
+    } else if (op == 4) {
+        float before = 0.0f;
+        sinv_gdt_get_f32("StaminaMax", &before);
+        bool ok = sinv_apply_stamina(sinv.dev_val);
+        LOG("[coop] sharedinv dev: stamina %.0f -> %d%s\n", before, sinv.dev_val, ok ? "" : " (failed)");
+    } else if (op == 5) {
+        int32_t before = 0;
+        gdt_get_s32("HiddenKorok_Number", &before);
+        bool ok = gdt_set_s32(c, "HiddenKorok_Number", sinv.dev_val);
+        LOG("[coop] sharedinv dev: korok %d -> %d%s\n", before, sinv.dev_val, ok ? "" : " (failed)");
+    } else if (op == 6) {
+        CoopState rs;
+        double age = 99;
+        if (coop_net_get_remote(&rs, &age) && age < 2.0) {
+            float to[3] = {0, 0, 0};
+            bool safe = revive_pick_safe_spot(c, rs.pos, rs.yaw, to);
+            LOG("[coop] revive safetest: ref %.2f %.2f %.2f yaw %.1f -> %.2f %.2f %.2f (%s)\n",
+                rs.pos[0], rs.pos[1], rs.pos[2], rs.yaw, to[0], to[1], to[2], safe ? "clear" : "fallback-partner");
+        } else {
+            LOG("[coop] revive safetest: no partner state\n");
+        }
+    } else if (op == 7 || op == 8) {  // (108) dev: rupees <set|add> <n>
+        int32_t before = 0;
+        sinv_rupee_now(&before);
+        if (op == 7) sinv_rupee_set(c, before + sinv.dev_val, NULL);
+        else sinv_rupee_to(c, sinv.dev_val);
+        int32_t after = before;
+        sinv_rupee_now(&after);
+        LOG("[coop] sharedinv dev: rupees %d -> %d (%s)\n", before, after, op == 7 ? "add" : "set");
+    }
+}
+
+static void sharedinv_frame(Cpu *c) {
+    coop_net_set_share_prog(g_settings.coop_share_prog);
+    coop_net_set_share_inv(g_settings.coop_share_inv);
+    coop_net_set_share_rupees(g_settings.coop_share_rupees);
+    coop_net_set_shared_story(g_settings.coop_shared_story);  // (111) host options sent with the names
+    coop_net_set_player_damage(g_settings.coop_player_damage);
+    sinv_dev_frame(c);
+
+    uint64_t now = plat_now_ns();
+    bool placed = last_local.placed_since_ns && now - last_local.placed_since_ns > 3000000000ull;
+    if (!local_in_world() || !placed) {  // (108) keep the baselines and peer sessions: a short pause or reload is no resync
+        sinv.calm_ns = 0;
+        return;
+    }
+
+    sinv_drain_in(c, now);
+    sinv_dish_drain(c);
+
+    if (sinv.want_inv_snap && shared_inv_on() && (!sinv.last_inv_snap_ns || now - sinv.last_inv_snap_ns > SINV_SNAP_COOLDOWN_NS)) {
+        sinv.want_inv_snap = false;
+        sinv_start_inv_snapshot(now, false);
+    }
+    if (sinv.want_prog_snap && shared_prog_on() && (!sinv.last_prog_snap_ns || now - sinv.last_prog_snap_ns > SINV_SNAP_COOLDOWN_NS)) {
+        sinv.want_prog_snap = false;
+        sinv_start_prog_snapshot(now, false);
+    }
+    sinv_pace_out(now);
+
+    static uint64_t next_ns;
+    if (now < next_ns) return;
+    next_ns = now + 250000000ull;
+
+    // 1. Shared inventory delta poll
+    bool inv_on = shared_inv_on();
+    if (!inv_on) {
+        sinv.prev_n = -1;
+        sinv.inv_was_on = false;
+        memset(sinv.inv_peer_sess, 0, sizeof sinv.inv_peer_sess);
+        sinv.snap_n = sinv.snap_pos = 0;
+        sinv.send_korok_count = false;
+    } else {
+        bool new_peer = sinv_peer_sessions(sinv.inv_peer_sess);
+        static struct PouchCount cur[POUCH_MAX];
+        int cn = sinv_read_filtered(cur);
+        if (cn >= 0) {
+            if (!sinv.inv_was_on || sinv.prev_n < 0) {
+                memcpy(sinv.prev, cur, sizeof *cur * (size_t)cn);
+                sinv.prev_n = cn;
+                sinv.inv_was_on = true;
+                LOG("[coop] sharedinv: inventory baseline taken (%d tracked kinds)\n", cn);
+            } else {
+                // Check gains and decreases for items present in cur
+                for (int i = 0; i < cn; i++) {
+                    int32_t before = 0;
+                    for (int j = 0; j < sinv.prev_n; j++)
+                        if (!strcmp(sinv.prev[j].name, cur[i].name)) { before = sinv.prev[j].count; break; }
+                    int32_t d = cur[i].count - before;
+                    if (!d) continue;
+                    if (d > 999) d = 999;
+                    if (d < -999) d = -999;
+                    CoopSharedInv ev = {0};
+                    ev.kind = COOP_SINV_ITEM;
+                    ev.delta = d;
+                    snprintf(ev.name, sizeof ev.name, "%s", cur[i].name);
+                    if (coop_sharedinv_ok(&ev)) {
+                        bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                        LOG("[coop] sharedinv: local %s %+d (%d -> %d): %s\n", ev.name, d, before, cur[i].count,
+                            sent ? "sent" : "not sent");
+                    }
+                }
+                // Check items completely consumed (in prev, absent from cur)
+                for (int j = 0; j < sinv.prev_n; j++) {
+                    bool found = false;
+                    for (int i = 0; i < cn && !found; i++) found = !strcmp(cur[i].name, sinv.prev[j].name);
+                    if (found || sinv.prev[j].count <= 0) continue;
+                    int32_t d = -sinv.prev[j].count;
+                    if (d < -999) d = -999;
+                    CoopSharedInv ev = {0};
+                    ev.kind = COOP_SINV_ITEM;
+                    ev.delta = d;
+                    snprintf(ev.name, sizeof ev.name, "%s", sinv.prev[j].name);
+                    if (coop_sharedinv_ok(&ev)) {
+                        bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                        LOG("[coop] sharedinv: local %s %+d (%d -> 0): %s\n", ev.name, d, sinv.prev[j].count,
+                            sent ? "sent" : "not sent");
+                    }
+                }
+                memcpy(sinv.prev, cur, sizeof *cur * (size_t)cn);
+                sinv.prev_n = cn;
+            }
+            if (new_peer) sinv_start_inv_snapshot(now, true);  // (108) once per peer session, not on every stale packet gap
+        }
+    }
+
+    // 2. Shared progression stats poll (MaxHartValue + StaminaMax)
+    bool prog_on = shared_prog_on();
+    if (!prog_on) {
+        sinv.prev_life = 0;
+        sinv.prev_stam = 0;
+        sinv.prev_orbs = -1;
+        sinv.prog_was_on = false;
+        memset(sinv.prog_peer_sess, 0, sizeof sinv.prog_peer_sess);
+        sinv.prog_flag_n = sinv.prog_flag_pos = 0;
+        sinv.send_prog_stats = false;
+    } else {
+        bool new_peer = sinv_peer_sessions(sinv.prog_peer_sess);
+        int32_t life = 0;
+        float stam_f = 0.0f;
+        bool have_l = gdt_get_s32("MaxHartValue", &life) && life >= 12 && life <= 120 && (life % 4) == 0;
+        bool have_s = sinv_gdt_get_f32("StaminaMax", &stam_f);
+        int32_t stam = have_s ? ((int32_t)lroundf(stam_f / 200.0f) * 200) : 0;
+        if (stam < 1000 || stam > 3000) have_s = false;
+        int32_t orbs = pouch_count_of("Obj_DungeonClearSeal");
+        if (have_l && have_s) {
+            if (!sinv.prog_was_on || !sinv.prev_life || !sinv.prev_stam) {
+                sinv.prev_life = life;
+                sinv.prev_stam = stam;
+                sinv.prev_orbs = orbs;
+                sinv.prog_was_on = true;
+                LOG("[coop] sharedinv: progression baseline max_hearts=%d max_stamina=%d orbs=%d\n", life, stam, orbs);
+            } else {
+                if (life != sinv.prev_life || stam != sinv.prev_stam) {
+                    int8_t orb_d = 0;
+                    if (!inv_on && orbs >= 0 && sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs) {
+                        int32_t diff = orbs - sinv.prev_orbs;
+                        if (diff < -4) diff = -4;
+                        orb_d = (int8_t)diff;
+                    }
+                    CoopSharedInv ev = {0};
+                    ev.kind = COOP_SINV_PROG;
+                    ev.orb_delta = orb_d;
+                    ev.delta = life;
+                    ev.val2 = stam;
+                    if (coop_sharedinv_ok(&ev)) {
+                        bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                        LOG("[coop] sharedinv: local progression max_hearts %d->%d max_stamina %d->%d orb_delta %d: %s\n",
+                            sinv.prev_life, life, sinv.prev_stam, stam, (int)orb_d, sent ? "sent" : "not sent");
+                    }
+                    sinv.prev_life = life;
+                    sinv.prev_stam = stam;
+                    sinv.prev_orbs = orbs;
+                } else if (orbs >= 0) {
+                    sinv.prev_orbs = orbs;
+                }
+            }
+            if (new_peer) sinv_start_prog_snapshot(now, true);  // (108) once per peer session
+        }
+    }
+
+    // 3. (108) Share rupees: the host option; our changes go out as deltas, a new peer gets a floor
+    int32_t rupee = 0;
+    bool rupee_ok = sinv_rupee_now(&rupee);
+    bool rupee_on = shared_rupees_on() && rupee_ok;
+    if (!rupee_on) {
+        sinv.prev_rupees = -1;
+        sinv.rupees_was_on = false;
+        memset(sinv.rupee_peer_sess, 0, sizeof sinv.rupee_peer_sess);
+    } else {
+        if (!sinv.rupees_was_on || sinv.prev_rupees < 0) {
+            sinv.prev_rupees = rupee, sinv.rupees_was_on = true;
+            LOG("[coop] sharedinv: rupee baseline %d\n", rupee);
+        } else if (rupee != sinv.prev_rupees && sinv_rupeefix_on()) {
+            sinv_rupee_send_local(rupee);
+        } else if (rupee != sinv.prev_rupees) {
+            int32_t d = rupee - sinv.prev_rupees;
+            if (d > 999) d = 999;
+            if (d < -999) d = -999;
+            if (d) {
+                CoopSharedInv ev = {0};
+                ev.kind = COOP_SINV_RUPEE_DELTA;
+                ev.delta = d;
+                if (coop_sharedinv_ok(&ev)) {
+                    bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                    LOG("[coop] sharedinv: local rupees %+d (%d -> %d): %s\n", d, sinv.prev_rupees, rupee,
+                        sent ? "sent" : "not sent");
+                }
+            }
+            sinv.prev_rupees = rupee;
+        }
+        if (sinv_peer_sessions(sinv.rupee_peer_sess)) {
+            CoopSharedInv ev = {0};
+            ev.kind = COOP_SINV_RUPEE_FLOOR;
+            ev.delta = rupee;
+            if (coop_sharedinv_ok(&ev)) {
+                bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                LOG("[coop] sharedinv: rupee floor %d: %s\n", rupee, sent ? "sent" : "not sent");
+            }
+        }
+    }
+
+    // 4. (108) Cooked dishes (the host's Shared inventory option covers them too)
+    if (!shared_dish_on()) {
+        sinv.dish_base_have = false;
+        sinv.dish_q_n = 0;
+        memset(sinv.dish_peer_sess, 0, sizeof sinv.dish_peer_sess);
+    } else {
+        if (sinv_peer_sessions(sinv.dish_peer_sess)) {  // the owner's whole list, once per peer session
+            CoopDish cur[COOP_DISH_MAX];
+            int cn = sinv_dish_read(cur);
+            bool sent[COOP_DISH_MAX] = {false};
+            for (int i = 0; i < cn; i++) {
+                if (sent[i]) continue;
+                int copies = 1;  // (108) identical meals go as one FLOOR with their count, not one event each
+                sent[i] = true;
+                for (int j = i + 1; j < cn; j++)
+                    if (!sent[j] && dish_same(&cur[i], &cur[j])) sent[j] = true, copies++;
+                while (copies > 0) {
+                    int c = copies > 9 ? 9 : copies;
+                    sinv_dish_send(COOP_SDISH_FLOOR, &cur[i], (uint8_t)c);
+                    copies -= c;
+                }
+            }
+        }
+        sinv_dish_poll(true);
+    }
+}
+
+static void sharedinv_reset(void) {
+    memset(&sinv, 0, sizeof sinv);
+    sinv.prev_n = -1;
+    sinv.prev_orbs = -1;
+    sinv.prev_rupees = -1;
+}
+
+static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
+    if (argc >= 4 && !strcmp(argv[2], "prog")) {
+        bool on = atoi(argv[3]) != 0;
+        g_settings.coop_share_prog = on;
+        coop_net_set_share_prog(on);
+        control_field_bool(r, "prog", on);
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "inv")) {
+        bool on = atoi(argv[3]) != 0;
+        g_settings.coop_share_inv = on;
+        coop_net_set_share_inv(on);
+        control_field_bool(r, "inv", on);
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "rupees")) {  // (108) dev: rupees <set|add> <0..999999>
+        bool add = !strcmp(argv[3], "add");
+        if (!add && strcmp(argv[3], "set")) {
+            control_fail(r, "Usage: coop sharedinv rupees set|add <0..999999>");
+            return;
+        }
+        if (argc < 5) {
+            control_fail(r, "Usage: coop sharedinv rupees set|add <0..999999>");
+            return;
+        }
+        int32_t n = atoi(argv[4]);
+        if (n < 0 || n > 999999) {
+            control_fail(r, "Usage: coop sharedinv rupees set|add <0..999999>");
+            return;
+        }
+        sinv.dev_val = n;
+        __atomic_store_n(&sinv.dev_op, add ? 7 : 8, __ATOMIC_RELEASE);
+        control_field_int(r, "rupees", n);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[2], "status")) {
+        int32_t life = 0, koroks = 0;
+        float stam = 0.0f;
+        gdt_get_s32("MaxHartValue", &life);
+        sinv_gdt_get_f32("StaminaMax", &stam);
+        gdt_get_s32("HiddenKorok_Number", &koroks);
+        uint64_t pinfo = player_info_ptr();
+        float pi_life = in_guest(pinfo) ? LDF32(pinfo + HUD_PI_LIFE_MAX) : 0.0f;
+        float pi_stam = in_guest(pinfo) ? LDF32(pinfo + HUD_PI_STAMINA_MAX) : 0.0f;
+        control_field_int(r, "prog", coop_net_share_prog());
+        control_field_int(r, "inv", coop_net_share_inv());
+        control_field_int(r, "max_life", life);
+        control_field_num(r, "pi_max_life", pi_life);
+        control_field_num(r, "max_stamina", stam);
+        control_field_num(r, "pi_max_stamina", pi_stam);
+        control_field_int(r, "orbs", pouch_count_of("Obj_DungeonClearSeal"));
+        control_field_int(r, "korok_seeds", pouch_count_of("Obj_KorokNuts"));
+        control_field_int(r, "korok_num", koroks);
+        int32_t rupees = 0;
+        gdt_get_s32("CurrentRupee", &rupees);
+        control_field_int(r, "rupees", rupees);
+        control_field_int(r, "share_rupees", coop_net_share_rupees());
+        control_field_int(r, "shared_story", coop_net_shared_story());  // (111) the host's options as this game uses them
+        control_field_int(r, "player_damage", coop_net_player_damage());
+        control_field_int(r, "arena", coop_net_arena());
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "count")) {
+        control_field_int(r, "count", pouch_count_of(argv[3]));
+        return;
+    }
+    if (argc >= 5 && (!strcmp(argv[2], "add") || !strcmp(argv[2], "sub"))) {
+        int32_t n = atoi(argv[4]);
+        if (n <= 0 || n > 999 || strlen(argv[3]) >= sizeof sinv.dev_name) {
+            control_fail(r, "Usage: coop sharedinv add|sub <item> <1..999>");
+            return;
+        }
+        snprintf(sinv.dev_name, sizeof sinv.dev_name, "%s", argv[3]);
+        sinv.dev_val = n;
+        __atomic_store_n(&sinv.dev_op, argv[2][0] == 'a' ? 1 : 2, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued");
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "hearts")) {
+        int32_t q = atoi(argv[3]);
+        if (q < 12 || q > 120 || (q % 4) != 0) {
+            control_fail(r, "Usage: coop sharedinv hearts <12..120 step 4>");
+            return;
+        }
+        sinv.dev_val = q;
+        __atomic_store_n(&sinv.dev_op, 3, __ATOMIC_RELEASE);
+        control_field_int(r, "hearts_q", q);
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "stamina")) {
+        int32_t s = atoi(argv[3]);
+        if (s < 1000 || s > 3000 || (s % 200) != 0) {
+            control_fail(r, "Usage: coop sharedinv stamina <1000..3000 step 200>");
+            return;
+        }
+        sinv.dev_val = s;
+        __atomic_store_n(&sinv.dev_op, 4, __ATOMIC_RELEASE);
+        control_field_int(r, "stamina", s);
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[2], "korok")) {
+        int32_t k = atoi(argv[3]);
+        if (k < 0 || k > 900) {
+            control_fail(r, "Usage: coop sharedinv korok <0..900>");
+            return;
+        }
+        sinv.dev_val = k;
+        __atomic_store_n(&sinv.dev_op, 5, __ATOMIC_RELEASE);
+        control_field_int(r, "korok", k);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[2], "safetest")) {
+        __atomic_store_n(&sinv.dev_op, 6, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued");
+        return;
+    }
+    control_fail(r, "Usage: coop sharedinv prog|inv <0|1> | status | count <item> | add|sub <item> <n> | hearts <q> | stamina <s> | korok <n> | safetest");
+}

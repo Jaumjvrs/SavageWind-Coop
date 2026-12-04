@@ -12,13 +12,18 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         extern void menu_open_page(int id);
         extern void menu_test_close(void);
         extern void vk_request_window_shot(const char *path);
+        extern int coop_menu_dev_press(const char *which);
         if (!strcmp(argv[2], "close")) menu_test_close();
         else if (!strcmp(argv[2], "shot") && argc >= 4) vk_request_window_shot(argv[3]);
+        else if (!strcmp(argv[2], "press") && argc >= 4) control_field_int(r, "press", coop_menu_dev_press(argv[3]));
         else menu_open_page(atoi(argv[2]));
         control_field_str(r, "menu", argv[2]);
         return;
     }
-    if (argc >= 3 && !strcmp(argv[1], "voice")) {  // (105, dev) coop voice stats|on|off|mode|range|vol|inject|record
+    if (argc >= 3 && !strcmp(argv[1], "sharedinv")) { sharedinv_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "rest")) { rest_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "korok")) { korok_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "voice")) {  // (105, dev) coop voice stats|on|off|mode|range|vol|agc|inject|record
         if (!strcmp(argv[2], "on")) {
             g_settings.coop_voice = true;
             control_field_bool(r, "voice", true);
@@ -40,7 +45,14 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
             int rg = atoi(argv[3]);
             if (rg < 0 || rg >= COOP_VOICE_RANGE_COUNT) { control_fail(r, "coop voice range <0..3>"); return; }
             g_settings.coop_voice_range = rg;
+            coop_net_set_voice_range(rg);
             control_field_int(r, "range", rg);
+            return;
+        }
+        if (!strcmp(argv[2], "agc") && argc >= 4) {
+            bool on = atoi(argv[3]) != 0;
+            g_settings.coop_voice_agc = on;
+            control_field_bool(r, "agc", on);
             return;
         }
         if (!strcmp(argv[2], "vol") && argc >= 4) {
@@ -54,7 +66,9 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
             if (!strcmp(argv[3], "tone")) {
                 float hz = argc >= 5 ? (float)atof(argv[4]) : 440.0f;
                 int ms = argc >= 6 ? atoi(argv[5]) : 1500;
-                bool ok = coop_voice_inject_tone(hz, ms);
+                float amp = argc >= 7 ? (float)atof(argv[6]) : 0.5f;
+                bool agc = argc >= 8 ? (atoi(argv[7]) != 0) : false;
+                bool ok = coop_voice_inject_tone_amp(hz, ms, amp, agc);
                 control_field_bool(r, "injected", ok);
                 return;
             }
@@ -94,9 +108,14 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
             control_field_num(r, "last_dist", s.last_dist);
             control_field_num(r, "mix_rms", s.mix_rms);
             control_field_num(r, "mix_peak", s.mix_peak);
-            control_text(r, "voice: en=%d cap=%d play=%d tx=%u rx=%u dec=%u plc=%u drop=%u gain=%.3f dist=%.1f rms=%.4f",
+            control_field_bool(r, "agc_enabled", s.agc_enabled);
+            control_field_int(r, "effective_range", s.effective_range);
+            control_field_num(r, "agc_gain", s.agc_gain);
+            control_field_num(r, "tx_rms_in", s.tx_rms_in);
+            control_field_num(r, "tx_rms_out", s.tx_rms_out);
+            control_text(r, "voice: en=%d cap=%d play=%d tx=%u rx=%u dec=%u plc=%u drop=%u gain=%.3f dist=%.1f rms=%.4f agc=%.2fx rng=%d",
                          s.enabled, s.capture_open, s.playback_open, s.tx_packets, s.rx_packets, s.rx_decoded,
-                         s.rx_plc, s.rx_dropped, s.last_gain, s.last_dist, s.mix_rms);
+                         s.rx_plc, s.rx_dropped, s.last_gain, s.last_dist, s.mix_rms, s.agc_gain, s.effective_range);
             return;
         }
         control_fail(r, "coop voice stats | on | off | mode <0|1> | range <0..3> | vol <0..200> | inject tone [hz] [ms] | inject wav <path> | record <path|stop>");
@@ -330,6 +349,28 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         if (!in_guest(a) || !n || n > sizeof watch.prev) { control_fail(r, "Bad address or length (max 0x400)"); return; }
         watch.len = 0, watch.addr = a, watch.lines = 0, watch.fresh = 1, watch.len = n;
         control_field_str(r, "state", "on (see the log: [coop] watch ...)");
+        return;
+    }
+    if (argc >= 2 && argc <= 4 && !strcmp(argv[1], "outline")) {  // coop outline [<0|1|2> [thickness 0-3]] (dev: the Options > Co-op settings)
+        if (argc >= 3) {
+            int v = atoi(argv[2]);
+            if (v < 0 || v > 2) { control_fail(r, "coop outline <0 off|1 when hidden|2 always> [thickness 0-3]"); return; }
+            g_settings.coop_outline = v;
+        }
+        if (argc == 4) {
+            int w = atoi(argv[3]);
+            if (w < 0 || w > 3) { control_fail(r, "thickness 0-3"); return; }
+            g_settings.coop_outline_width = w;
+        }
+        control_field_int(r, "mode", g_settings.coop_outline);
+        control_field_int(r, "thickness", g_settings.coop_outline_width);
+        control_field_int(r, "capsules", outline_pub.n);
+        control_text(r, "outline: mode %d, thickness %d, %d capsules published", g_settings.coop_outline, g_settings.coop_outline_width, outline_pub.n);
+        return;
+    }
+    if (argc == 2 && !strcmp(argv[1], "hairdump")) {  // coop hairdump (dev): log the avatars' material textures once
+        hairdump_seq++;
+        control_field_int(r, "seq", (int)hairdump_seq);
         return;
     }
     if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "looks")) {  // coop looks tint <n> | show <n|-1> | names <0|1> | tags | mats (dev)
@@ -581,6 +622,11 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] inject ...)");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "kill")) {  // (dev, 2026-12-01) coop kill <actor hex>: set its life to 0
+        kill_dev.actor = strtoull(argv[2], NULL, 16);
+        control_field_str(r, "state", "queued (see the log: [coop] kill ...)");
+        return;
+    }
     if (argc >= 3 && argc <= 8 && !strcmp(argv[1], "hit")) {  // coop hit <dmg> [level kind flags [dx dz]]: hit our Link (dev)
         hit_dev.dir[0] = argc >= 8 ? strtof(argv[6], NULL) : 0;
         hit_dev.dir[2] = argc >= 8 ? strtof(argv[7], NULL) : 0;
@@ -630,6 +676,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     }
     if (argc == 3 && !strcmp(argv[1], "flinch")) {  // coop flinch <actor hex>: dev test of the damage reaction
         flinch_dev_actor = strtoull(argv[2], NULL, 16);
+        if (!flinch_dev_actor) flinch_dev_actor = 1;  // (0: the nearest shared enemy)
         control_field_str(r, "state", "queued (see the log: [coop] flinch ...)");
         return;
     }
@@ -713,6 +760,41 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         dish_dev_make = d;
         __atomic_store_n(&dish_dev_make_pending, 1, __ATOMIC_RELEASE);
         control_field_str(r, "state", "queued (see [coop] dishgive in the log)");
+        return;
+    }
+    if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "tpbuddy")) {  // coop tpbuddy [player]: teleport beside them (menu's button)
+        char *end = NULL;
+        long who = argc == 2 ? -1 : strtol(argv[2], &end, 10);
+        if (argc == 3 && (who < 0 || who >= COOP_MAX_PLAYERS || *end)) {
+            control_field_str(r, "state", "usage: coop tpbuddy [player id]");
+            return;
+        }
+        bool ok = coop_tpbuddy_request((int)who);
+        control_field_str(r, "state", ok ? "queued (see [coop] tpbuddy in the log)" : "refused (off, not in co-op, or busy)");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "maptp") && !strcmp(argv[2], "dump")) {  // (dev) the panes near the map cursor
+        __atomic_store_n(&maptp_dump_pending, 1, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued (see [coop] maptp dump in the log)");
+        return;
+    }
+    if (argc == 2 && !strcmp(argv[1], "maptp")) {  // coop maptp: the full map's cursor, the arrows, the hovered player
+        CoopMapArrow a[MAPICON_SLOTS];
+        int n = coop_map_arrows(a, MAPICON_SLOTS);
+        char s[400];
+        int k = snprintf(s, sizeof s, "cursor %d %.1f %.1f hover %d arrows %d", maptp_cursor_ok, maptp_cursor[0],
+                         maptp_cursor[1], coop_tpbuddy_maptp_hover(), n);
+        for (int i = 0; i < n && k > 0 && k < (int)sizeof s - 40; i++)
+            k += snprintf(s + k, sizeof s - k, " | p%d %.1f %.1f h%d", a[i].pid, a[i].x, a[i].y, a[i].hover);
+        control_field_str(r, "state", s);
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "tpstage")) {  // coop tpstage <map> <pos>: the game's warp event (dev probe)
+        if (strlen(argv[2]) >= 48 || strlen(argv[3]) >= 48) { control_field_str(r, "state", "names too long"); return; }
+        snprintf(tp_dev.map, sizeof tp_dev.map, "%s", argv[2]);
+        snprintf(tp_dev.pos, sizeof tp_dev.pos, "%s", argv[3]);
+        tp_dev.pending = 1;
+        control_field_str(r, "state", "queued (see [coop] tpbuddy in the log)");
         return;
     }
     if (argc >= 2 && argc <= 3 && !strcmp(argv[1], "dish")) {
@@ -993,8 +1075,13 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if (argc == 4 && !strcmp(argv[1], "downed") && !strcmp(argv[2], "mode")) {  // (dev, 103) "When a player dies"
-        dn.dev_mode = atoi(argv[3]);  // (0 Game Over, 1 revive window, 2 shared fate; not saved)
+        dn.dev_mode = atoi(argv[3]);  // (0 Game Over, 1 revive window, 2 shared fate, 3 solo; not saved)
         control_field_str(r, "state", "queued (see the log: [coop] downed: ...)");
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "downed") && !strcmp(argv[2], "respawn")) {  // (dev, 106) "Respawn after Game Over"
+        dn.dev_respawn = atoi(argv[3]);  // (0 partner, 1 death location, 2 last save; not saved)
+        control_field_str(r, "state", "queued (see the log: [coop] revive: ...)");
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "report")) {  // (dev) Options > Problem report's zip, for test_logs.sh
@@ -1010,6 +1097,18 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 2 && !strcmp(argv[1], "enemies")) {  // the shared enemies' table, to the log
         enemy_report = 1;
         control_field_str(r, "state", "queued (see the log: [coop] enemy ...)");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "stalwatch")) {  // coop stalwatch <s> (dev): Stal bodies/heads, 4x a second
+        double s = strtod(argv[2], NULL);
+        stalwatch_until = s > 0 && s < 600 ? plat_now_ns() + (uint64_t)(s * 1e9) : 0;
+        control_field_str(r, "state", "on (see the log: [coop] stalwatch)");
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "stalpart")) {  // coop stalpart <body hash> off|on|info (dev, STALPART)
+        stalpart_hash = (uint32_t)strtoul(argv[2], NULL, 10);
+        stalpart_op = !strcmp(argv[3], "off") ? 1 : !strcmp(argv[3], "on") ? 2 : 3;
+        control_field_str(r, "state", "queued (see the log: [coop] stalpart)");
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "npc")) {  // (npc.inc) the shared townspeople, to the log
@@ -1081,6 +1180,13 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 4 && !strcmp(argv[1], "snd") && !strcmp(argv[2], "mute")) {  // coop snd mute <mask> (dev)
         snd_mute_dev = (unsigned)strtoul(argv[3], NULL, 0), snd_mute_seq++;
         control_field_str(r, "state", "set (see the log: [coop] snd: dev mute ...)");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "lookvoice")) {  // coop lookvoice <PVxxx> (dev): the look's voice bank, decoded + played
+        extern bool lookvoice_dev_play(const char *key);
+        bool ok = lookvoice_dev_play(argv[2]);
+        control_field_bool(r, "played", ok);
+        control_field_str(r, "state", ok ? "played (see the log: [coop] look voice ...)" : "no bank or no such sound");
         return;
     }
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "snd")) {
@@ -1222,6 +1328,7 @@ RT_ON_RESET(coop_reset) {
     hurt_color_mem = 0;
     mat_uniform_mem = 0;
     looks_reset();
+    outline_reset();
     fx_key_mem = 0;
     wfx_windows = 0;
     grass_mem = 0;
@@ -1261,4 +1368,6 @@ RT_ON_RESET(coop_reset) {
     ice_mine_n = ice_copy_n = 0, ice_area = 0;
     if (clean_new) ice_gone_n = 0;
     arrow_fly_reset();
+    sharedinv_reset();
+    rest_reset();
 }

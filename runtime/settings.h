@@ -236,6 +236,12 @@ typedef struct {
     bool hud_hide_sensors;
     bool hud_hide_enemy_bars;
     bool hud_hide_prompts;
+    int hud_size_hearts;      // per-element HUD scale percent (50..200, 100 = follow hud_size; ui_layout.c, vulkan/exec.c)
+    int hud_size_stamina;
+    int hud_size_minimap;
+    int hud_size_dpad;
+    int hud_size_sensors;
+    int hud_size_prompts;
     int menu_speed;      // menu cursor and UI animation speed, percent (MENU_SPEED_CHOICES, runtime/hle/framepace.c)
     int draw_distance;   // DRAWDIST_*: how far placed actors are kept (runtime/draw_distance.c)
     int haze;            // the air's haze, percent of the game's (services/fs.c haze_patch; from the next start)
@@ -319,14 +325,32 @@ typedef struct {
     int coop_tint;       // (coop-looks) our tunic colour as the others see it (COOP_TINT_*, 0: the game's own)
     int coop_sharemarks; // (coop-mapmark) map markers we place go to the others: 0 off, 1 pins only, 2 all (default since 2026-11-27)
     int coop_enemyhp;    // (ENEMYHP) host: enemy life percent added per extra player (0 off = the default, max 400)
-    int coop_look;       // (2026-11-28) own look: 0 Link, 1 the mods' look (SWMM; fs.c coop_look/, at the next start)
-    int coop_revive;     // (REVIVE) host: when a player dies: 0 Game Over as usual (default), 1 revive window, 2 shared fate
+    int coop_look;       // (2026-11-28; 109) own look: 0 Link, 1..15 the overlay's look <n> (fs.c coop_look<n>/, next start)
+    int coop_revive;     // (REVIVE) host: when a player dies: 0 Game Over (default), 1 revive window (all die), 2 shared fate, 3 revive window (solo)
+    int coop_respawn;    // (106, RESPAWN) host: respawn after Game Over: 0 partner's location (default), 1 death location, 2 last save point
+    int coop_revive_hud; // (106) corner countdown HUD when a player is downed: 0 Off, 1 Top right (default), 2 Top left
+    int coop_partner_arrow; // (106) directional arrow toward off-screen partners: 0 Off (default), 1 When downed, 2 Always
+    int coop_name_size;  // (2026-12-01, issue #19) nameplate text size: 0 Small, 1 Normal (default), 2 Large
+    int coop_arrow_outline; // (issue #19) partner arrow outline colour: 0 Black (default), 1 White, 2 Yellow, 3 Cyan
+    int coop_arrow_dist; // (issue #19) partner edge-arrow distance from the screen centre: 0 Near, 1 Normal (default), 2 Far
+    int coop_arrow_head; // (issue #19) small arrow above a visible partner's head: 0 Off (default), 1 On
+    int coop_arrow_size; // (2026-12-01, issue #19) partner edge-arrow size: 0 Small, 1 Normal (default), 2 Large
+    int coop_tpbuddy;    // (2026-12-01, issue #21) "Teleport to partner" (menu button + L3+R3 chord) allowed: 1 (default), 0 off
+    int coop_outline;    // (2026-12-01, issue #19) outline on the other players: 0 Off (default), 1 When hidden, 2 Always
+    int coop_outline_width; // outline thickness: 0 Thin, 1 Normal (default), 2 Thick, 3 Extra thick
     int coop_upnp;       // (coop-upnp) host: ask the router (UPnP) to forward the port while hosting (default 1)
     bool coop_voice;     // (coop-voice) proximity voice chat (off by default; SAVAGEWIND_COOP_VOICE=0 forces off)
     int coop_voice_mode; // 0 Push to talk (default), 1 Open mic (with silence level gate)
-    int coop_voice_range; // 0: 15 m, 1: 30 m (default), 2: 60 m, 3: Everywhere
+    int coop_voice_range; // 0: 15 m, 1: 30 m (default), 2: 60 m, 3: Everywhere (host-controlled)
     int coop_voice_volume; // percent, 0..200 (default 100)
+    bool coop_voice_agc;   // (107) mic normalizer / compressor (default true; SAVAGEWIND_COOP_VOICE_AGC=0 forces off)
     char coop_voice_mic[128]; // recording device name (UTF-8; "": default device)
+    int coop_rest_mode;    // (107) host: campfire / inn rest: 0 Vote (all players, default), 1 Host only
+    bool coop_share_prog; // (Issue #9) host: share hearts, stamina, shrines & towers globally (off by default)
+    bool coop_share_inv;  // (Issue #9) host: share inventory additions & consumptions globally (off by default)
+    bool coop_share_rupees; // (108) host: share rupees too (only with shared inventory; off by default)
+    bool coop_shared_story;  // (111) host: shared cutscenes (on by default; off: each player sees their own)
+    bool coop_player_damage; // (111) host: players can hurt each other (on by default)
     int split_audio;     // (coop-splitaudio) split screen player 2's sound: SPLIT_AUDIO_* (runtime/split_audio.h), 0 off
     char split_audio_device[128];  // its output device with SPLIT_AUDIO_DEVICE (UTF-8 name; "": the default)
     int split_layout;    // (0.1.1: the split screen layout did not persist) split screen layout (menu row)
@@ -380,7 +404,8 @@ extern const char *const g_weather_keys[WEATHER_COUNT];  // (the ini and `weathe
 extern const char *const g_colour_vision_keys[COLOUR_VISION_COUNT];  // (the ini's names: off, protanopia, ...)
 #define COLOUR_VISION_STRENGTH_DEFAULT 100  // (percent)
 #define FOV_CHOICES {70, 80, 90, 100, 110, 120, 130, 140, 150}  // (percent; 100: the game's own)
-#define HUD_SIZE_CHOICES {0, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 135, 140, 145, 150}  // (percent; 0: hidden, 100: the game's own)
+#define HUD_SIZE_CHOICES {0, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 135, 140, 145, 150, 160, 170, 180, 190, 200}  // (percent; 0: hidden, 100: the game's own)
+#define HUD_ELEM_SIZE_CHOICES {50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200}  // (per-element HUD scale percent)
 #define MENU_SPEED_CHOICES {70, 80, 90, 100, 125, 150, 175, 200, 250, 300}  // (percent; 100: the game's own)
 #define MOUSE_SENS_DEFAULT 3.0f  // (300% of the first default, 1; user, 2026-10-19)
 #define MOUSE_SENS_Y_CHOICES {50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200}  // (percent of the horizontal)

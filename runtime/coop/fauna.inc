@@ -32,6 +32,33 @@ static bool fauna_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_FAUNA") && look_on("SAVAGEWIND_COOP_WILDLIFE");
     return on;
 }
+// (2026-12-02, worker sess-b) Small animals are left to each game's own AI by default: in the 2026-12-02 test
+// (dev-1202-004504-47778) the copies were butterflies / fireflies / dragonflies / little birds / pigeons that popped
+// in and out - zone on/off every time the players drifted 60-80 m apart (all copies deleted, own ones back), copies
+// "went away by itself" after ~1 s (kinds out of their time/weather), the guest's own ones deleted again and again -
+// while the pull itself was small (0-0.26 m/s per copy). They are scenery; mammals (hunting) stay shared as enemies.
+// SAVAGEWIND_COOP_FAUNALOCAL=0 brings the shared zone back (and wildlife.inc's insect roster stays off either way).
+static bool fauna_local(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_FAUNALOCAL", &c);
+}
+static bool faunasmooth_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_FAUNASMOOTH", &c);
+}
+static bool fauna_has_free_rb(uint64_t a) {
+    uint64_t body = enemy_body(a), rb = body ? LD64(body + 0x18) : 0;
+    return in_guest(rb) && LD64(rb + 0x78) == body && !(LD32(rb + 0x68) & 1);
+}
+// Position-only nudge for flying insects/birds without a rigid body: preserves the actor's 3x3 rotation matrix
+// so we don't fight its local 3D fluttering animation with a flat yaw quaternion.
+static void fauna_nudge_pos(uint64_t a, const float p[3]) {
+    float *m1 = (float *)(uintptr_t)(a + ACTOR_MTX);
+    float *m2 = (float *)(uintptr_t)(a + ACTOR_MTX2);
+    m1[3] = m2[3] = p[0];
+    m1[7] = m2[7] = p[1];
+    m1[11] = m2[11] = p[2];
+}
 static bool fauna_want(const char *name) { return coop_fauna_species(name) > 0; }
 static const float *fauna_me(void) { return (const float *)(uintptr_t)(player_info_ptr() + 0x88); }
 static float fauna_d(const float a[3], const float b[3]) {
@@ -129,6 +156,8 @@ static void fauna_host_set_for(int gid, uint32_t area, uint64_t now) {
     int n = 0;
     uint64_t mgr = wildlife_pool();
     int total = in_guest(mgr) ? WILDLIFE_POOL_SIZE : 0;
+    float hour = faunasmooth_on() ? test_warp_hour(NULL) : -1.0f;
+    bool daytime = hour >= 5.5f && hour <= 19.0f;
     for (int i = 0; i < total + fh.placed_n; i++) {
         struct Critter k;
         uint8_t species, flags = 0;
@@ -143,6 +172,7 @@ static void fauna_host_set_for(int gid, uint32_t area, uint64_t now) {
         } else {
             k = fh.placed[i - total].k, species = fh.placed[i - total].species, id = k.hash, flags = COOP_FAUNA_PLACED;
         }
+        if (daytime && !strcmp(coop_fauna_name(species), "Animal_Insect_E")) continue;  // (fireflies: night-only)
         if (!id || !critter_alive(&k) || !fauna_free(k.actor)) continue;
         float p[3], d = actor_dist(k.actor, G->center, p);
         if (!(d <= COOP_FAUNA_R - 0.5f)) continue;
@@ -335,18 +365,28 @@ static void fauna_vanished(struct FaunaCopy *cp, uint64_t now) {
     }
     uint8_t fails = ++fg.backoff[b].fails;
     bool kind_off = false;
-    if (cp->species < 64 && now - cp->born_ns < FAUNA_FRESH_NS) {
+    unsigned kind_sec = 60;
+    if (cp->species < 64 && faunasmooth_on() && now - cp->born_ns < 2500000000ull && cp->dist_me > 6.0f) {
+        typeof(fg.kind[0]) *k = &fg.kind[cp->species];
+        k->last = now;
+        k->until = now + 180000000000ull;
+        k->fails = 0;
+        kind_off = true;
+        kind_sec = 180;
+    } else if (cp->species < 64 && now - cp->born_ns < FAUNA_FRESH_NS) {
         typeof(fg.kind[0]) *k = &fg.kind[cp->species];
         if (now - k->last > 60000000000ull) k->fails = 0;
         k->last = now;
         if (++k->fails >= 2) k->until = now + 60000000000ull, k->fails = 0, kind_off = true;
     }
     fg.backoff[b].until = fails >= 2 ? now + (fails >= 4 ? 60000000000ull : 15000000000ull) : 0;
-    if (fg.vanished <= 30)
+    if (fg.vanished <= 30) {
+        char reason[96] = "";
+        if (kind_off) snprintf(reason, sizeof reason, ": this kind is not copied for %u s (out of its time/weather here?)", kind_sec);
+        else if (fails >= 2) snprintf(reason, sizeof reason, ": not made again for a while");
         LOG("[coop] fauna: copy %s %08x went away by itself after %.1f s, %.1f m from us (in pool %d, %u times)%s\n",
-            coop_fauna_name(cp->species), cp->id, (double)(now - cp->born_ns) / 1e9, cp->dist_me, cp->in_pool, fails,
-            kind_off ? ": this kind is not copied for 60 s (out of its time/weather here?)"
-            : fails >= 2 ? ": not made again for a while" : "");
+            coop_fauna_name(cp->species), cp->id, (double)(now - cp->born_ns) / 1e9, cp->dist_me, cp->in_pool, fails, reason);
+    }
 }
 static void fauna_guest_off(Cpu *c, const char *why) {
     if (!fg.active) return;
@@ -374,6 +414,7 @@ static void fauna_gate(void) {
     for (int i = 0; i < 3; i++)
         if (LD8(mgr + FAUNA_APM_STOP + types[i]) < 5) ST8(mgr + FAUNA_APM_STOP + types[i], 5);
 }
+static struct { double m; unsigned moves, snap; } fg_corr;  // (2026-12-02) how much the copies are pulled (log)
 static void fauna_guest_frame(Cpu *c, uint64_t now) {
     CoopFauna f;
     double age = 99;
@@ -500,6 +541,26 @@ static void fauna_guest_frame(Cpu *c, uint64_t now) {
         float to[3];
         for (int k = 0; k < 3; k++) to[k] = cp->target[k] + cp->vel[k] * lead;
         const char *nm = coop_fauna_name(cp->species);
+        bool smooth_flyer = faunasmooth_on() &&
+                            (!strncmp(nm, "Animal_Insect_", 14) || !strncmp(nm, "Animal_LittleBird_", 18)) &&
+                            !fauna_has_free_rb(cp->k.actor);
+        if (smooth_flyer) {
+            float slack = cp->fled ? 1.2f : 3.5f;
+            float d = fauna_d(cur, to);
+            if (d <= slack) continue;
+            if (d > 10.0f) {
+                fauna_nudge_pos(cp->k.actor, to);
+                fg_corr.snap++;
+            } else {
+                float step = cp->fled ? 0.15f : 0.06f;
+                float p[3];
+                for (int k = 0; k < 3; k++) p[k] = cur[k] + (to[k] - cur[k]) * step;
+                fauna_nudge_pos(cp->k.actor, p);
+                fg_corr.m += d * step;
+            }
+            fg_corr.moves++;
+            continue;
+        }
         float slack = !strncmp(nm, "Animal_Insect_", 14) || !strncmp(nm, "Animal_Fish_", 12) ? 1.0f : 2.0f;
         if (cp->fled) slack = 0.5f;
         float d = fauna_d(cur, to);
@@ -508,19 +569,24 @@ static void fauna_guest_frame(Cpu *c, uint64_t now) {
         float p[3];
         for (int k = 0; k < 3; k++) p[k] = cur[k] + (to[k] - cur[k]) * step;
         fauna_move(c, cp->k.actor, p, cp->yaw);
+        if (step >= 1.0f) fg_corr.snap++; else fg_corr.m += d * step;
+        fg_corr.moves++;
     }
     if (now - fg.log_ns > 10000000000ull) {
         fg.log_ns = now;
         int live = 0;
         for (int j = 0; j < FAUNA_COPIES; j++) live += fg.copies[j].id && critter_alive(&fg.copies[j].k);
-        LOG("[coop] fauna: guest: host lists %d, %d followed here (%u made, %u refused, %u retired), %u own removed\n",
-            f.count, live, fg.created, fg.refused, fg.retired, fg.suppressed);
+        LOG("[coop] fauna: guest: host lists %d, %d followed here (%u made, %u refused, %u retired), %u own removed; "
+            "pulled %.1f m in %u moves + %u snaps in 10 s (%.2f m/s per copy)\n",
+            f.count, live, fg.created, fg.refused, fg.retired, fg.suppressed, fg_corr.m, fg_corr.moves, fg_corr.snap,
+            live ? fg_corr.m / 10.0 / live : 0.0);
+        memset(&fg_corr, 0, sizeof fg_corr);
     }
 }
 
 // EV 26 from the other game (gate.inc world_event_from, game thread).
 static void fauna_event(Cpu *c, const uint8_t *data, int len, int origin) {
-    if (!fauna_on() || len != (int)sizeof(CoopFaunaGone) || !local_in_world() || !player_info_ptr()) return;
+    if (!fauna_on() || fauna_local() || len != (int)sizeof(CoopFaunaGone) || !local_in_world() || !player_info_ptr()) return;
     CoopFaunaGone g;
     memcpy(&g, data, sizeof g);
     char an[96];
@@ -595,7 +661,7 @@ static void fauna_frame(Cpu *c) {
         LOG("[coop] fauna census done: %d small animals within 100 m: %d copies, %d ecosystem, %d placed, %d other "
             "(zone %s)\n", n[0], n[1], n[2], n[3], n[4], coop_net_is_host() ? (fh.zone ? "on" : "off") : (fg.active ? "on" : "off"));
     }
-    if (!fauna_on() || !player_info_ptr()) return;
+    if (!fauna_on() || fauna_local() || !player_info_ptr()) return;
     uint64_t now = plat_now_ns();
     if (!local_in_world()) {  // (a load deletes everything: forget, nothing is created meanwhile)
         if (fh.zone) {

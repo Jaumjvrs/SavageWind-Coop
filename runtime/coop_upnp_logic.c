@@ -509,15 +509,17 @@ bool coop_upnp_mapping(const char *xml, CoopUpnpMapping *out) {
     if (!upnp_soap_body(xml, &body) || !upnp_element(body, "GetSpecificPortMappingEntryResponse", &response, &after) ||
         !upnp_field(response, "NewInternalClient", entry.client, sizeof entry.client, true) || !*entry.client ||
         !upnp_field(response, "NewInternalPort", value, sizeof value, true) ||
-        !upnp_number((UpnpText){value, strlen(value)}, 10, 65535, &entry.port) || !entry.port ||
-        !upnp_field(response, "NewEnabled", value, sizeof value, true)) return false;
-    UpnpText enabled = {value, strlen(value)};
-    entry.enabled = upnp_equal(enabled, "1", false) || upnp_equal(enabled, "true", true) ||
-                    upnp_equal(enabled, "yes", true);
-    if (!entry.enabled && !upnp_equal(enabled, "0", false) && !upnp_equal(enabled, "false", true) &&
-        !upnp_equal(enabled, "no", true)) return false;
+        !upnp_number((UpnpText){value, strlen(value)}, 10, 65535, &entry.port) || !entry.port) return false;
+    // (2026-12-02, a player's router: an entry this parser refused left hosting at "refused". Only the client and
+    // the port decide anything; an odd or missing NewEnabled counts as on, an odd lease as 0 (no refresh))
+    entry.enabled = true;
+    if (upnp_field(response, "NewEnabled", value, sizeof value, true)) {
+        UpnpText enabled = {value, strlen(value)};
+        if (upnp_equal(enabled, "0", false) || upnp_equal(enabled, "false", true) || upnp_equal(enabled, "no", true))
+            entry.enabled = false;
+    }
     if (upnp_element(response, "NewLeaseDuration", &lease, &after) &&
-        !upnp_number(upnp_trim(lease), 10, 0xffffffffu, &entry.lease)) return false;
+        !upnp_number(upnp_trim(lease), 10, 0xffffffffu, &entry.lease)) entry.lease = 0;
     // (a description the router garbled into something unreadable: kept as "", i.e. not ours, never removed)
     if (!upnp_field(response, "NewPortMappingDescription", entry.description, sizeof entry.description, false))
         entry.description[0] = 0;

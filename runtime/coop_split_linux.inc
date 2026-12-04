@@ -68,7 +68,8 @@ struct XLib {
 
 Display *g_dpy;  // this process's own connection (main thread only); SDL has its own
 Window g_root;
-Atom A_PANES, A_SLOT, A_CMD, A_PROTOCOLS, A_DELETE, A_PID, A_STATE, A_FULLSCREEN, A_ICON, A_NAME, A_UTF8, A_WMCHECK;
+Atom A_PANES, A_SLOT, A_CMD, A_PROTOCOLS, A_DELETE, A_PID, A_STATE, A_FULLSCREEN, A_ICON, A_NAME, A_UTF8, A_WMCHECK,
+     A_STEAM_GAME, A_STEAM_GAME_US;
 
 bool x_open() {
     static int state;  // 0: not tried, 1: open, -1: unavailable
@@ -96,6 +97,7 @@ bool x_open() {
     A_PID = atom("_NET_WM_PID"), A_STATE = atom("_NET_WM_STATE"), A_FULLSCREEN = atom("_NET_WM_STATE_FULLSCREEN");
     A_ICON = atom("_NET_WM_ICON"), A_NAME = atom("_NET_WM_NAME"), A_UTF8 = atom("UTF8_STRING");
     A_WMCHECK = atom("_NET_SUPPORTING_WM_CHECK");
+    A_STEAM_GAME = atom("STEAM_GAME"), A_STEAM_GAME_US = atom("_STEAM_GAME");
     state = 1;
     return true;
 }
@@ -317,6 +319,11 @@ void copy_icon(Window from, Window to) {
     if (data) X.XFree(data);
 }
 
+void copy_cardinal(Window from, Window to, Atom prop) {
+    long v = 0;
+    if (x_cardinal(from, prop, &v)) x_set_cardinal(to, prop, v);
+}
+
 // Player 1: the container, and its own SDL window moved into it
 bool make_container(SDL_Window *window) {
     Window game = xwin(window);
@@ -326,7 +333,12 @@ bool make_container(SDL_Window *window) {
     SDL_Rect work = {0, 0, DisplayWidth(g_dpy, DefaultScreen(g_dpy)), DisplayHeight(g_dpy, DefaultScreen(g_dpy))};
     SDL_DisplayID d = SDL_GetDisplayForWindow(window);
     if (d) SDL_GetDisplayUsableBounds(d, &work);
-    int w = work.w * 4 / 5, h = work.h * 4 / 5, x = work.x + (work.w - w) / 2, y = work.y + (work.h - h) / 2;
+    bool full_bounds = !env_off("SAVAGEWIND_COOP_SPLITBOOT") &&
+                       (g_settings.fullscreen || getenv("GAMESCOPE_WAYLAND_DISPLAY")) && !getenv("SAVAGEWIND_WINDOW");
+    int w = full_bounds ? work.w : work.w * 4 / 5;
+    int h = full_bounds ? work.h : work.h * 4 / 5;
+    int x = full_bounds ? work.x : work.x + (work.w - w) / 2;
+    int y = full_bounds ? work.y : work.y + (work.h - h) / 2;
     XGuard guard;
     unsigned long black = BlackPixel(g_dpy, DefaultScreen(g_dpy));
     g_container = X.XCreateSimpleWindow(g_dpy, g_root, x, y, (unsigned)w, (unsigned)h, 0, black, black);
@@ -347,6 +359,10 @@ bool make_container(SDL_Window *window) {
     X.XSetWMProtocols(g_dpy, g_container, &A_DELETE, 1);
     x_set_cardinal(g_container, A_PID, (long)getpid());  // (guests check the container is their player 1's)
     copy_icon(game, g_container);
+    if (!env_off("SAVAGEWIND_COOP_SPLITBOOT")) {
+        copy_cardinal(game, g_container, A_STEAM_GAME);
+        copy_cardinal(game, g_container, A_STEAM_GAME_US);
+    }
     X.XSelectInput(g_dpy, g_container, StructureNotifyMask | SubstructureNotifyMask | FocusChangeMask);
     // out of the window manager's hands first (ICCCM withdraw: it gives the window back to the root)
     X.XWithdrawWindow(g_dpy, game, DefaultScreen(g_dpy));
@@ -560,6 +576,22 @@ fs::path prepare_data(int slot) {
     copy_once(fs::absolute(fs::path(settings_file())), data / "savagewind.ini", false);
     copy_once(root / "colour-luts", data / "colour-luts", false);
     copy_fonts(root, data);
+    if (!fs::exists(fs::symlink_status(data / "cache")) && !env_off("SAVAGEWIND_COOP_SPLITCACHE")) {
+        fs::path src_cache = root / "cache";
+        std::error_code ec;
+        if (fs::is_directory(src_cache, ec) && !fs::is_symlink(src_cache, ec)) {
+            fs::create_directory(data / "cache", ec);
+            if (!ec) {
+                for (const auto &entry : fs::directory_iterator(src_cache, ec)) {
+                    std::error_code e2;
+                    auto st = entry.symlink_status(e2);
+                    if (!e2 && fs::is_regular_file(st))
+                        fs::copy_file(entry.path(), data / "cache" / entry.path().filename(),
+                                      fs::copy_options::skip_existing, e2);
+                }
+            }
+        }
+    }
     return data;
 }
 
@@ -904,6 +936,17 @@ bool coop_split_pending() { return g_request != 0; }
 bool coop_split_failed() { return g_failed; }
 int coop_split_host_pad() { return g_pad; }
 
+// (2026-12-01, LOOKAPPLY) the players this game started (slot order): their controllers and the layout, so that a
+// restart of player 1's game (which ends theirs) can add them again
+int coop_split_players(int *pads, int max, int *layout) {
+    int n = 0;
+    if (is_guest()) return 0;
+    for (int i = 1; i < k_slots && n < max; i++)
+        if (g_guests[i].pid > 0 && g_guests[i].pad >= 1) pads[n++] = g_guests[i].pad;
+    if (layout) *layout = g_layout;
+    return n;
+}
+
 // (split map) the block the games of this window share: POSIX shared memory named after player 1's PID
 namespace {
 std::string g_hud_name;
@@ -996,9 +1039,19 @@ void *coop_split_guest_window() {
     }
     const char *half = getenv("SAVAGEWIND_SPLIT");
     g_layout = half && !strcmp(half, "right") ? COOP_SPLIT_LEFT : COOP_SPLIT_TOP;
+    int r[4] = {0, 0, 1, 1};
+    if (!env_off("SAVAGEWIND_COOP_SPLITBOOT")) {
+        XWindowAttributes pa;
+        long panes = 0;
+        if (X.XGetWindowAttributes(g_dpy, g_parent, &pa) && pa.width > 1 && pa.height > 1) {
+            if (!x_cardinal(g_parent, A_PANES, &panes)) panes = 0;
+            pane_rect((int)panes, g_slot, pa.width, pa.height, r);
+        }
+    }
     XSetWindowAttributes attr = {};
     attr.background_pixel = BlackPixel(g_dpy, DefaultScreen(g_dpy));
-    g_child = X.XCreateWindow(g_dpy, g_parent, 0, 0, 1, 1, 0, CopyFromParent, InputOutput, CopyFromParent, CWBackPixel, &attr);
+    g_child = X.XCreateWindow(g_dpy, g_parent, r[0], r[1], (unsigned)r[2], (unsigned)r[3], 0, CopyFromParent, InputOutput,
+                              CopyFromParent, CWBackPixel, &attr);
     if (!g_child) {
         fprintf(stderr, "[split] FATAL: could not create child window\n");
         exit(1);

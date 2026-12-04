@@ -9,11 +9,12 @@
 # Needs (tools\setup_windows.ps1 installs them): MSYS2 UCRT64 at C:\msys64 (clang, make, windres) and the python.org
 # Python 3.12. Downloads only the Python package oead (from PyPI, with pip) the first time.
 set -euo pipefail
-PROTOCOL=105
+PROTOCOL=107
 # The game code library id this co-op build must match: the one Savage Wind 0.7.0-beta.1 builds on the player's PC.
 # If it differs, the files the id is made from changed (or the clone has CRLF line endings) and the launcher would
 # refuse to start, so the build stops.
 EXPECTED_GAMELIB_ID=16d293ca8d3d5256
+EXPECTED_GAMELIB_ID_COMPAT=a93ac3586d17e1bf
 
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -28,6 +29,12 @@ make -j"$(nproc)" build/savagewind.exe
 id=$(make -s -f Makefile -f - print-coop-gamelib-id <<<'print-coop-gamelib-id: ; @echo $(GAMELIB_ID)')
 if [[ $id != "$EXPECTED_GAMELIB_ID" ]]; then
     echo "game library id $id, expected $EXPECTED_GAMELIB_ID: the clone must have LF line endings"
+    echo "(git config core.autocrlf false, then check out again) and the generator files must be unchanged."
+    exit 1
+fi
+id_compat=$(make -s -f Makefile -f - print-coop-gamelib-id-compat <<<'print-coop-gamelib-id-compat: ; @echo $(GAMELIB_ID_COMPAT)')
+if [[ $id_compat != "$EXPECTED_GAMELIB_ID_COMPAT" ]]; then
+    echo "game library compat id $id_compat, expected $EXPECTED_GAMELIB_ID_COMPAT: the clone must have LF line endings"
     echo "(git config core.autocrlf false, then check out again) and the generator files must be unchanged."
     exit 1
 fi
@@ -50,6 +57,7 @@ rm -rf -- "$dist" && mkdir -p "$dist/Co-op"
 out=$dist/Co-op
 cp build/savagewind.exe "$out/"
 echo "$id" > "$out/gamelib.id"
+echo "$id_compat" > "$out/gamelib-compat.id"
 cp LICENSE "$out/LICENSE-SavageWind.txt"
 [[ -f /c/msys64/ucrt64/share/licenses/opus/COPYING ]] && cp /c/msys64/ucrt64/share/licenses/opus/COPYING "$out/LICENSE-Opus.txt"
 cp "build/coop-launcher/Savage Wind Co-op.exe" Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py \

@@ -222,7 +222,7 @@ static void wildlife_event(Cpu *c, uint16_t type, const uint8_t *data, int len, 
     if (origin != coop_net_partner_id() || !wild_here(&peer, &area, &session) || session != wild.session) return;
     uint64_t now = plat_now_ns();
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
-    bool critters_near = dist3(me, peer.pos) <= 40 && !fauna_on();  // (fauna.inc shares them while it is on)
+    bool critters_near = dist3(me, peer.pos) <= 40 && !fauna_on() && !fauna_local();  // (fauna.inc shares them while on; FAUNALOCAL: nobody)
     if (type == COOP_EV_WILD_POLL && coop_net_is_host() && origin > 0 && len == sizeof(CoopWildPoll)) {
         CoopWildPoll poll;
         memcpy(&poll, data, sizeof poll);

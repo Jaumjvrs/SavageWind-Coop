@@ -110,9 +110,36 @@ static bool maparrow_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPARROW");
     return on;
 }
+// MAPDBG lines: 0 off (SAVAGEWIND_COOP_MAPDBG=0), 1 (default, 2026-12-01) one line per player every MAPDBG_LIGHT_NS
+// so a play session's log carries the numbers, 2 (SAVAGEWIND_COOP_MAPDBG=1 or any other value) every 30th arrow.
+#define MAPDBG_LIGHT_NS 15000000000ull
+static int mapdbg_level(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("SAVAGEWIND_COOP_MAPDBG");
+        on = !v ? 1 : !strcmp(v, "0") ? 0 : 2;
+    }
+    return on;
+}
+// (2026-12-01) minimap scale (local units per metre): learnt per star slot, only from an attached star with a sane
+// distance/spot, and kept in this range (seen 0.56). One shared value fed by every star could go far off in a
+// 3-player session and then pinned a partner 2 m away on the rim. SAVAGEWIND_COOP_MAPSTAR=0: the old order
+// (prediction over the star when they disagree by 12 units).
+#define MAP_K_MIN 0.3f
+#define MAP_K_MAX 1.0f
+static bool mapstar_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPSTAR");
+    return on;
+}
 static bool mapedge_on(void) {  // (the rim pin for a player off the minimap; SAVAGEWIND_COOP_MAPEDGE=0: off)
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPEDGE");
+    return on;
+}
+static bool mapfix2_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPFIX2");
     return on;
 }
 static float local_link_yaw(bool *ok) {
@@ -126,11 +153,135 @@ static float local_link_yaw(bool *ok) {
     return atan2f(m[2], m[0]) * 180 / 3.14159265f;
 }
 
+// ------------------------------------------------------------------ maptp: teleport from the map (2026-12-02)
+// On the full map, the map's cursor on another player's arrow picks them: the arrow gets a "Teleport (A)" label
+// (ui/menu.mm) and A starts "Teleport to partner" to that player (input.c coop_maptp_buttons hides that A from the
+// game, which would open the star stamp's Edit/Delete dialog, and closes the map with B). The jump itself is
+// tpbuddy.inc's: it waits until the pause menu is closed, then far = the warp event's loading screen, near = a jump.
+// The cursor is the map's own Pa_Cursor_00 pane (pc_cursor.c reads it the same way): its drawn spot is in the same
+// layout space as the arrows (1280x720, centre origin, y up). SAVAGEWIND_COOP_MAPTP=0: off.
+#include "coop_tpbuddy.h"
+#define MAPTP_RADIUS 20.0f
+static volatile int maptp_hover_pid = -1;
+static bool maptp_cursor_ok;
+static uint64_t maptp_cursor_pane;  // (the last one read: maptp_tooltip finds the tooltip's panes from its root)
+static volatile int maptp_tip_ok;  // the game's own tooltip shows the partner (else ui/menu.mm draws a label)
+static float maptp_cursor[2];
+static bool maptp_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPTP");
+    return on;
+}
+int coop_tpbuddy_maptp_hover(void) { return __atomic_load_n(&maptp_hover_pid, __ATOMIC_ACQUIRE); }
+static bool maptp_gp(uint64_t p) { return p >= GUEST_LO && p < GUEST_HI - 0x100; }
+// The full map open (not the inventory, no dialog over it) and its cursor's drawn spot.
+static bool maptp_cursor_read(Cpu *c, float out[2]) {
+    if (!g_site.screen_mgr || !g_site.pause_state || LD32(g_site.pause_state) != 2) return false;
+    uint64_t mgr = LD64(g_site.screen_mgr);
+    if (!maptp_gp(mgr) || LD32(mgr + 0x28) <= 0x3e) return false;
+    uint64_t screens = LD64(mgr + 0x30);
+    if (!maptp_gp(screens)) return false;
+    uint64_t screen = LD64(screens + 8 * 0x2a);
+    if (!maptp_gp(screen) || LD64(screen) != 0x7001ce8298ull || LD8(screen + 0xfe) != 2) return false;
+    if (maptp_gp(LD64(screens + 8 * 0x2f))) return false;  // (the inventory)
+    uint64_t m1 = LD64(screens + 8 * 0x39), m2 = LD64(screens + 8 * 0x3e);  // (a dialog / the stamp's Edit-Delete)
+    if ((maptp_gp(m1) && LD8(m1 + 0xfe) == 2) || (maptp_gp(m2) && LD8(m2 + 0xfe) == 2)) return false;
+    Cpu saved = *c;
+    c->x[0] = screen, c->x[1] = (uintptr_t)"Pa_Cursor_00", c->x[2] = 0;
+    guest_call(c, 0x7000f6f800ull);
+    uint64_t pane = c->x[0];
+    *c = saved;
+    if (!maptp_gp(pane)) return false;
+    maptp_cursor_pane = pane;
+    out[0] = *(float *)(uintptr_t)(pane + 0x7c), out[1] = *(float *)(uintptr_t)(pane + 0x8c);
+    return isfinite(out[0]) && isfinite(out[1]) && fabsf(out[0]) < 700 && fabsf(out[1]) < 400;
+}
+// (dev probe, `coop maptp dump`) the shown panes near the cursor, under the cursor's root and the stamps' root
+static volatile int maptp_dump_pending;
+static uint64_t maptp_stamp_root;
+static void maptp_dump_tree(uint64_t p, int depth, int *budget, const float cur[2]) {
+    if (!in_guest(p) || --*budget < 0 || depth > 14) return;
+    float a;
+    const float *m = pane_mtx(p);
+    if (pane_shown(p, &a) && LD64(p) == 0x7001d0e878ull) {
+        char nm[25];
+        memcpy(nm, (const void *)(uintptr_t)(p + 0xb8), 24), nm[24] = 0;
+        LOG("[coop] maptp dump: d%d %llx '%s' vt %llx at %.1f %.1f sc %.2f a %.2f flags %02x\n", depth,
+            (unsigned long long)p, nm, (unsigned long long)LD64(p), m[3], m[7], m[0], a, LD8(p + 0x58));
+        if (LD64(p) == 0x7001d0e878ull)  // (a TextBox: pointer fields that lead to UTF-16 text)
+            for (unsigned off = 0xe0; off < 0xe8; off += 8) {
+                uint64_t q = LD64(p + off);
+                if (!in_guest(q)) continue;
+                char hx[200];
+                int k = 0;
+                for (int i = 0; i < 24 && k < 180; i++) k += snprintf(hx + k, sizeof hx - k, "%04x ", LD16(q + 2 * i));
+                LOG("[coop] maptp dump:    +%x -> %llx: %s | u16 +%x %u %u\n", off, (unsigned long long)q, hx, off,
+                    LD16(p + off + 8), LD16(p + off + 10));
+            }
+    }
+    uint64_t head = p + 0x20, node = LD64(p + 0x28);
+    for (int k = 0; k < 200 && in_guest(node) && node != head; k++) {
+        maptp_dump_tree(node - 8, depth + 1, budget, cur);
+        node = LD64(node + 8);
+    }
+}
+static void maptp_dump(Cpu *c) {
+    float cur[2];
+    if (!maptp_cursor_read(c, cur)) { LOG("[coop] maptp dump: map not open\n"); return; }
+    uint64_t mgr = LD64(g_site.screen_mgr), screen = LD64(LD64(mgr + 0x30) + 8 * 0x2a);
+    Cpu saved = *c;
+    c->x[0] = screen, c->x[1] = (uintptr_t)"Pa_Cursor_00", c->x[2] = 0;
+    guest_call(c, 0x7000f6f800ull);
+    uint64_t pane = c->x[0];
+    *c = saved;
+    uint64_t roots[2] = {pane, maptp_stamp_root};
+    for (int r = 0; r < 2; r++) {
+        uint64_t top = roots[r];
+        for (int d = 0; d < 20 && in_guest(top) && in_guest(LD64(top + 0x18)); d++) top = LD64(top + 0x18);
+        LOG("[coop] maptp dump: root %d %llx (cursor %.1f %.1f)\n", r, (unsigned long long)top, cur[0], cur[1]);
+        int budget = 6000;
+        maptp_dump_tree(top, 0, &budget, cur);
+    }
+}
+static void maptp_cursor_frame(Cpu *c) {
+    if (__atomic_exchange_n(&maptp_dump_pending, 0, __ATOMIC_ACQ_REL)) maptp_dump(c);
+    maptp_cursor_ok = false;
+    if (!maptp_on() || !coop_tpbuddy_enabled() || !coop_net_on() || !local_in_world() || !local_paused()) return;
+    maptp_cursor_ok = maptp_cursor_read(c, maptp_cursor);
+}
+// (the pad poll, input.c, after every other button source) A pressed with the cursor on a player: that A never reaches
+// the game (held hidden until let go), the teleport is asked for, and B is held 0.2 s so the map closes.
+uint64_t coop_maptp_buttons(uint64_t b) {
+    static bool prev_a, a_hidden;
+    static uint64_t b_until;
+    bool a = b & 1ull;  // (BTN_A)
+    bool edge = a && !prev_a;
+    prev_a = a;
+    if (a_hidden && !a) a_hidden = false;
+    if (edge) {
+        int pid = coop_tpbuddy_maptp_hover();
+        if (pid >= 0) {
+            a_hidden = true;
+            bool ok = coop_tpbuddy_request(pid);
+            LOG("[coop] maptp: A on player %d's arrow: teleport %s\n", pid, ok ? "asked for, closing the map" : "refused (busy)");
+            if (ok) b_until = plat_now_ns() + 200000000ull;
+        }
+    }
+    if (a_hidden) b &= ~1ull;
+    if (b_until && plat_now_ns() < b_until) b |= 2ull;  // (BTN_B)
+    else b_until = 0;
+    return b;
+}
+
 static unsigned maparrow_logs;
 static void maparrow_frame(void) {
     CoopMapArrow out[MAPICON_SLOTS];
-    int n = 0;
-    if (!maparrow_on() || !local_in_world()) { maparrows_store(out, 0); return; }
+    int n = 0, full_map = 0;
+    if (!maparrow_on() || !local_in_world()) {
+        __atomic_store_n(&maptp_hover_pid, -1, __ATOMIC_RELEASE);
+        maparrows_store(out, 0);
+        return;
+    }
     int partner = coop_net_partner_id();
     bool have_ly;
     float yaw_l = local_link_yaw(&have_ly);
@@ -149,6 +300,7 @@ static void maparrow_frame(void) {
         uint64_t layout = LD64(batch + 0x18);
         if (!pane_named(layout, "N_MapStampBtn_00")) continue;
         if (!detached) last_batch = batch;
+        maptp_stamp_root = batch;
         uint32_t idx = LD32(o + 0x40);
         uint64_t cnt = LD64(batch + 0x1f0), vis = LD64(batch + 0x1f8);
         if (cnt == 0 || cnt > 1024 || idx >= cnt || !in_guest(vis)) continue;
@@ -172,7 +324,8 @@ static void maparrow_frame(void) {
         coop_net_view(-1);
         float yaw_p = have ? rs.yaw : 180;
         float theta_deg, map_rot = 0;  // map_rot: the minimap's turn (degrees, CCW) from north-up
-        bool rim = false;
+        bool rim = false, near_c = false;
+        float dist_m = -1, lab_x = 0, lab_y = 0;  // (rim pin label) metres to the partner (-1 unknown), its spot
         if (!mini) theta_deg = yaw_p - 180;
         else {
             uint64_t lp = maparrow_link_pane(layout);
@@ -198,34 +351,116 @@ static void maparrow_frame(void) {
                 float dx = rs.pos[0] - me[0], dz = rs.pos[2] - me[2];
                 d = sqrtf(dx * dx + dz * dz);
                 pred = d > 1e-3f;
+                dist_m = d;
                 if (pred) {
                     float ux = dx / d, uy = -dz / d;  // (north-up map: right = +x, up = -z)
                     float r = map_rot * 3.14159265f / 180, cs = cosf(r), sn = sinf(r);
                     pvx = ux * cs - uy * sn, pvy = ux * sn + uy * cs;
                 }
             }
-            static float k_cal;
+            static float k_cal[MAPICON_SLOTS];
             float lr = sqrtf(lx * lx + ly * ly);
-            if (pred && d > 5 && d < 100 && lr > 2 && lr < 80 && (lx * pvx + ly * pvy) > 0.95f * lr) {
+            bool safe = mapstar_on();
+            if (safe) {
+                if (pred && !detached && d > 10 && d < 60 && lr > 5 && lr < 80 && (lx * pvx + ly * pvy) > 0.95f * lr) {
+                    float kn = lr / d;
+                    if (kn >= MAP_K_MIN && kn <= MAP_K_MAX) k_cal[s] = k_cal[s] > 0 ? 0.9f * k_cal[s] + 0.1f * kn : kn;
+                }
+            } else if (pred && d > 5 && d < 100 && lr > 2 && lr < 80 && (lx * pvx + ly * pvy) > 0.95f * lr) {
                 float kn = lr / d;
-                if (kn > 0.05f && kn < 20) k_cal = k_cal > 0 ? 0.9f * k_cal + 0.1f * kn : kn;
+                if (kn > 0.05f && kn < 20) k_cal[0] = k_cal[0] > 0 ? 0.9f * k_cal[0] + 0.1f * kn : kn;
             }
-            float k = k_cal > 0 ? k_cal : 0.56f;
-            if (pred && d * k > 86.0f) {  // (outside the minimap's circle)
+            float k = k_cal[safe ? s : 0] > 0 ? k_cal[safe ? s : 0] : 0.56f;
+            if (safe) k = k < MAP_K_MIN ? MAP_K_MIN : k > MAP_K_MAX ? MAP_K_MAX : k;
+            int br = 0;  // (debug) 0 star's own spot, 1 rim, 2 predicted, 3 hidden
+            // (MAPSTAR) the star's own spot first: it is the game's own mapping (rotation, zoom, centre). The world
+            // prediction only for a detached star, a spot outside the circle, or a partner so far (even at the
+            // smallest scale) that an attached star can only be stale.
+            // (2026-12-02, session log 1202 lines 2586-2621: a partner ~150 m away, the star's spot 80-86 units out,
+            // flipped between the circle and the rim pin every few frames.) Hysteresis: once pinned on the rim, the
+            // star's spot must come back inside 70 units (76 to leave the circle). SAVAGEWIND_COOP_MAPFIX2=0: off.
+            static bool was_rim[MAPICON_SLOTS];
+            float in_r = !mapfix2_on() ? 86.0f : was_rim[s] ? 70.0f : 76.0f;  // (never past the rim pin at 72)
+            // (2026-12-02 shots: the rim pin at 80 units sat half outside the circle; 72 keeps it inside)
+            float rim_r = mapfix2_on() ? 72.0f : 80.0f;
+            bool star_ok = safe && !detached && lr <= in_r && !(pred && d * MAP_K_MIN > 86.0f);
+            if (star_ok) {
+                br = 0;
+            } else if (safe && !detached && lr > in_r) {  // (attached, off the circle: rim toward the star's spot)
+                if (!mapedge_on()) continue;
+                float ux = lx / lr, uy = ly / lr;
+                x = m[3] + (m[0] * ux + m[1] * uy) * rim_r, y = m[7] + (m[4] * ux + m[5] * uy) * rim_r;
+                rim = true, br = 1;
+                lab_x = x + (m[3] - x) * 0.36f, lab_y = y + (m[7] - y) * 0.36f;  // (inward from the pin)
+            } else if (pred && d * k > 86.0f) {  // (outside the minimap's circle)
                 // (2026-11-21: the other player always shows up in the minimap) pinned on the rim, toward them
                 if (!mapedge_on()) continue;
-                x = m[3] + (m[0] * pvx + m[1] * pvy) * 80, y = m[7] + (m[4] * pvx + m[5] * pvy) * 80;
-                rim = true;
-            } else if (pred && fabsf(lr - d * k) > 12.0f) {  // (the star's local spot is stale: use ours)
+                x = m[3] + (m[0] * pvx + m[1] * pvy) * rim_r, y = m[7] + (m[4] * pvx + m[5] * pvy) * rim_r;
+                rim = true, br = 1;
+                lab_x = x + (m[3] - x) * 0.36f, lab_y = y + (m[7] - y) * 0.36f;  // (inward from the pin)
+            } else if (pred && (safe || fabsf(lr - d * k) > 12.0f)) {  // (MAPSTAR: here only a detached star)
+                br = 2;  // (the star's local spot is stale: use ours)
                 x = m[3] + (m[0] * pvx + m[1] * pvy) * d * k, y = m[7] + (m[4] * pvx + m[5] * pvy) * d * k;
             } else if (lr > 86.0f || detached) {
                 continue;  // (no world position: hide rather than draw it outside the circle)
             }
+            was_rim[s] = rim;
+            // (2026-12-02, MAPFIX2) Within ~20 m the partner's arrow (0.56 units per metre) lay on top of Link's own
+            // and hid it (2026-12-01 shot em3_mini_d1: only the partner's arrow was seen): it is pushed out from the
+            // centre, along the true direction, to just clear Link's arrow, and drawn a bit smaller.
+            if (mapfix2_on() && !rim) {
+                float vx = x - m[3], vy = y - m[7], L = sqrtf(vx * vx + vy * vy), minl = 17.0f * sc;
+                if (L < minl) {
+                    float ux = 0, uy = 0;
+                    // (MAPNEAR, 2026-12-03: close to the partner their arrow jumped around Link's arrow.)
+                    // Within ~30 m the arrow sits on this small ring, so its spot is only a direction, and the star's
+                    // spot gives a jumpy one up close (it moves only every half metre; at 1-2 m that is a big turn).
+                    // So: the direction from both positions now, eased, and held while closer than 2.5 m.
+                    // SAVAGEWIND_COOP_MAPNEAR=0: the star's direction as before.
+                    static float near_ang[MAPICON_SLOTS];
+                    static uint64_t near_ns[MAPICON_SLOTS];
+                    static int mapnear_c = -1;
+                    if (pred && env_on("SAVAGEWIND_COOP_MAPNEAR", &mapnear_c)) {
+                        float wx = m[0] * pvx + m[1] * pvy, wy = m[4] * pvx + m[5] * pvy;
+                        float want = atan2f(wy, wx);
+                        uint64_t tn = plat_now_ns();
+                        bool fresh_n = near_ns[s] && tn - near_ns[s] < 500000000ull;
+                        if (!fresh_n) near_ang[s] = want;
+                        else if (d > 2.5f) {
+                            float da = want - near_ang[s];
+                            while (da > 3.14159265f) da -= 6.2831853f;
+                            while (da < -3.14159265f) da += 6.2831853f;
+                            near_ang[s] += da * (d > 6.0f ? 0.35f : 0.15f);
+                        }
+                        near_ns[s] = tn;
+                        ux = cosf(near_ang[s]), uy = sinf(near_ang[s]);
+                    } else if (L > 0.3f * sc) ux = vx / L, uy = vy / L;
+                    else if (pred) {  // (too close for a direction on the map: the world one)
+                        ux = m[0] * pvx + m[1] * pvy, uy = m[4] * pvx + m[5] * pvy;
+                        float ul = sqrtf(ux * ux + uy * uy);
+                        if (ul > 1e-4f) ux /= ul, uy /= ul; else ux = 0, uy = 1;
+                    } else ux = 0, uy = 1;
+                    x = m[3] + ux * minl, y = m[7] + uy * minl;
+                    near_c = true;
+                }
+            }
+            static uint64_t dbg_ns[MAPICON_SLOTS];
+            static unsigned dbg_n[MAPICON_SLOTS];  // (per slot: one shared count skipped every other player)
+            int dbg = mapdbg_level();
+            uint64_t dnow = dbg == 1 ? plat_now_ns() : 0;
+            if ((dbg == 2 && dbg_n[s]++ % 30 == 0) || (dbg == 1 && dnow - dbg_ns[s] > MAPDBG_LIGHT_NS)) {
+                dbg_ns[s] = dnow;
+                const float *lm = lp ? pane_mtx(lp) : m;
+                LOG("[coop] MAPDBG pid %d branch %d star-local %.1f %.1f (lr %.1f) pred %d d %.1f k %.3f pv %.2f %.2f out %.1f %.1f | layout m0 %.3f m1 %.3f m4 %.3f m5 %.3f t %.1f %.1f | linkpane m0 %.3f m4 %.3f arrow_deg %.1f yaw_l %.1f yaw_p %.1f map_rot %.1f north %d\n",
+                    pid, br, lx, ly, lr, pred, d, k, pvx, pvy, x, y, m[0], m[1], m[4], m[5], m[3], m[7], lm[0], lm[4], theta_deg, yaw_l, yaw_p, map_rot, game_opt_get(GOPT_MINIMAP_NORTH));
+            }
         }
         CoopMapArrow *g = &out[n++];
-        g->x = x, g->y = y, g->angle = theta_deg * 3.14159265f / 180, g->size = 26 * sc * (rim ? 0.8f : 1),
+        g->x = x, g->y = y, g->angle = theta_deg * 3.14159265f / 180, g->size = (mini ? 14 * looks_arrow_size() : 26) * sc * (near_c ? 0.8f : 1),
         g->alpha = alpha * (rim ? 0.7f : 1);
         g->tint = coop_net_player_tint(pid);
+        g->pid = pid, g->hover = 0;
+        g->rim = rim, g->dist = rim ? dist_m : -1, g->lx = lab_x, g->ly = lab_y;
         static int last_mode[MAPICON_SLOTS];
         int mode = rim ? 3 : mini ? 2 : 1;
         if (mode != last_mode[s] || (coop_log_detail() && maparrow_logs % 120 == 0)) {
@@ -234,7 +469,26 @@ static void maparrow_frame(void) {
                 rim ? "minimap rim" : mini ? "minimap" : "map", x, y, theta_deg, g->size, g->tint);
         }
         maparrow_logs++;
+        if (!mini) full_map++;
     }
+    // maptp: the full-map arrow nearest the map's cursor, within reach
+    int hover = -1;
+    if (maptp_cursor_ok && full_map && coop_tpbuddy_can_request()) {
+        float bd = MAPTP_RADIUS * MAPTP_RADIUS;
+        int bi = -1;
+        for (int i = 0; i < n; i++) {
+            float dx = out[i].x - maptp_cursor[0], dy = out[i].y - maptp_cursor[1], d2 = dx * dx + dy * dy;
+            if (out[i].alpha > 0.3f && d2 < bd) bd = d2, bi = i;
+        }
+        if (bi >= 0) out[bi].hover = __atomic_load_n(&maptp_tip_ok, __ATOMIC_RELAXED) ? 2 : 1, hover = out[bi].pid;
+    }
+    static int last_hover = -1;
+    if (hover != last_hover) {
+        LOG("[coop] maptp: map cursor %s player %d (cursor %.1f %.1f)\n", hover >= 0 ? "on" : "off", hover >= 0 ? hover : last_hover,
+            maptp_cursor[0], maptp_cursor[1]);
+        last_hover = hover;
+    }
+    __atomic_store_n(&maptp_hover_pid, hover, __ATOMIC_RELEASE);
     maparrows_store(out, n);
 }
 
@@ -397,8 +651,118 @@ static void mapmark_poll(Cpu *c) {
     }
 }
 
+// maptp: the game's own map tooltip for the partner, as for a shrine or tower. With the cursor on the partner's star
+// stamp the game shows "Icon" (T_Name_*) and its button prompt "Select" (T_Guide_*), and a highlighted copy of the star
+// (Pa_MapIconBtn_00). While the cursor is on a player: the name panes say that player's name, the prompt says
+// "Teleport" (the game's own A icon stays beside it), and the star copy is hidden (our arrow is there). The texts are
+// set with the TextBox's own SetString (vtable +0x140, as pc_cursor.c does) and put back when the cursor leaves.
+// (2026-12-02 probe `coop maptp dump`: T_Name_00/_03 at the big label, T_Guide_00/_02 its prompt, T_Name_01 /
+// T_Guide_01 a second copy in the cursor part; all TextBox vt 0x7001d0e878, text at +0xe0.)
+extern const char *rt_tr(const char *en);  // (ui/game_options.mm: the overlay's translation, any thread)
+#define MAPTP_TEXTS 6
+static const char *const maptp_pane_names[MAPTP_TEXTS + 1] = {"T_Name_00", "T_Name_01", "T_Name_03", "T_Guide_00",
+                                                               "T_Guide_01", "T_Guide_02", "Pa_MapIconBtn_00"};
+static struct {
+    uint64_t root, pane[MAPTP_TEXTS + 1];
+    uint16_t orig[MAPTP_TEXTS][96], ours[2][64];  // (ours: the name and the prompt last written)
+    bool saved, btn_hidden;
+} mtt;
+static int maptp_utf16(const char *s, uint16_t *out, int cap) {
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n < cap - 1) {
+        uint32_t cp = *p++;
+        if (cp >= 0xc0) {
+            int more = cp >= 0xf0 ? 3 : cp >= 0xe0 ? 2 : 1;
+            cp &= 0x3f >> more;
+            while (more-- && (*p & 0xc0) == 0x80) cp = cp << 6 | (*p++ & 0x3f);
+        }
+        if (cp > 0xffff) cp = '?';
+        out[n++] = (uint16_t)cp;
+    }
+    out[n] = 0;
+    return n;
+}
+static bool maptp_text_is(uint64_t pane, const uint16_t *t) {
+    uint64_t q = LD64(pane + 0xe0);
+    if (!in_guest(q)) return false;
+    for (int i = 0; i < 96; i++) {
+        if (LD16(q + 2 * i) != t[i]) return false;
+        if (!t[i]) return true;
+    }
+    return false;
+}
+static void maptp_set_text(Cpu *c, uint64_t pane, const uint16_t *t) {
+    if (!in_guest(pane) || LD64(pane) != 0x7001d0e878ull || maptp_text_is(pane, t)) return;
+    int len = 0;
+    while (t[len]) len++;
+    Cpu saved = *c;
+    c->x[0] = pane, c->x[1] = (uintptr_t)t, c->x[2] = (uint64_t)len;
+    guest_call(c, LD64(LD64(pane) + 0x140));
+    *c = saved;
+}
+static void maptp_tooltip(Cpu *c) {
+    int pid = maptp_cursor_ok ? __atomic_load_n(&maptp_hover_pid, __ATOMIC_ACQUIRE) : -1;
+    if (!maptp_cursor_ok) {  // (the map closed: its panes may be gone; nothing is touched)
+        mtt.saved = mtt.btn_hidden = false;
+        __atomic_store_n(&maptp_tip_ok, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    uint64_t root = maptp_cursor_pane;
+    for (int d = 0; d < 20 && in_guest(root) && in_guest(LD64(root + 0x18)); d++) root = LD64(root + 0x18);
+    if (root != mtt.root) {
+        memset(&mtt, 0, sizeof mtt);
+        mtt.root = root;
+        int found = 0;
+        for (int i = 0; i <= MAPTP_TEXTS; i++) {
+            int budget = 8000;
+            mtt.pane[i] = pane_find(root, maptp_pane_names[i], 18, &budget);
+            if (i < MAPTP_TEXTS && mtt.pane[i] && LD64(mtt.pane[i]) != 0x7001d0e878ull) mtt.pane[i] = 0;
+            found += mtt.pane[i] != 0;
+        }
+        LOG("[coop] maptp: map tooltip panes: %d of %d found\n", found, MAPTP_TEXTS + 1);
+    }
+    uint64_t btn = mtt.pane[MAPTP_TEXTS];
+    if (pid < 0) {
+        if (mtt.saved) {  // (put the game's texts back where ours still show: not over a new icon's)
+            for (int i = 0; i < MAPTP_TEXTS; i++)
+                if (mtt.pane[i] && mtt.orig[i][0] && maptp_text_is(mtt.pane[i], mtt.ours[i < 3 ? 0 : 1]))
+                    maptp_set_text(c, mtt.pane[i], mtt.orig[i]);
+            mtt.saved = false;
+        }
+        if (mtt.btn_hidden && in_guest(btn)) ST8(btn + 0x58, LD8(btn + 0x58) | 1);
+        mtt.btn_hidden = false;
+        __atomic_store_n(&maptp_tip_ok, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    char name8[64] = "";
+    if (!coop_net_player_name(pid, name8, sizeof name8) || !name8[0]) snprintf(name8, sizeof name8, "P%d", pid + 1);
+    uint16_t name[64], guide[64];
+    maptp_utf16(name8, name, 64);
+    maptp_utf16(rt_tr("Teleport"), guide, 64);
+    if (!mtt.saved) {
+        for (int i = 0; i < MAPTP_TEXTS; i++) {
+            mtt.orig[i][0] = 0;
+            uint64_t q = mtt.pane[i] ? LD64(mtt.pane[i] + 0xe0) : 0;
+            if (!in_guest(q)) continue;
+            int k = 0;
+            for (; k < 95 && LD16(q + 2 * k); k++) mtt.orig[i][k] = LD16(q + 2 * k);
+            mtt.orig[i][k] = 0;
+        }
+        mtt.saved = true;
+    }
+    memcpy(mtt.ours[0], name, sizeof name), memcpy(mtt.ours[1], guide, sizeof guide);
+    int set = 0;
+    for (int i = 0; i < MAPTP_TEXTS; i++)
+        if (mtt.pane[i]) maptp_set_text(c, mtt.pane[i], i < 3 ? name : guide), set += i < 3;
+    if (in_guest(btn) && (LD8(btn + 0x58) & 1)) ST8(btn + 0x58, LD8(btn + 0x58) & ~1), mtt.btn_hidden = true;
+    __atomic_store_n(&maptp_tip_ok, set > 0, __ATOMIC_RELAXED);
+}
+
 static void mapmark_frame(Cpu *c) {
+    maptp_cursor_frame(c);
     maparrow_frame();
+    maptp_tooltip(c);
     if (!local_in_world()) { mm_primed = false; mm_known_n = 0; return; }
     if (mapmark_dev.pending) {
         mapmark_dev.pending = 0;

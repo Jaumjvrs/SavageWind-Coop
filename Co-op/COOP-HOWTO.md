@@ -4,13 +4,20 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
+**0.3.2b in one line:** a downed Link no longer floats (your own body lies on the ground; the partner's figure drops with
+it — a clean flat pose there is still being polished), and the revive timer no longer covers the FPS counter;
+items, cooked dishes and rupees your partner sends show up live in your open pause inventory; the host has a new
+**Share rupees** option; thrown weapons tumble for both players; night Stalkoblins, buried Chuchus and reloads got
+their sync fixes.
+
 ## Quick start
 
 **You need:** Windows, and a working Savage Wind set up with **your own** game files (the normal Savage Wind setup;
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version).
+1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.3.5 uses protocol 111 and will not
+   join a 0.3.4 or older room, so ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -47,6 +54,8 @@ The host's PC must be reachable from the internet on **UDP port 47000** (only th
 - On the same home network (same Wi-Fi), join with the host PC's local address, not the internet one (that one
   often does not work from inside the same network). The host sees it in Options > Co-op on the "Same Wi-Fi
   address" row (A copies it). No router port needed.
+- Both host and guest can click (or press A on) the **Room code** row in Options > Co-op or Settings > Co-op to copy
+  the room code to the clipboard.
 - Windows may warn that `Savage Wind Co-op.exe` comes from the internet ("Windows protected your PC"): click
   **More info** > **Run anyway**. It is not signed, like most free mods; its source code is on GitHub.
 - The first time, Windows may ask whether `savagewind.exe` may use the network: allow it.
@@ -68,6 +77,9 @@ Both games share one window. Player 2 loads a save in their half (their own copy
 - **Player 2 sound:** **Off** (only player 1's game makes sound), **own device** (player 2 hears everything on another
   output, e.g. headphones, chosen in the next row), or **shared speakers** (player 2's game plays quieter, without
   music, and goes silent while the two of you are close together). A change applies the next time you add player 2.
+- **One controller per player:** each player needs their own real controller. Apps that show a PlayStation pad a
+  second time as an Xbox controller (DSX, DS4Windows) are handled: that copy is ignored while the real pad is
+  connected, so one controller no longer moves two players.
 - Two games at once need a strong PC: lower the graphics settings in each half if it stutters.
 - **Up to four players:** after player 2, pick the next player's controller and press **Add player 3**, then
   **Add player 4**. With three or four players each game gets a quarter of the window (player 1 top left); with three, the
@@ -80,11 +92,31 @@ Both games share one window. Player 2 loads a save in their half (their own copy
 
 Each player plays their own copy of the game; the mod keeps the important parts in step:
 
-- Each other's Link (gear, animations, riding), enemies placed on the map (the nearer player's game runs them), time
-  of day and weather, chests and items picked up near each other, physics objects and puzzles in shrines and nearby
-  in the open world, switches, doors, Divine Beast and shrine progress, map pins and stamps (Options > Co-op > Shared map markers: Off / Pins only / All), cooked dishes you hand over.
+- Each other's Link (gear, animations, riding), enemies placed on the map (including Chuchus and night skeletons; the
+  nearer player's game runs them), time of day and weather, chests and items picked up near each other (queued if your
+  menu is open), physics objects and puzzles in shrines and nearby in the open world, switches, doors, Divine Beast and
+  shrine progress, map pins and stamps (Options > Co-op > Shared map markers: Off / Pins only / All), cooked dishes you
+  hand over.
 - Shrines and towers: when one of you opens a shrine, it opens for a partner nearby. Each rides the elevator alone,
   or both together when both stand on it.
+- **Optional Shared progression & Shared inventory** (Options > Co-op, host's choice, both **Off** by default; protocol
+  107): **Shared progression** syncs Heart Containers, Stamina Vessels and map-wide shrine/tower/Divine Beast progress;
+  **Shared inventory** syncs pickups and uses of materials, roasted/frozen food, arrows, Spirit Orbs, Korok Seeds,
+  weapons, shields, bows and armor (cooked meals still use **Give a dish**). Joining or turning these on reconciles
+  existing items, Koroks, orbs, hearts, stamina, shrines and towers to the higher count (never lowering anyone's),
+  updates stackable items live even while paused, and shows the right-side pickup popup on live gains.
+- **Campfire / bed rest** (Options > Co-op, host's choice; protocol 107): **Vote (all players)** (default) prompts
+  partners for 15 seconds (**Hold D-Pad Down**) before advancing time together; **Host only** lets only the host rest.
+- **Shared cutscenes** (Options > Co-op, host's choice): **On**, story cutscenes play for every player nearby at once;
+  **Off**, each player sees their own. Meeting Sidon and the Test of Strength intro are always each player's own.
+- **Player damage** (Options > Co-op, host's choice): **On**, players can hurt each other with weapons, arrows and
+  bombs (never down to 0 hearts); **Off**, they can't.
+- **Lynels:** the Ploymus Mountain Lynel and the Coliseum Ruins Lynel are the same Lynel for everyone (at the
+  Coliseum, the host's Lynel is used). Wild horses are each player's own; the horse you ride is shown to the others.
+- **HUD scaling** (Options > Co-op > **Your player**, or pause menu > System > Options > **Gameplay**; each player
+  sets their own, also in split screen):
+  **HUD size** goes up to **200%**; **HUD elements** sizes each part on its own, 50–200% of HUD size (**Hearts**,
+  **Stamina**, **Minimap**, **D-pad & abilities**, **Sensors & weather**, **Action prompts**), and can hide parts.
 
 ## Voice chat (optional)
 
@@ -92,11 +124,14 @@ Off by default. Turn it on in Options > Co-op > **Voice chat** (each player choo
 off neither hears nor sends anything, and no microphone is opened).
 - **Push to talk** (default): hold **V** on the keyboard, or on a controller the Capture / Share / Mute button, or
   L3 + Minus together. **Open mic**: sends only while you make sound.
-- **Range**: 15, 30 (default), 60 m or Everywhere. A voice is full volume close by, quieter further away and silent
-  beyond the range (or in another area, unless Everywhere). **Volume** and **Microphone** are in the same section.
+- **Voice range** (host's choice, synced to everyone): 15, 30 (default), 60 m or Everywhere. A voice is full volume
+  close by, quieter further away and silent beyond the range (or in another area, unless Everywhere).
+- **Normalize quiet mics** (on by default): boosts quiet microphones while avoiding background room noise. **Volume**
+  and **Microphone** are in the same section.
 - A speaker icon shows next to the name of whoever is talking; "Talking" shows bottom-left while you talk.
 - Split screen: only player 1's microphone and speakers are used (you are in the same room).
-- Nothing is recorded or saved. This came with co-op protocol 105: every player needs the new version.
+- Nothing is recorded or saved. This came with co-op protocol 105 (host range & mic normalization in protocol 107):
+  every player needs the same version.
 
 ## Known limits
 
@@ -107,20 +142,29 @@ off neither hears nor sends anything, and no microphone is opened).
 - Everyone in a room is trusted: a player in your room can change shared things in your game (items, progress).
   Only play with people you know.
 
-## Mods (Savage Wind's Mods tab, or SWMM)
+## Mods (SWMM+ or Savage Wind's Mods tab)
 
-Mods work in co-op, whether you installed them with Savage Wind's own **Mods** tab (Savage Wind 0.7.0 and newer) or
-with SWMM (Savage Wind Mod Manager). Start the game with `Savage Wind Co-op.exe` as usual, **not** with SWMM's Play
-button, and don't point SWMM at the co-op exe. The co-op starter reads the mods that are switched on (in the Mods
-tab's order) and SWMM's mod folder, and builds the co-op files on top of them. When you add, remove, reorder or
-update a mod, the next start runs the short setup again. If a file is in both, SWMM's version wins over the Mods tab's.
-- Each player picks their own look in Options > Co-op > "Your look": **Link** or **Mod look** (what your SWMM
-  mods give Link, e.g. Linkle). It applies at the next start. So one player can be Linkle and the other Link, also in
-  split screen (each player has their own choice).
-- The other players see your mod look only if they have the same mod installed; without it they see you as Link.
+Mods work in co-op, whether you install them with **SWMM+** (`Revivedx/SWMMPlus`) or with Savage Wind's own **Mods**
+tab (Savage Wind 0.7.0 and newer):
+- **With SWMM+:** keep SWMM+ pointed at your normal `Savage Wind\savagewind.exe`, enable and deploy your mods in
+  SWMM+, and launch `Savage Wind Co-op.exe` as usual. Co-op detects SWMM+'s deployed mods automatically, builds the
+  co-op files on top of them, and lists them under **Settings > Mods > From SWMM+** (where you can also toggle **Load
+  SWMM+'s mods** on or off). Launching `Savage Wind Co-op.exe` directly from SWMM+ also works.
+- **With Savage Wind's Mods tab (or legacy SWMM):** the co-op starter reads the mods that are switched on (in the Mods
+  tab's order) and builds the co-op files on top of them. When you add, remove, reorder or update a mod, the next start
+  runs the short setup again. If a file is in both, SWMM+'s version wins over the Mods tab's.
+- Each player picks their own look in Options > Co-op > "Your look": **Link** or one of the mod looks your installed mods
+  provide (e.g. **Linkle**, **Zelda**). It applies at the next start. So one player can be Linkle and the other Zelda, also
+  in split screen (each player has their own choice).
+- Options you ticked for a mod in SWMM+ (for example Linkle's **Umbrella Glider**) come with that mod's look. If you
+  change them, the next start runs the setup again.
+- Each look keeps its **own animations and its own voice**: the partner's figure moves and sounds like their character, not
+  like yours (the voice is played from their character's voice bank, quieter with distance).
+- The other players see your mod look only if they have that look's mod installed; without it they see you as Link.
 - This came with co-op protocol 104: every player needs the new version.
 - Mods that change the world or items should be the same on every PC, or things can differ between players.
-- To play co-op without your mods, turn them off in the Mods tab / SWMM, or set `SAVAGEWIND_COOP_MODS=0`.
+- To play co-op without your mods, turn off **Load SWMM+'s mods** in **Settings > Mods**, turn them off in SWMM+ / the
+  Mods tab, or set `SAVAGEWIND_COOP_MODS=0`.
 - A Linkle-style mod without trousers: the other players now see her legs and shorts (before, the legs vanished).
 
 ## Off switches
@@ -133,13 +177,29 @@ Enemy life: enemies have the game's normal life by default. For a harder game wi
 them more life for each extra player in Options > Co-op > "Enemy life"; the others use the host's choice.
 
 When a player dies (Options > Co-op > "When a player dies", the host's choice counts for everyone):
-- **Game Over** (default): the normal Game Over; after it you come back next to your partner.
-- **Revive window**: a player who dies on land stays down for 30 seconds; the name above them shows
-  "hold A" and the seconds left. Walk up to them and hold A for about 1.5 seconds: they get up with 3 hearts. If
-  nobody does it in time, or the death can't be revived (drowning, lava, falling into the abyss, no partner
-  nearby), everyone dies. Deaths from enemy hits and falls can be revived.
+- **Game Over** (default): the normal Game Over; after it you respawn according to **Respawn after Game Over**.
+- **Revive window (all die)**: a player who dies on land stays down for 30 seconds; an **`[A] Revive`** badge appears
+  above them. Walk up to them and hold A for about 1.5 seconds (a green stamina-style ring fills around the badge):
+  they get up with 3 hearts. If nobody revives them in time, or the death can't be revived (drowning, lava, falling into
+  the abyss, no partner nearby), everyone dies. Deaths from enemy hits and falls can be revived.
+- **Revive window (solo)** (protocol 106): same 30-second revive window, except if time runs out or the death can't be
+  revived, **only that player gets Game Over** while everyone else keeps playing.
 - **Shared fate**: when one player dies, everyone dies.
-This came with co-op protocol 103: every player needs the new version.
+- **Respawn after Game Over** (host's choice, protocol 106): **Partner's location** (default), **Death location**, or
+  **Last save point**. If reloading an older save rolls back shrines, towers or Koroks earned in the current session,
+  co-op automatically restores them.
+- **Revive countdown** (Top right [default] / Top left / Off) shows a corner countdown timer while you or a partner are
+  downed; **Partner arrow** (Off [default] / When downed / Always) points toward an off-screen partner.
+- **Teleport to partner** (Options > Co-op > "Teleport to partner", switched on or off in the same list): takes you next
+  to the nearest other player who is in the same area and standing on the ground. In the pause menu choose
+  **Teleport to partner > Go**, then close the menu; or open the **map**, put the cursor on a partner's arrow (the map's
+  own label shows their name and "Teleport") and press **A**, like picking a shrine or tower. It works at
+  any distance in the open world: a far trip (over about 1 km) travels like the game's own fast travel (loading
+  screen) to the shrine or tower nearest your partner, then jumps the last bit. It refuses with a short
+  message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
+  on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
+  and progress.
+Every player in a room needs the same co-op protocol (currently **111**).
 
 ## Problems
 

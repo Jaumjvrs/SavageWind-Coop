@@ -142,6 +142,101 @@ void rt_paths_init(void) {
 
 const char *rt_data_root(void) { return g_root; }
 
+#ifdef _WIN32
+static bool upscalers_fallback_on(void) {
+    wchar_t v[8];
+    DWORD n = GetEnvironmentVariableW(L"SAVAGEWIND_COOP_UPSCALERS", v, (DWORD)(sizeof v / sizeof *v));
+    return !(n == 1 && v[0] == L'0');
+}
+
+static void trim_trailing_sep(wchar_t *s) {
+    size_t len = wcslen(s);
+    while (len > 1 && (s[len - 1] == L'\\' || s[len - 1] == L'/')) {
+        if (len == 3 && s[1] == L':') break;
+        s[--len] = 0;
+    }
+}
+
+static bool win_is_dir(const wchar_t *p) {
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static bool win_parent_dir(const wchar_t *in, int levels, wchar_t *out, size_t cap) {
+    if (wcslen(in) >= cap) return false;
+    wcscpy(out, in);
+    trim_trailing_sep(out);
+    for (int i = 0; i < levels; i++) {
+        wchar_t *s = wcsrchr(out, L'\\'), *f = wcsrchr(out, L'/');
+        if (f > s) s = f;
+        if (!s || s == out) return false;
+        *s = 0;
+    }
+    return out[0] != 0;
+}
+
+static bool win_has_extracted(const wchar_t *dir) {
+    wchar_t p[MAX_PATH + 32];
+    int n = _snwprintf(p, sizeof p / sizeof *p, L"%ls\\extracted", dir);
+    return n > 0 && (size_t)n < sizeof p / sizeof *p && win_is_dir(p);
+}
+
+static void add_dll_dir(wchar_t dirs[4][MAX_PATH], int *nd, const wchar_t *cand) {
+    if (*nd >= 4 || !cand || !cand[0] || wcslen(cand) >= MAX_PATH) return;
+    wchar_t clean[MAX_PATH];
+    wcscpy(clean, cand);
+    trim_trailing_sep(clean);
+    if (!clean[0]) return;
+    for (int i = 0; i < *nd; i++)
+        if (!_wcsicmp(dirs[i], clean)) return;
+    wcscpy(dirs[(*nd)++], clean);
+}
+
+bool rt_win_dll_dir(int index, wchar_t *out, size_t cap) {
+    if (index < 0 || !out || !cap) return false;
+    wchar_t dirs[4][MAX_PATH];
+    int nd = 0;
+    wchar_t exe[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!len || len >= MAX_PATH) return false;
+    while (len && exe[len - 1] != L'\\' && exe[len - 1] != L'/') len--;
+    exe[len ? len - 1 : 0] = 0;
+    add_dll_dir(dirs, &nd, exe);
+    if (upscalers_fallback_on()) {
+        wchar_t envdir[MAX_PATH];
+        DWORD elen = GetEnvironmentVariableW(L"SAVAGEWIND_DLL_DIR", envdir, MAX_PATH);
+        if (elen > 0 && elen < MAX_PATH && win_is_dir(envdir)) add_dll_dir(dirs, &nd, envdir);
+        wchar_t p1[MAX_PATH], p3[MAX_PATH];
+        if (win_parent_dir(exe, 1, p1, MAX_PATH) && win_has_extracted(p1)) add_dll_dir(dirs, &nd, p1);
+        if (win_parent_dir(exe, 3, p3, MAX_PATH) && win_has_extracted(p3)) add_dll_dir(dirs, &nd, p3);
+    }
+    if (index >= nd) return false;
+    if (wcslen(dirs[index]) >= cap) return false;
+    wcscpy(out, dirs[index]);
+    return true;
+}
+
+bool rt_win_find_dll(const wchar_t *file, wchar_t *out, size_t cap, wchar_t *dir_out, size_t dir_cap) {
+    if (!file || !file[0] || !out || !cap) return false;
+    wchar_t dir[MAX_PATH], cand[MAX_PATH + 64];
+    for (int i = 0; rt_win_dll_dir(i, dir, MAX_PATH); i++) {
+        int n = _snwprintf(cand, sizeof cand / sizeof *cand, L"%ls\\%ls", dir, file);
+        if (n <= 0 || (size_t)n >= sizeof cand / sizeof *cand) continue;
+        DWORD a = GetFileAttributesW(cand);
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+            if ((size_t)n >= cap) return false;
+            wcscpy(out, cand);
+            if (dir_out && dir_cap) {
+                if (wcslen(dir) >= dir_cap) return false;
+                wcscpy(dir_out, dir);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     char c[4][1100] = {{0}};
     if (name) {
@@ -154,6 +249,45 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     }
     for (int i = 0; i < 4; i++)
         if (c[i][0] && exists(c[i])) return (size_t)snprintf(out, n, "%s", c[i]) < n;  // (as is: a venv python must stay a link)
+#ifdef _WIN32
+    if (name) {
+        wchar_t wdir[MAX_PATH];
+        for (int i = 1; rt_win_dll_dir(i, wdir, MAX_PATH); i++) {
+            char udir[1024], p[1100];
+            if (WideCharToMultiByte(CP_UTF8, 0, wdir, -1, udir, (int)sizeof udir, NULL, NULL) <= 0) continue;
+            snprintf(p, sizeof p, "%s\\%s", udir, name);
+            if (exists(p)) return (size_t)snprintf(out, n, "%s", p) < n;
+        }
+    }
+#elif defined(__linux__)
+    if (name) {
+        const char *off = getenv("SAVAGEWIND_COOP_UPSCALERS");
+        if (!off || strcmp(off, "0")) {
+            char dirs[3][1024] = {{0}};
+            int nd = 0;
+            const char *envdir = getenv("SAVAGEWIND_DLL_DIR");
+            if (envdir && *envdir && is_dir(envdir)) snprintf(dirs[nd++], sizeof dirs[0], "%s", envdir);
+            if (g_exe_dir[0]) {
+                char p1[1024], ext[1100];
+                snprintf(p1, sizeof p1, "%s", g_exe_dir);
+                char *sl = strrchr(p1, '/');
+                if (sl && sl != p1) {
+                    *sl = 0;
+                    snprintf(ext, sizeof ext, "%s/extracted", p1);
+                    if (is_dir(ext)) snprintf(dirs[nd++], sizeof dirs[0], "%s", p1);
+                }
+            }
+            const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+            if (xdg && *xdg == '/') snprintf(dirs[nd++], sizeof dirs[0], "%s/savagewind", xdg);
+            else if (home && *home) snprintf(dirs[nd++], sizeof dirs[0], "%s/.local/share/savagewind", home);
+            for (int i = 0; i < nd; i++) {
+                char p[1100];
+                snprintf(p, sizeof p, "%s/%s", dirs[i], name);
+                if (exists(p)) return (size_t)snprintf(out, n, "%s", p) < n;
+            }
+        }
+    }
+#endif
     return false;
 }
 

@@ -46,11 +46,29 @@ Settings g_settings = {
     .coop_sharemarks = 2,
     .coop_enemyhp = 0,
     .coop_revive = 0,
+    .coop_respawn = 0,
+    .coop_revive_hud = 1,
+    .coop_partner_arrow = 0,
+    .coop_name_size = 1,
+    .coop_arrow_size = 1,
+    .coop_arrow_outline = 0,
+    .coop_arrow_dist = 1,
+    .coop_arrow_head = 0,
+    .coop_tpbuddy = 1,
+    .coop_outline = 0,
+    .coop_outline_width = 1,
     .coop_upnp = 1,
     .coop_voice = false,
     .coop_voice_mode = 0,
     .coop_voice_range = 1,
     .coop_voice_volume = 100,
+    .coop_voice_agc = true,
+    .coop_rest_mode = 0,
+    .coop_share_prog = false,
+    .coop_share_inv = false,
+    .coop_share_rupees = false,
+    .coop_shared_story = true,
+    .coop_player_damage = true,
     .split_pad = 1,
     .split_map_zoom = 1,
     .fullscreen = false,
@@ -130,6 +148,12 @@ Settings g_settings = {
     .hdr_clip_nits = 0,    // (legacy: the final cap is hdr_peak_nits)
     .fov = 100,
     .hud_size = 100,
+    .hud_size_hearts = 100,
+    .hud_size_stamina = 100,
+    .hud_size_minimap = 100,
+    .hud_size_dpad = 100,
+    .hud_size_sensors = 100,
+    .hud_size_prompts = 100,
     .text_size = 100,
     .menu_speed = 100,
     .menu_text_size = 100,
@@ -692,6 +716,12 @@ void settings_load(void) {
         else if (!strcmp(key, "hud_hide_sensors")) g_settings.hud_hide_sensors = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_enemy_bars")) g_settings.hud_hide_enemy_bars = atoi(val) != 0;
         else if (!strcmp(key, "hud_hide_prompts")) g_settings.hud_hide_prompts = atoi(val) != 0;
+        else if (!strcmp(key, "hud_size_hearts")) g_settings.hud_size_hearts = atoi(val);
+        else if (!strcmp(key, "hud_size_stamina")) g_settings.hud_size_stamina = atoi(val);
+        else if (!strcmp(key, "hud_size_minimap")) g_settings.hud_size_minimap = atoi(val);
+        else if (!strcmp(key, "hud_size_dpad")) g_settings.hud_size_dpad = atoi(val);
+        else if (!strcmp(key, "hud_size_sensors")) g_settings.hud_size_sensors = atoi(val);
+        else if (!strcmp(key, "hud_size_prompts")) g_settings.hud_size_prompts = atoi(val);
         else if (!strcmp(key, "menu_speed")) g_settings.menu_speed = atoi(val);  // (percent)
         else if (!strcmp(key, "handheld_setup")) g_settings.handheld_setup = atoi(val) != 0;
         else if (!strcmp(key, "draw_distance")) {
@@ -825,15 +855,33 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_sharemarks")) g_settings.coop_sharemarks = atoi(val) == 0 ? 0 : 2;
         else if (!strcmp(key, "coop_marks")) g_settings.coop_sharemarks = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 2;
         else if (!strcmp(key, "coop_enemyhp")) g_settings.coop_enemyhp = atoi(val) >= 0 && atoi(val) <= 400 ? atoi(val) : 0;
-        else if (!strcmp(key, "coop_look")) g_settings.coop_look = atoi(val) == 1;
-        else if (!strcmp(key, "coop_revive")) g_settings.coop_revive = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_look")) { int v = atoi(val); g_settings.coop_look = v >= 0 && v <= 15 ? v : 0; }
+        else if (!strcmp(key, "coop_revive")) g_settings.coop_revive = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_respawn")) g_settings.coop_respawn = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_revive_hud")) g_settings.coop_revive_hud = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
+        else if (!strcmp(key, "coop_partner_arrow")) g_settings.coop_partner_arrow = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_name_size")) g_settings.coop_name_size = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
+        else if (!strcmp(key, "coop_arrow_outline")) g_settings.coop_arrow_outline = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_arrow_dist")) g_settings.coop_arrow_dist = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
+        else if (!strcmp(key, "coop_arrow_head")) g_settings.coop_arrow_head = atoi(val) != 0;
+        else if (!strcmp(key, "coop_arrow_size")) g_settings.coop_arrow_size = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
+        else if (!strcmp(key, "coop_tpbuddy")) g_settings.coop_tpbuddy = atoi(val) != 0;
+        else if (!strcmp(key, "coop_outline")) g_settings.coop_outline = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strcmp(key, "coop_outline_width")) g_settings.coop_outline_width = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 1;
         else if (!strcmp(key, "coop_upnp")) g_settings.coop_upnp = atoi(val) != 0;
         else if (!strcmp(key, "coop_voice")) g_settings.coop_voice = atoi(val) != 0;
         else if (!strcmp(key, "coop_voice_mode")) g_settings.coop_voice_mode = atoi(val) == 1 ? 1 : 0;
         else if (!strcmp(key, "coop_voice_range")) g_settings.coop_voice_range = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 1;
         else if (!strcmp(key, "coop_voice_volume")) { int v = atoi(val); g_settings.coop_voice_volume = v >= 0 && v <= 200 ? v : 100; }
+        else if (!strcmp(key, "coop_voice_agc")) g_settings.coop_voice_agc = atoi(val) != 0;
         else if (!strcmp(key, "coop_voice_mic"))
             snprintf(g_settings.coop_voice_mic, sizeof g_settings.coop_voice_mic, "%s", val);
+        else if (!strcmp(key, "coop_rest_mode")) g_settings.coop_rest_mode = atoi(val) == 1 ? 1 : 0;
+        else if (!strcmp(key, "coop_share_prog")) g_settings.coop_share_prog = atoi(val) != 0;
+        else if (!strcmp(key, "coop_share_inv")) g_settings.coop_share_inv = atoi(val) != 0;
+        else if (!strcmp(key, "coop_share_rupees")) g_settings.coop_share_rupees = atoi(val) != 0;
+        else if (!strcmp(key, "coop_shared_story")) g_settings.coop_shared_story = atoi(val) != 0;
+        else if (!strcmp(key, "coop_player_damage")) g_settings.coop_player_damage = atoi(val) != 0;
         else if (!strcmp(key, "coop_tint")) g_settings.coop_tint = atoi(val) >= 0 && atoi(val) < 8 ? atoi(val) : 0;
         else if (!strcmp(key, "split_audio")) g_settings.split_audio = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "split_layout")) g_settings.split_layout = atoi(val) == 1;
@@ -896,7 +944,13 @@ void settings_load(void) {
     if (!(g_settings.motion_sens_y >= 0.5f && g_settings.motion_sens_y <= 2.0f)) g_settings.motion_sens_y = 1.0f;
     if (g_settings.motion_source < 0 || g_settings.motion_source >= MOTION_SOURCE_COUNT) g_settings.motion_source = MOTION_SOURCE_AUTO;
     if (g_settings.fov < 50 || g_settings.fov > 200) g_settings.fov = 100;
-    if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 150)) g_settings.hud_size = 100;
+    if (g_settings.hud_size != 0 && (g_settings.hud_size < 50 || g_settings.hud_size > 200)) g_settings.hud_size = 100;
+    if (g_settings.hud_size_hearts < 50 || g_settings.hud_size_hearts > 200) g_settings.hud_size_hearts = 100;
+    if (g_settings.hud_size_stamina < 50 || g_settings.hud_size_stamina > 200) g_settings.hud_size_stamina = 100;
+    if (g_settings.hud_size_minimap < 50 || g_settings.hud_size_minimap > 200) g_settings.hud_size_minimap = 100;
+    if (g_settings.hud_size_dpad < 50 || g_settings.hud_size_dpad > 200) g_settings.hud_size_dpad = 100;
+    if (g_settings.hud_size_sensors < 50 || g_settings.hud_size_sensors > 200) g_settings.hud_size_sensors = 100;
+    if (g_settings.hud_size_prompts < 50 || g_settings.hud_size_prompts > 200) g_settings.hud_size_prompts = 100;
     if (g_settings.text_size < 85 || g_settings.text_size > 150) g_settings.text_size = 100;
     if (g_settings.menu_speed < 70 || g_settings.menu_speed > 300) g_settings.menu_speed = 100;
 #define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
@@ -1083,6 +1137,12 @@ bool settings_save_to(const char *path) {
     fprintf(f, "hud_hide_sensors = %d\n", g_settings.hud_hide_sensors ? 1 : 0);
     fprintf(f, "hud_hide_enemy_bars = %d\n", g_settings.hud_hide_enemy_bars ? 1 : 0);
     fprintf(f, "hud_hide_prompts = %d\n", g_settings.hud_hide_prompts ? 1 : 0);
+    fprintf(f, "hud_size_hearts = %d\n", g_settings.hud_size_hearts);
+    fprintf(f, "hud_size_stamina = %d\n", g_settings.hud_size_stamina);
+    fprintf(f, "hud_size_minimap = %d\n", g_settings.hud_size_minimap);
+    fprintf(f, "hud_size_dpad = %d\n", g_settings.hud_size_dpad);
+    fprintf(f, "hud_size_sensors = %d\n", g_settings.hud_size_sensors);
+    fprintf(f, "hud_size_prompts = %d\n", g_settings.hud_size_prompts);
     fprintf(f, "menu_speed = %d\n", g_settings.menu_speed);
     if (g_settings.handheld_setup) fprintf(f, "handheld_setup = 1\n");
     int dd = g_settings.draw_distance;
@@ -1168,13 +1228,31 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_marks = %d\n", g_settings.coop_sharemarks);
     fprintf(f, "coop_enemyhp = %d\n", g_settings.coop_enemyhp);
     fprintf(f, "coop_revive = %d\n", g_settings.coop_revive);
+    fprintf(f, "coop_respawn = %d\n", g_settings.coop_respawn);
+    fprintf(f, "coop_revive_hud = %d\n", g_settings.coop_revive_hud);
+    fprintf(f, "coop_partner_arrow = %d\n", g_settings.coop_partner_arrow);
+    fprintf(f, "coop_name_size = %d\n", g_settings.coop_name_size);
+    fprintf(f, "coop_arrow_size = %d\n", g_settings.coop_arrow_size);
+    fprintf(f, "coop_arrow_outline = %d\n", g_settings.coop_arrow_outline);
+    fprintf(f, "coop_arrow_dist = %d\n", g_settings.coop_arrow_dist);
+    fprintf(f, "coop_arrow_head = %d\n", g_settings.coop_arrow_head ? 1 : 0);
+    fprintf(f, "coop_tpbuddy = %d\n", g_settings.coop_tpbuddy ? 1 : 0);
+    fprintf(f, "coop_outline = %d\n", g_settings.coop_outline);
+    fprintf(f, "coop_outline_width = %d\n", g_settings.coop_outline_width);
     fprintf(f, "coop_look = %d\n", g_settings.coop_look);
     fprintf(f, "coop_upnp = %d\n", g_settings.coop_upnp ? 1 : 0);
     fprintf(f, "coop_voice = %d\n", g_settings.coop_voice ? 1 : 0);
     fprintf(f, "coop_voice_mode = %d\n", g_settings.coop_voice_mode);
     fprintf(f, "coop_voice_range = %d\n", g_settings.coop_voice_range);
     fprintf(f, "coop_voice_volume = %d\n", g_settings.coop_voice_volume);
+    fprintf(f, "coop_voice_agc = %d\n", g_settings.coop_voice_agc ? 1 : 0);
     if (g_settings.coop_voice_mic[0]) fprintf(f, "coop_voice_mic = %s\n", g_settings.coop_voice_mic);
+    fprintf(f, "coop_rest_mode = %d\n", g_settings.coop_rest_mode);
+    fprintf(f, "coop_share_prog = %d\n", g_settings.coop_share_prog ? 1 : 0);
+    fprintf(f, "coop_share_inv = %d\n", g_settings.coop_share_inv ? 1 : 0);
+    fprintf(f, "coop_share_rupees = %d\n", g_settings.coop_share_rupees ? 1 : 0);
+    fprintf(f, "coop_shared_story = %d\n", g_settings.coop_shared_story ? 1 : 0);
+    fprintf(f, "coop_player_damage = %d\n", g_settings.coop_player_damage ? 1 : 0);
     fprintf(f, "split_audio = %d\n", g_settings.split_audio);
     fprintf(f, "split_layout = %d\nsplit_pad = %d\n", g_settings.split_layout, g_settings.split_pad);
     fprintf(f, "split_map_zoom = %d\n", g_settings.split_map_zoom);

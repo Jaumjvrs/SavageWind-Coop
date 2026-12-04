@@ -592,7 +592,13 @@ extern "C" bool coop_banner_draw(ImDrawList *dl, ImVec2 ds, float s, ImFont *fon
             }
         }
     }
-    // the players: a dot with the way they face, and the name (in a shrine or a Divine Beast: hollow, where they went in)
+    // the players: a dot with the way they face, and the name (in a shrine or a Divine Beast: hollow, where they went in).
+    // Players standing together would print their names on one spot ("Plaμm 2"): a name that would overlap one already
+    // drawn moves down a line (SAVAGEWIND_COOP_MAPLABELSTACK=0: off).
+    static int stack_on = -1;
+    if (stack_on < 0) { const char *e = getenv("SAVAGEWIND_COOP_MAPLABELSTACK"); stack_on = !(e && !strcmp(e, "0")); }
+    ImVec2 lab_a[SPLIT_HUD_PLAYERS], lab_b[SPLIT_HUD_PLAYERS];
+    int nlab = 0;
     for (int i = SPLIT_HUD_PLAYERS - 1; i >= 0; i--) {
         if (!live[i] || !g_seen[i].field_known) continue;
         bool out = p[i].where != SPLIT_WHERE_FIELD;
@@ -614,7 +620,18 @@ extern "C" bool coop_banner_draw(ImDrawList *dl, ImVec2 ds, float s, ImFont *fon
         }
         float fs = 22 * s;
         ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, p[i].name);
-        text_shadow(dl, font, fs, ImVec2(c.x - ts.x * 0.5f, c.y + r + 6 * s), IM_COL32(255, 255, 255, 240), p[i].name);
+        ImVec2 at(c.x - ts.x * 0.5f, c.y + r + 6 * s);
+        if (stack_on) {
+            for (int tries = 0; tries < SPLIT_HUD_PLAYERS; tries++) {
+                bool hit = false;
+                for (int k = 0; k < nlab && !hit; k++)
+                    hit = at.x < lab_b[k].x && at.x + ts.x > lab_a[k].x && at.y < lab_b[k].y && at.y + ts.y > lab_a[k].y;
+                if (!hit) break;
+                at.y += ts.y + 2 * s;
+            }
+            lab_a[nlab] = at, lab_b[nlab] = ImVec2(at.x + ts.x, at.y + ts.y), nlab++;
+        }
+        text_shadow(dl, font, fs, at, IM_COL32(255, 255, 255, 240), p[i].name);
     }
     dl->PopClipRect();
 

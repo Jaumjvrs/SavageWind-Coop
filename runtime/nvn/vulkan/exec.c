@@ -1541,6 +1541,18 @@ static float hud_anchor_now(float c, float edge, int axis) {
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
+static float hud_elem_mul(void) {
+    if (!hud_elem_enabled()) return 1.0f;
+    switch (hud_elem_of(hud_scope.kind)) {
+    case HUD_ELEM_HEARTS:  return (float)g_settings.hud_size_hearts / 100.0f;
+    case HUD_ELEM_STAMINA: return (float)g_settings.hud_size_stamina / 100.0f;
+    case HUD_ELEM_MINIMAP: return (float)g_settings.hud_size_minimap / 100.0f;
+    case HUD_ELEM_DPAD:    return (float)g_settings.hud_size_dpad / 100.0f;
+    case HUD_ELEM_SENSORS: return (float)g_settings.hud_size_sensors / 100.0f;
+    case HUD_ELEM_PROMPTS: return (float)g_settings.hud_size_prompts / 100.0f;
+    default:               return 1.0f;
+    }
+}
 #define HUD_DYNAMIC_HOLD_NS 5000000000ull
 static float hud_scale_now(void) {
     hud_frame_update();
@@ -1548,6 +1560,7 @@ static float hud_scale_now(void) {
     if (ts != 1) return ts;
     if (hud_native_layout()) return 1;
     if (!(hud_owned() || !(hud_event || hud_event_dialogue || hud_menu || hud_title || hud_loading))) return 1;
+    float mul = hud_elem_mul();
     if (g_settings.dynamic_hud) {
         // The quick selector the full-pouch replacement opens (runtime/quick_replace.c) shows as the D-pad's own does:
         // hidden as exploring HUD, its row of weapons was missing under the incoming item's card
@@ -1557,14 +1570,14 @@ static float hud_scale_now(void) {
         // (runtime/camera_stealth.c, runtime/hle/input.c input_aiming)
         extern bool rt_camera_rune_active(void), input_aiming(void);
         if (quick_replace_active() || rt_camera_rune_active() || input_aiming())
-            return (float)(g_settings.hud_size ? g_settings.hud_size : 100) / 100;
+            return (float)(g_settings.hud_size ? g_settings.hud_size : 100) / 100 * mul;
         extern uint64_t rt_link_damage_ns(void);
         uint64_t dmg = rt_link_damage_ns();
         uint64_t now = plat_now_ns();
         if (!dmg || now < dmg || now - dmg >= HUD_DYNAMIC_HOLD_NS) return 0;
-        return (float)(g_settings.hud_size ? g_settings.hud_size : 100) / 100;
+        return (float)(g_settings.hud_size ? g_settings.hud_size : 100) / 100 * mul;
     }
-    return (float)g_settings.hud_size / 100;
+    return (float)g_settings.hud_size / 100 * mul;
 }
 // HUD edge placement follows the recorded layout owner.
 static int hud_edges_now(float shape) {
@@ -2633,15 +2646,21 @@ static VkRect2D scissor_rect(void) {
         double gw = w / ps.sx, gh = h / ps.sy;
         float mx = (float)((x + sw / 2.0) / gw * 2 - 1), my = (float)((y + sh / 2.0) / gh * 2 - 1);
         if (!hud_context_native(shape, mx, -my, 1 / fmaxf(shape, 1), fminf(shape, 1)) &&
-            sw < gw * 0.9 && sh < gh * 0.9 && !(hud_quick && fabsf(mx) < 0.72f && fabsf(my) < 0.6f)) {
+            !(sw >= gw * 0.9 && sh >= gh * 0.9) && !(hud_quick && fabsf(mx) < 0.72f && fabsf(my) < 0.6f)) {
             double px = x, py = y, pw = sw, ph = sh;
+            double ex = gw / 2 / fmax(shape, 1), ey = gh / 2 * fmin(shape, 1);
             if (talk_scale_now() != 1) {
-                double ax = gw / 2, ay = gh / 2 + gh / 2 * fmin(shape, 1);
-                px = ax + (px - ax) * hud_s; pw *= hud_s;
-                py = ay + (py - ay) * hud_s; ph *= hud_s;
+                double ax = gw / 2, ay = gh / 2 + ey;
+                if (sw < gw * 0.9) { px = ax + (px - ax) * hud_s; pw *= hud_s; }
+                if (sh < gh * 0.9) { py = ay + (py - ay) * hud_s; ph *= hud_s; }
+            } else if (hud_scope.kind & HUD_GROUP) {
+                double ax = gw / 2 + hud_group_ax(hud_scope.kind) * ex;
+                double ay = gh / 2 - hud_group_ay(hud_scope.kind) * ey;  // (pixel Y is down; NDC Y is up)
+                if (sw < gw * 0.9) { px = ax + (px - ax) * hud_s; pw *= hud_s; }
+                if (sh < gh * 0.9) { py = ay + (py - ay) * hud_s; ph *= hud_s; }
             } else {
-                hud_scale_span(&px, &pw, gw / 2, gw / 2 / fmax(shape, 1), hud_s);
-                hud_scale_span(&py, &ph, gh / 2, gh / 2 * fmin(shape, 1), hud_s);
+                if (sw < gw * 0.9) hud_scale_span(&px, &pw, gw / 2, ex, hud_s);
+                if (sh < gh * 0.9) hud_scale_span(&py, &ph, gh / 2, ey, hud_s);
             }
             x = (int)floor(px), y = (int)floor(py);
             sw = (int)ceil(px + pw) - x, sh = (int)ceil(py + ph) - y;
@@ -7409,6 +7428,8 @@ static void hdr_make_tonemap_prog(Prog *pr);
 static void save_view_png(TexBackend *b, VkImageView src, const char *path);
 static void fg_draw(Prog *pr, CmdRec *r);  // (frame generation, below: the camera, the depth, the HUD-less image)
 static void fg_before_draw(void);
+static bool outline_wanted(void);  // (player outline, below: coop/outline.inc's capsules)
+static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend *b);
 static bool freecam_hud_drop(Prog *pr, CmdRec *r);
 
 // SAVAGEWIND_ANISO_ALL=<presented frame>: from then on every texture takes Video > Anisotropic filtering's override,
@@ -10857,8 +10878,8 @@ static VkPipelineLayout post_layout;
 static VkDescriptorSetLayout post_set_layout;
 
 static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
-    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[16];
-    for (int i = 0; i < 16; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
+    static struct { const char *fs; VkFormat f; VkPipeline p; } cache[24];
+    for (int i = 0; i < 24; i++) if (cache[i].p && cache[i].fs == fs && cache[i].f == fmt) return cache[i].p;
     if (!post_layout) {
         VkDescriptorSetLayoutBinding b[3];
         for (uint32_t i = 0; i < 3; i++)
@@ -10897,7 +10918,7 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = post_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 16; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
+    for (int i = 0; i < 24; i++) if (!cache[i].p) { cache[i].fs = fs; cache[i].f = fmt; cache[i].p = p; break; }
     return p;
 }
 
@@ -10905,7 +10926,7 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // output, 3, 4: FSR EASU / RCAS of the presented image; 5, 6: FSR EASU / RCAS of the 3D scene, 7: its CAS
 // sharpening (scene_post), 32: its colour grading, 33: the map background before cursor UI, 34: its DLSS output,
 // 35: DLSS's motion vectors (dlss_scene).
-enum { POST_IMAGES = 36 };  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
+enum { POST_IMAGES = 39 };  // (36 / 37 / 38: the outline's capsules, mask and result)  // (mvec: 8 the object vectors, 9 the debug view, 10 the motion vectors, 11 / 12 TAA's
                             //  history; FSR 3: 13 its output, 14 the depth, 15 the reactive mask; 16-31 TAA: mvec_taa)
 static TexBackend *post_image_ex(int i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags extra);
 static TexBackend *post_image(int i, uint32_t w, uint32_t h, VkFormat f) { return post_image_ex(i, w, h, f, 0); }
@@ -11414,15 +11435,16 @@ static void scene_post(Prog *pr, CmdRec *r) {
     static uint64_t grade_frame = ~0ull;
     static VkImageView lut;
     static float gpc[16];
-    static bool grade;
+    static bool grade, outl;
     if (grade_frame != renderer_present_count()) {
         grade_frame = renderer_present_count();
         grade = grade_wanted(&lut, gpc);
+        outl = outline_wanted();  // (player outline: no work at all when it is off or no player is on screen)
     }
     bool fsr3 = fsr_on && rt_fsr3() && mvec_enabled();  // (FSR 3 / 4: their own sharpening, RCAS, in place of CAS)
     bool xess = fsr_on && rt_xess() && mvec_enabled();  // (XeSS: the same inputs, its own anti-aliasing)
     if (!fsr3 && !xess && !dlss) rt_jitter_set_phases(8);  // (theirs: set by fsr3_scene, dlss_scene)
-    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade) return;
+    if (!dlss && !fsr && !cas && !taa && !fsr3 && !xess && !grade && !outl) return;
     NvnTexture *t = scene_composite(pr, r), *rt = st.rt.ncolor ? st.rt.color[0] : NULL;
     if (!t) return;
     const float *vp = st.viewport[0];
@@ -11444,7 +11466,7 @@ static void scene_post(Prog *pr, CmdRec *r) {
         static const char *bias_env = (const char *)1;  // (testing) SAVAGEWIND_MIP_BIAS=<levels>: in place of that
         if (bias_env == (const char *)1) bias_env = getenv("SAVAGEWIND_MIP_BIAS");
         if (bias_env && (taa || fsr3 || xess || dlss)) scene_mip_bias = (float)atof(bias_env);
-        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade) return;
+        if (!up && !dlss && !cas && !taa && !fsr3 && !xess && !grade && !outl) return;
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, b->format, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
@@ -11462,13 +11484,22 @@ static void scene_post(Prog *pr, CmdRec *r) {
             src = post_view(g);
             out = in = g;
         }
+        bool outlined = false;
+        if (outl) {  // (the other players' outline: after the grading, so the colours are the player's own, before the upscalers)
+            TexBackend *o = outline_scene(cb, src, b);
+            if (o) {
+                src = post_view(o);
+                out = in = o;
+                outlined = true;
+            }
+        }
         TexBackend *f3 = (fsr3 || xess) ? fsr3_scene(cb, in, ow, oh) : NULL;  // (FSR 3 / 4 / XeSS: fsr3_scene picks)
         if (f3) {
             src = post_view(f3);
             out = f3;
             w = ow; h = oh;
             up = cas = false;
-        } else if (!up && !dlss && !cas && !taa && !grade) {
+        } else if (!up && !dlss && !cas && !taa && !grade && !outlined) {
             // (xess is not in this test: when it is the mode in use, frs3_scene returning nothing means the frame had
             // no motion vectors yet - the first one after switching to it - and the game's own composite is drawn
             // instead. Leaving the function here with no output image set crashed on the next draw that sampled the
@@ -11639,8 +11670,12 @@ static void fg_before_draw(void) {
 }
 
 static void fg_draw(Prog *pr, CmdRec *r) {
-    if (!g_fg_want && !dlss_wanted() && !rt_xess()) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
-                                                             //  fsr3_scene's XeSS branch make them the same way)
+    if (!g_fg_want && !dlss_wanted() && !rt_xess() && !outline_wanted()) return;  // (DLSS's and XeSS's camera vectors: dlss_scene and
+                                                             //  fsr3_scene's XeSS branch make them the same way; the player outline: its depth)
+    {   // (the candidates of one frame: vk_fg_generate resets them at the present, which a frame without it, an HDR one, skips)
+        static uint64_t cand_frame = ~0ull;
+        if (cand_frame != renderer_present_count()) cand_frame = renderer_present_count(), fg.ncand = 0;
+    }
     if (st.rt.depth && vk_texture_scale_group(st.rt.depth) == RS_SCENE) {
         Range u = st.ubuf[0][0];
         const float *f = (const float *)(uintptr_t)u.addr;
@@ -11726,6 +11761,115 @@ static float fg_ysign(void) {
         ysign = e ? (float)atof(e) : renderer_origin_lower_left() ? 1.0f : -1.0f;
     }
     return ysign;
+}
+
+// ================================================================== player outline (co-op issue #19)
+// coop/outline.inc publishes the other players' bones as capsules (world space); two post passes make the outline,
+// after the colour grading and before the upscalers, from the scene's depth and the world camera frame generation
+// and DLSS also use (fg_draw): outline_mask.frag marks the visible body / the hidden body, outline_edge.frag draws the
+// edge (shaders.c). Options > Co-op "Player outline" (g_settings.coop_outline: 1 when hidden, 2 always) and "Outline
+// thickness". SAVAGEWIND_COOP_OUTLINE_GPU=0: no pass, SAVAGEWIND_COOP_OUTLINE_DEBUG=1: the raw mask, magenta,
+// SAVAGEWIND_COOP_OUTLINE_TOL=<m>: the depth tolerance of "the scene is the body" (default 0.12).
+enum { OUTLINE_MAXCAPS_R = 64 };
+extern int rt_outline_caps(float *out, int *seq);  // (coop.c, outline.inc)
+extern int rt_outline_active(void);
+
+static bool outline_wanted(void) {
+    static int gpu = -1;
+    if (gpu < 0) gpu = !(getenv("SAVAGEWIND_COOP_OUTLINE_GPU") && !strcmp(getenv("SAVAGEWIND_COOP_OUTLINE_GPU"), "0"));
+    return gpu && g_settings.coop_outline > 0 && rt_outline_active();
+}
+
+// b: the scene's colour image, src: the colour to draw over (scene_post's chain). The image with the outline, or NULL
+// (nothing to draw this frame: no capsule on screen, no world camera or depth)
+static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend *b) {
+    static int seq_was = -1;
+    static uint64_t seq_frame;
+    static uint64_t logs, calls;
+    uint64_t frame = renderer_present_count();
+    float caps[OUTLINE_MAXCAPS_R * 8];
+    int seq = 0, n = rt_outline_caps(caps, &seq);
+    if (seq != seq_was) seq_was = seq, seq_frame = frame;
+    if (n <= 0 || frame > seq_frame + 8) return NULL;  // (the game thread stopped publishing: a loading screen)
+    int best = cam_best(b->width, b->height);
+    if (best < 0) {
+        if (logs++ % 300 == 0) LOG("[outline] no world camera on a depth target of %ux%u (%d candidates)\n", b->width, b->height, fg.ncand);
+        return NULL;
+    }
+    const float *m = fg.cand[best].m;
+    double vp[16], inv[16];
+    for (int i = 0; i < 16; i++) vp[i] = m[12 + i];
+    if (!invert4(vp, inv)) return NULL;
+    TexBackend *db = vk_tex(fg.cand[best].depth, true);
+    float ysign = fg_ysign();
+    bool gl_depth = nvn_depth_mode() == 0;
+    static float scale = -1;
+    if (scale < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_OUTLINE_TOL");
+        scale = e && atof(e) > 0 ? (float)atof(e) : 0.12f;
+    }
+    static const float widths[4] = {1.5f, 3.0f, 5.0f, 8.0f};
+    int wi = g_settings.coop_outline_width;
+    float thick = widths[wi < 0 ? 1 : wi > 3 ? 3 : wi] * (float)b->height / 1080.0f;
+    if (thick < 1.0f) thick = 1.0f;
+    // the capsules' screen box (uv): each end point and its radius, a figure partly behind the camera: the whole screen
+    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    float sx = sqrtf((float)(vp[0] * vp[0] + vp[1] * vp[1] + vp[2] * vp[2])), sy = sqrtf((float)(vp[4] * vp[4] + vp[5] * vp[5] + vp[6] * vp[6]));
+    bool all = false;
+    for (int i = 0; i < n && !all; i++) {
+        const float *c = caps + i * 8;
+        for (int e = 0; e < 2; e++) {
+            const float *p = e ? c + 4 : c;
+            double cw = vp[12] * p[0] + vp[13] * p[1] + vp[14] * p[2] + vp[15];
+            float uv[2], d;
+            if (cw < c[3] * 1.5 + 0.05 || !fg_project(vp, p, ysign, gl_depth, uv, &d)) { all = true; break; }
+            float ru = c[3] * sx / (2.0f * (float)cw) * 1.4f + 0.004f, rv = c[3] * sy / (2.0f * (float)cw) * 1.4f + 0.004f;
+            lo[0] = fminf(lo[0], uv[0] - ru), hi[0] = fmaxf(hi[0], uv[0] + ru);
+            lo[1] = fminf(lo[1], uv[1] - rv), hi[1] = fmaxf(hi[1], uv[1] + rv);
+        }
+    }
+    if (all) lo[0] = lo[1] = 0, hi[0] = hi[1] = 1;
+    float tu = thick / (float)b->width + 0.004f, tv = thick / (float)b->height + 0.004f;
+    if (hi[0] + tu < 0 || lo[0] - tu > 1 || hi[1] + tv < 0 || lo[1] - tv > 1) return NULL;  // (nobody on screen)
+    // the capsules as texels: a.xyz + radius, b.xyz + colour
+    float texel[OUTLINE_MAXCAPS_R * 8];
+    for (int i = 0; i < n; i++) memcpy(texel + i * 8, caps + i * 8, 32);
+    TexBackend *ct = post_image_ex(36, 2 * OUTLINE_MAXCAPS_R, 1, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    vk_full_barrier(cb);
+    VkSpan sp = vk_transient_copy(texel, (uint64_t)n * 32, 16);
+    VkBufferImageCopy cp = {.bufferOffset = sp.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .imageExtent = {(uint32_t)(2 * n), 1, 1}};
+    rec_CmdCopyBufferToImage(cb, sp.buf, ct->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    vk_full_barrier(cb);
+    static const VkComponentMapping id = {0};
+    VkImageView dv = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    TexBackend *mask = post_image(37, b->width, b->height, VK_FORMAT_R8G8B8A8_UNORM);
+    float pc[28] = {0};
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) pc[c * 4 + r] = (float)inv[r * 4 + c];
+    pc[16] = (float)b->width, pc[17] = (float)b->height, pc[18] = ysign, pc[19] = gl_depth ? 1.0f : 0.0f;
+    pc[20] = m[47], pc[21] = m[51], pc[22] = m[55], pc[23] = (float)n;
+    pc[24] = fmaxf(lo[0] - tu, 0), pc[25] = fmaxf(lo[1] - tv, 0), pc[26] = fminf(hi[0] + tu, 1), pc[27] = fminf(hi[1] + tv, 1);
+    float e4[4] = {scale, 0, 0, 0};
+    float pcm[32];
+    memcpy(pcm, pc, sizeof pc);
+    memcpy(pcm + 28, e4, sizeof e4);
+    static const char *const mask_fs = "outline_mask.frag", *const edge_fs = "outline_edge.frag";
+    VkImageView mi[3] = {dv, post_view(ct)};
+    gp_mark(cb, "outline mask");
+    post_pass_pc(cb, mask_fs, mi, 2, mask, pcm, sizeof pcm, false);
+    TexBackend *out = post_image(38, b->width, b->height, b->format);
+    static int dbg = -1;
+    if (dbg < 0) dbg = getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG") && atoi(getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG")) != 0;
+    float pe[12] = {(float)b->width, (float)b->height, (float)(g_settings.coop_outline > 1 ? 2 : 1), thick,
+                    dbg ? 1.0f : 0.0f, 0.30f, 0, 0, pc[24], pc[25], pc[26], pc[27]};
+    VkImageView ei[3] = {src, post_view(mask)};
+    gp_mark(cb, "outline edge");
+    post_pass_pc(cb, edge_fs, ei, 2, out, pe, sizeof pe, false);
+    if (calls++ % 600 == 0)
+        LOG("[outline] pass: %d capsules, mode %d, %.1f px, scene %ux%u, box %.2f..%.2f x %.2f..%.2f, camera %d of %d%s\n", n, g_settings.coop_outline,
+            thick, b->width, b->height, pc[24], pc[26], pc[25], pc[27], best, fg.ncand, dbg ? ", DEBUG mask" : "");
+    return out;
 }
 
 // The camera's motion vectors (fg_mv.frag) into mv (RG16F at db's size), for frame generation and DLSS (dlss_scene):

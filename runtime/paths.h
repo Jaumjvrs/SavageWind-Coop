@@ -15,6 +15,9 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#ifdef _WIN32
+#include <wchar.h>
+#endif
 #include "game_file_size.h"
 
 #ifdef __cplusplus
@@ -47,6 +50,14 @@ bool rt_is_link(const char *p);
 typedef struct SDL_Window SDL_Window;
 bool rt_user_splash(char *out, size_t n);  // the player's splash.jpg / .png in the data root, if any
 void rt_window_icon(SDL_Window *w);  // the shipped icon.png, if any
+
+#ifdef _WIN32
+// Candidate directories for shipped DLLs / upscalers (0 = exe dir; 1.. = fallback install dirs when
+// SAVAGEWIND_COOP_UPSCALERS != 0: SAVAGEWIND_DLL_DIR, <exe_dir>\.. and <exe_dir>\..\..\.. if extracted/ exists).
+bool rt_win_dll_dir(int index, wchar_t *out, size_t cap);
+// Find `file` in any candidate directory (rt_win_dll_dir). Writes full path to out and optional dir to dir_out.
+bool rt_win_find_dll(const wchar_t *file, wchar_t *out, size_t cap, wchar_t *dir_out, size_t dir_cap);
+#endif
 
 #ifdef __cplusplus
 }

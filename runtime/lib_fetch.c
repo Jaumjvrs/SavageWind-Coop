@@ -2,6 +2,7 @@
 // download; libavutil's SHA-256 (linked anyway, for the movies) checks it. Each file goes to <name>.part first and is
 // renamed over only once its size and hash are the recorded ones, so an interrupted or altered download never stays.
 #include "lib_fetch.h"
+#include "paths.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -34,8 +35,17 @@ static uint64_t file_size(const wchar_t *path) {
 
 bool lib_fetch_present(const LibFetch *l) {
     for (int i = 0; i < l->nfiles; i++) {
-        wchar_t p[MAX_PATH + 64];
-        if (!exe_path(l->files[i].name, p, sizeof p / sizeof *p) || file_size(p) != l->files[i].size) return false;
+        wchar_t wname[128], dir[MAX_PATH], p[MAX_PATH + 64];
+        if (!MultiByteToWideChar(CP_UTF8, 0, l->files[i].name, -1, wname, 128)) return false;
+        bool found = false;
+        for (int d = 0; rt_win_dll_dir(d, dir, MAX_PATH); d++) {
+            int n = _snwprintf(p, sizeof p / sizeof *p, L"%ls\\%ls", dir, wname);
+            if (n > 0 && (size_t)n < sizeof p / sizeof *p && file_size(p) == l->files[i].size) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
     }
     return true;
 }

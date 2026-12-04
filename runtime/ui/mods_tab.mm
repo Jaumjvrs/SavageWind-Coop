@@ -31,6 +31,20 @@ bool g_dirty = true;
 int g_last_frame = -100;
 bool g_atexit_registered = false;
 
+bool swmmplus_ui_on(void) {
+    const char *e = getenv("SAVAGEWIND_COOP_SWMMPLUS_UI");
+    return !(e && e[0] == '0' && e[1] == '\0');
+}
+
+bool is_coop_overlay(const char *dir) {
+    if (!dir || !*dir) return false;
+    std::string path = std::string(dir) + "/coop_overlay_version.txt";  // (i18n-skip: a file)
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
 // The mods SWMM+ deployed into a folder: the lines of its savagewind-mods.txt (runtime/mods.c), notes left out. In
 // Configuration that is SWMM+'s own folder (Play loads it); in game, the overlay this run loaded.
 std::vector<std::string> swmm_list(const char *dir) {
@@ -215,11 +229,18 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
         }
     }
 
-    // SWMM+'s: in game, what this run's overlay holds; in Configuration, what Play will load (launcher.mm)
+    // SWMM+'s: in game, what this run's overlay holds; in Configuration, what Play will load (launcher.mm).
+    // In Co-op, SAVAGEWIND_ROMFS_OVERLAY is Co-op\local\overlay (coop_overlay_version.txt): hide the raw launch-flag
+    // banner and fall back to SWMM+'s live list so the user can re-enable Load SWMM+'s mods after turning it off.
     char env_dir[1024];
     bool env = mods_env_override(env_dir, sizeof env_dir);
-    std::vector<std::string> swmm = swmm_list(env ? env_dir : in_game ? "" : launcher_swmm_mods_dir());
-    if (env && swmm.empty()) {  // (a folder named by hand, not SWMM+'s)
+    bool coop_ov = swmmplus_ui_on() && env && is_coop_overlay(env_dir);
+    std::vector<std::string> ov_swmm = coop_ov ? swmm_list(env_dir) : std::vector<std::string>();
+    std::vector<std::string> live_swmm = coop_ov ? swmm_list(launcher_swmm_mods_dir()) : std::vector<std::string>();
+    const std::vector<std::string> &coop_shown = !ov_swmm.empty() ? ov_swmm : live_swmm;
+    std::vector<std::string> swmm =
+        coop_ov ? coop_shown : swmm_list(env ? env_dir : in_game ? "" : launcher_swmm_mods_dir());
+    if (env && !coop_ov && swmm.empty()) {  // (a folder named by hand, not SWMM+'s or Co-op's)
         opt_section("Launch flag overlay");
         opt_disable_next();
         std::string env_desc = fmt(
@@ -301,11 +322,17 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
 
     if (!swmm.empty()) {  // (read only here: SWMM+ turns them on and off, and orders them)
         opt_section("From SWMM+");
-        if (opt_toggle("Load SWMM+'s mods", &g_settings.swmm_mods, true,
-                       "On: Play loads the mods SWMM+ deployed, listed below. Off: the game starts without them, and SWMM+ "
-                       "keeps them. SWMM+ merges them into one folder, so here they go on or off together; one by one, "
-                       "in SWMM+."))
+        const char *swmm_toggle_desc =
+            coop_ov
+                ? "On: Savage Wind Co-op.exe builds SWMM+'s deployed mods into Co-op the next time you launch. Off: "
+                  "Co-op starts without them, and SWMM+ keeps them. SWMM+ merges them into one folder, so here they "
+                  "go on or off together; one by one, in SWMM+."
+                : "On: Play loads the mods SWMM+ deployed, listed below. Off: the game starts without them, and SWMM+ "
+                  "keeps them. SWMM+ merges them into one folder, so here they go on or off together; one by one, "
+                  "in SWMM+.";
+        if (opt_toggle("Load SWMM+'s mods", &g_settings.swmm_mods, true, swmm_toggle_desc))
             settings_save();
+        bool built_in = !ov_swmm.empty();
         for (size_t i = 0; i < swmm.size(); i++) {
             std::string name = swmm[i];
             size_t cut = std::min(name.find(" ("), name.find(" ["));  // ("Linkle Mod 1.0.1 (packaged, Switch) [...]")
@@ -313,10 +340,12 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
             std::string desc = swmm[i] + "\n\n" +
                                tr("Turned on in SWMM+, which deployed it for Savage Wind: Play loads it. To turn it off or "
                                   "change it, open SWMM+.");
+            const char *row_status = coop_ov
+                ? (g_settings.swmm_mods != built_in ? tr("Restart") : tr(g_settings.swmm_mods ? "On" : "Off"))
+                : tr(g_settings.swmm_mods ? "On" : "Off");
             ImGui::PushID((int)i);
             if (!g_settings.swmm_mods) opt_disable_next();
-            opt_action(fmt("#%d  %s", (int)i + 1, name.c_str()).c_str(), tr(g_settings.swmm_mods ? "On" : "Off"),
-                       desc.c_str(), false);
+            opt_action(fmt("#%d  %s", (int)i + 1, name.c_str()).c_str(), row_status, desc.c_str(), false);
             ImGui::PopID();
         }
     }

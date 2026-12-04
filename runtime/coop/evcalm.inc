@@ -136,14 +136,16 @@ static void evanim_frame(void) {
     }
     uint64_t list[EVANIM_MAX];
     int n = 0;
-    if (evanim_on() && framepace_in_event() && local_in_world()) {
-        if (avatar.actor && avatar_alive()) {
+    if (evanim_on() && framepace_in_event() && local_in_world() &&
+        !(towerhold_on() && (spawn_hold_tower_event(framepace_event_name()) || spawn_hold_tower_event(shold.event)))) {
+        if (avatar.actor && avatar_alive() && (!towerhold_on() || avatar.frames >= 10)) {
             evanim_add(list, &n, avatar.actor);
             evanim_add_puppets(list, &n, armor_pup, hr.p, gear_pup, held_pup, &glidefx_pup);
         }
         for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
             MultiCtx *m = multi_ctx[k];
             if (!m || !m->avatar.actor || !av_ptr_alive(m->avatar.actor, m->avatar.unit, m->avatar.unit_id)) continue;
+            if (towerhold_on() && m->avatar.frames < 10) continue;
             evanim_add(list, &n, m->avatar.actor);
             evanim_add_puppets(list, &n, m->armor_pup, m->hr.p, m->gear_pup, m->held_pup, &m->glidefx_pup);
         }

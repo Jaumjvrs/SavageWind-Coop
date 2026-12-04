@@ -70,7 +70,7 @@ typedef struct {  // NVSDK_NGX_FeatureDiscoveryInfo
 } NgxDiscoveryInfo;
 
 typedef NgxResult (*PFN_Init)(unsigned long long app, const wchar_t *path, VkInstance, VkPhysicalDevice, VkDevice,
-                              PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, int version, const NgxParam *);
+                              PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, int version, const NgxCommonInfo *);
 typedef NgxResult (*PFN_ReqExt)(unsigned *ni, const char ***ie, unsigned *nd, const char ***de);
 typedef NgxResult (*PFN_FeatDevExt)(VkInstance, VkPhysicalDevice, const NgxDiscoveryInfo *, uint32_t *,
                                     VkExtensionProperties **);
@@ -139,25 +139,34 @@ static bool ok(NgxResult r, const char *what) {
 }
 
 // ================================================================== loading NGX
-static wchar_t g_exe_dir[MAX_PATH];  // savagewind.exe's folder, where the DLSS libraries are (no trailing slash)
+static wchar_t g_exe_dir[MAX_PATH];  // savagewind.exe's folder (no trailing slash)
+static wchar_t g_dll_dir[MAX_PATH];  // folder where nvngx_dlss*.dll were found (no trailing slash)
 static wchar_t g_data_dir[1024];     // NGX's logs and caches: the data folder
 
-// What NGX would load next to savagewind.exe (bit 0: nvngx_dlss.dll, Super Resolution; bit 1: nvngx_dlssg.dll,
-// Frame Generation). NGX is loaded only when one is there.
+// What NGX would load from savagewind.exe's folder or a fallback install folder (bit 0: nvngx_dlss.dll,
+// Super Resolution; bit 1: nvngx_dlssg.dll, Frame Generation). NGX is loaded only when one is there.
 static int dlls_here(void) {
     static int have = -1;
     if (have >= 0) return have;
     have = 0;
-    DWORD len = GetModuleFileNameW(NULL, g_exe_dir, MAX_PATH);
-    if (!len || len >= MAX_PATH) return have;
-    while (len && g_exe_dir[len - 1] != L'\\' && g_exe_dir[len - 1] != L'/') len--;
-    g_exe_dir[len ? len - 1 : 0] = 0;
+    if (!rt_win_dll_dir(0, g_exe_dir, MAX_PATH)) return have;
+    wcscpy(g_dll_dir, g_exe_dir);
     static const wchar_t *const names[2] = {L"nvngx_dlss.dll", L"nvngx_dlssg.dll"};
-    for (int i = 0; i < 2; i++) {
-        wchar_t p[MAX_PATH + 32];
-        _snwprintf(p, MAX_PATH + 32, L"%ls\\%ls", g_exe_dir, names[i]);
-        p[MAX_PATH + 31] = 0;
-        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) have |= 1 << i;
+    wchar_t dir[MAX_PATH];
+    for (int d = 0; rt_win_dll_dir(d, dir, MAX_PATH); d++) {
+        int found = 0;
+        for (int i = 0; i < 2; i++) {
+            wchar_t p[MAX_PATH + 32];
+            _snwprintf(p, MAX_PATH + 32, L"%ls\\%ls", dir, names[i]);
+            p[MAX_PATH + 31] = 0;
+            DWORD a = GetFileAttributesW(p);
+            if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) found |= 1 << i;
+        }
+        if (found) {
+            wcscpy(g_dll_dir, dir);
+            have = found;
+            break;
+        }
     }
     return have;
 }
@@ -282,7 +291,7 @@ void vk_dlss_required_device_extensions(const char ***names, unsigned *count) {
         uint32_t nf = 0;
         VkExtensionProperties *ep = NULL;
         NgxCommonInfo common = {{NULL, 0}, NULL, {NULL, 0, false}};
-        const wchar_t *paths[1] = {g_exe_dir};
+        const wchar_t *paths[1] = {g_dll_dir};
         common.paths.path = paths, common.paths.length = 1;
         NgxDiscoveryInfo di = {NGX_VERSION_API, NGX_FEATURE_FRAMEGENERATION, {0, {.app_id = NGX_APP_ID}}, g_data_dir,
                                &common};
@@ -345,8 +354,15 @@ bool vk_dlss_init(void) {
     if (g_initialized) return g_ngx_up;
     g_initialized = true;
     if (!g_vk.phys || !g_vk.dev || !core_load()) return false;
+    NgxCommonInfo common = {{NULL, 0}, NULL, {NULL, 0, false}};
+    const wchar_t *paths[1] = {g_dll_dir};
+    const NgxCommonInfo *ci = NULL;
+    if (_wcsicmp(g_dll_dir, g_exe_dir) != 0) {
+        common.paths.path = paths, common.paths.length = 1;
+        ci = &common;
+    }
     if (!ok(N.init(NGX_APP_ID, g_data_dir, g_vk.inst, g_vk.phys, g_vk.dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr,
-                   NGX_VERSION_API, NULL),
+                   NGX_VERSION_API, ci),
             "init"))
         return false;
     if (!vtable_ok()) return false;

@@ -1557,6 +1557,97 @@ static const char *builtin_src(const char *name, int *stage) {
                "  if (pc.b.w > 1.5) o = vec2(inbox ? 1.0 : 0.0, inbox && z >= pc.lk.x && z <= pc.lk.y ? 1.0 : 0.0);  // (debug)\n"
                "}\n";
     }
+    // The outline on the other players (co-op issue #19; coop/outline.inc publishes capsules, exec.c outline_scene runs
+    // these two passes after the colour grading). outline_mask.frag: t0 = the scene depth, t1 = the capsules (RGBA32F,
+    // two texels each: a.xyz + radius, b.xyz + colour as r | g << 8 | b << 16). Each pixel's depth back to a world point
+    // with the inverse view-projection (m), the ray from the camera through it (cam.xyz); a pixel whose ray passes a
+    // capsule is in its footprint: if the scene is inside the capsule's volume (+- e.x) there, it is the visible body
+    // (alpha 1), if the scene is nearer, the body is hidden there (alpha 0.5). rgb = the colour. b = size, the rows'
+    // direction in NDC (+1: row 0 at the bottom), 1 for OpenGL's -1..1 depth, box = the capsules' screen box (uv).
+    if (!strcmp(name, "outline_mask.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D d;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D caps;\n"
+               "layout(push_constant) uniform P { mat4 m; vec4 b; vec4 cam; vec4 box; vec4 e; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  o = vec4(0.0);\n"
+               "  vec2 uv = gl_FragCoord.xy / pc.b.xy;\n"
+               "  if (any(lessThan(uv, pc.box.xy)) || any(greaterThan(uv, pc.box.zw))) return;\n"
+               "  float z = texelFetch(d, ivec2(gl_FragCoord.xy), 0).r;\n"
+               "  vec4 c = pc.m * vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.b.z, pc.b.w > 0.5 ? z * 2.0 - 1.0 : z, 1.0);\n"
+               "  vec3 P = c.xyz / (abs(c.w) < 1e-9 ? 1e-9 : c.w);\n"
+               "  vec3 ro = pc.cam.xyz;\n"
+               "  vec3 rd = normalize(P - ro);\n"
+               "  float ts = length(P - ro);\n"
+               "  float tol = pc.e.x;\n"
+               "  int n = int(pc.cam.w);\n"
+               "  float best = 0.0; float rgb = 0.0;\n"
+               "  for (int i = 0; i < n; i++) {\n"
+               "    vec4 t0 = texelFetch(caps, ivec2(2 * i, 0), 0), t1 = texelFetch(caps, ivec2(2 * i + 1, 0), 0);\n"
+               "    vec3 A = t0.xyz, ab = t1.xyz - t0.xyz, w = ro - A;\n"
+               "    float r = t0.w, cc = dot(ab, ab), bb = dot(ab, rd), dd = dot(rd, w), ee = dot(ab, w);\n"
+               "    float den = cc - bb * bb;\n"
+               "    float tc = cc < 1e-8 ? 0.0 : (den > 1e-8 ? clamp((ee - bb * dd) / den, 0.0, 1.0) : 0.0);\n"
+               "    float sc = max(bb * tc - dd, 0.0);\n"
+               "    float dist = length(ro + sc * rd - (A + tc * ab));\n"
+               "    if (dist >= r) continue;\n"
+               "    float h = sqrt(r * r - dist * dist);\n"
+               "    float a = ts < sc - h - tol ? 0.5 : (ts <= sc + h + tol ? 1.0 : 0.0);\n"
+               "    if (a > best) { best = a; rgb = t1.w; }\n"
+               "  }\n"
+               "  if (best > 0.0) {\n"
+               "    uint v = uint(rgb);\n"
+               "    o = vec4(vec3(float(v & 255u), float((v >> 8) & 255u), float((v >> 16) & 255u)) / 255.0, best);\n"
+               "  }\n"
+               "}\n";
+    }
+    // outline_edge.frag: t0 = the scene, t1 = that mask. a = size, mode (1 when hidden, 2 always), thickness in pixels;
+    // b.x = 1 draws the raw mask (magenta) instead, b.y = the see-through fill's strength; box = where the mask can be
+    // (uv, grown by the thickness). A pixel outside the drawn region (the hidden part; with mode 2 also the visible
+    // body) that is within `thickness` of it gets the player's colour, softened at the rim; a hidden pixel gets a
+    // faint fill. The visible body itself is left alone.
+    if (!strcmp(name, "outline_edge.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D k;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; vec4 box; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 dec(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+               "  vec4 s = texelFetch(t, p, 0);\n"
+               "  o = s;\n"
+               "  vec2 uv = gl_FragCoord.xy / pc.a.xy;\n"
+               "  if (any(lessThan(uv, pc.box.xy)) || any(greaterThan(uv, pc.box.zw))) return;\n"
+               "  vec4 m0 = texelFetch(k, p, 0);\n"
+               "  if (pc.b.x > 0.5) { if (m0.a > 0.25) o.rgb = mix(s.rgb, vec3(1.0, 0.0, 1.0), m0.a > 0.75 ? 0.9 : 0.5); return; }\n"
+               "  bool vis0 = m0.a > 0.75, hid0 = m0.a > 0.25 && !vis0;\n"
+               "  bool always = pc.a.z > 1.5;\n"
+               "  if (hid0) { o.rgb = mix(s.rgb, dec(m0.rgb), pc.b.y); return; }\n"
+               "  if (vis0) return;\n"
+               "  float th = max(pc.a.w, 1.0);\n"
+               "  ivec2 sz = ivec2(pc.a.xy);\n"
+               "  float hit = 1e9; vec3 col = vec3(0.0);\n"
+               "  for (int ring = 1; ring <= 4; ring++) {\n"
+               "    float rad = th * float(ring) * 0.25;\n"
+               "    for (int i = 0; i < 16; i++) {\n"
+               "      float ang = (float(i) + 0.5 * float(ring & 1)) * 0.3926990817;\n"
+               "      ivec2 q = clamp(p + ivec2(round(vec2(cos(ang), sin(ang)) * rad)), ivec2(0), sz - 1);\n"
+               "      vec4 m = texelFetch(k, q, 0);\n"
+               "      bool in_u = always ? m.a > 0.25 : (m.a > 0.25 && m.a < 0.75);\n"
+               "      if (in_u && rad < hit) { hit = rad; col = m.rgb; }\n"
+               "    }\n"
+               "    if (hit < 1e8) break;\n"
+               "  }\n"
+               "  if (hit < 1e8) {\n"
+               "    float cov = clamp(th - hit + 0.75, 0.0, 1.0);\n"
+               "    o.rgb = mix(s.rgb, dec(col), cov);\n"
+               "  }\n"
+               "}\n";
+    }
     if (!strcmp(name, "clear.vert")) {
         *stage = STAGE_VERTEX;
         return "#version 450\n"

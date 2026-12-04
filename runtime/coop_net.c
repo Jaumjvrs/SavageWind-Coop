@@ -40,7 +40,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 105 // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 111 // (111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -175,6 +175,27 @@ typedef int CoopSocket;
                         //      an armor name's byte 30 (COOP_ARMOR_STAIN) carries that piece's real dye + 1
                         // 105: (coop-voice) proximity voice chat: ninth datagram kind "SWCS" (CoopVoicePacket, 192 B),
                         //      unreliable 20 ms Opus frames relayed by the host; off by default
+                        // 106: (REVIVE_SOLO) fourth "When a player dies" choice COOP_REVIVE_WINDOW_SOLO (3): 30 s
+                        //      revive window where only the dead player gets Game Over; CoopNamePacket.revive <= 4;
+                        //      (RESPAWN, #8) CoopNamePacket.respawn: host choice after Game Over (partner / death / save);
+                        //      (Issue #9) CoopNamePacket.share_opts (shared progression & shared inventory) +
+                        //      reliable event COOP_EV_SHAREDINV 40; same datagram sizes
+                        // 107: (0.3.2: VOICE_RANGE + REST + SHAREDINV) CoopNamePacket.share_opts carries host
+                        //      voice_range (bits 3..4) and rest_mode (bit 5, Vote / Host only); reliable event
+                        //      COOP_EV_REST 41 (campfire/inn rest vote & shared clock advance); CoopSharedInv
+                        //      reconciliation kinds (COOP_SINV_SYNC_REQ/ITEM_FLOOR/KOROK_COUNT); same datagram sizes
+                        // 108: (0.3.2b: RUPEES + SHAREDISH + THROWPOSE) CoopNamePacket.share_opts bit 6 = host "Share
+                        //      rupees"; CoopSharedInv rupee kinds 6/7 (delta / floor); reliable event
+                        //      COOP_EV_SHAREDINV_DISH 42 (cooked dish multiset sync, CoopSharedDish 68 B); CoopDrop
+                        //      carries its orientation quaternion + angular velocity (92 -> 112 B); same datagram sizes
+                        // 109: (LOOKS) CoopNameEntry.tint holds the player's look index (0 Link, 1..15 the overlay's
+                        //      look <n>) in its high nibble and the tunic colour in its low one (was bit 4 = one look)
+                        // 110: (RUPEEFIX + KOROKAPPEAR) reliable event COOP_EV_KOROK 43 (CoopKorok 24 B: a hidden
+                        //      Korok appeared, a close partner makes it appear too); same datagram sizes. Bumped also
+                        //      so a fixed build never plays with a 0.3.3 one (whose rupee sync echoes changes)
+                        // 111: (#22/#23, coop-lynel) CoopNamePacket.revive's high byte carries more host options:
+                        //      COOP_HOST_OPT2_* (shared cutscenes off, player damage off) and the host's Coliseum
+                        //      Lynel level (BattleArena_Level1..4, bits 3..5); same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -388,13 +409,13 @@ _Static_assert(sizeof(CoopPosePacket) != sizeof(CoopObjPacket) && sizeof(CoopPos
 #define COOP_NAME_MAGIC 0x4e435753u  // "SWCN"
 typedef struct {
     uint8_t pid;        // the player this entry names (< COOP_MAX_PLAYERS; a guest's own entry: its id, or 0xff unknown)
-    uint8_t tint;       // (65) that player's tunic colour, COOP_TINT_* (< COOP_TINT_COUNT); (104) | COOP_LOOK_BIT
+    uint8_t tint;       // (65) that player's tunic colour (< COOP_TINT_COUNT) | (109) their look index (< 16) << 4
     uint16_t ping_ms;   // from the host: that player's round trip to it (0xffff unknown)
     char name[COOP_NAME_LEN];  // NUL-terminated UTF-8 (coop_name_ok)
 } CoopNameEntry;
 typedef struct {
     uint32_t magic;
-    uint8_t version, count, pad[2];  // count <= COOP_MAX_PLAYERS entries
+    uint8_t version, count, respawn, share_opts;  // count <= COOP_MAX_PLAYERS; (106) host respawn (<= 3) + share_opts (0x07), guest 0
     uint64_t session, echo;
     uint64_t t_ns;          // the sender's clock as it sent this
     uint64_t echo_t_ns;     // the receiver's t_ns heard last (0: none)
@@ -687,11 +708,29 @@ static int pings[COOP_MAX_PLAYERS] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static uint64_t name_t[COOP_MAX_PLAYERS], name_t_at[COOP_MAX_PLAYERS], name_changed_ns[COOP_MAX_PLAYERS];
 static char local_name[COOP_NAME_LEN];
 static uint8_t tints[COOP_MAX_PLAYERS], local_tint;  // (65) tunic colours by player id, ours
-#define COOP_LOOK_BIT 0x10
-static uint8_t looks[COOP_MAX_PLAYERS], local_look;  // (104) looks by player id (0 Link, 1 the mods'), ours
+// (109, LOOKS) The tunic byte carries the player's look index in its high nibble and the tint in its low nibble:
+// look 0 = Link, 1..15 = the overlay's look <n> (coop_look/, coop_look2/, ...; fs.c). (104/108 used bit 4 only.)
+#define COOP_LOOK_SHIFT 4
+static uint8_t looks[COOP_MAX_PLAYERS], local_look;  // (104) look index by player id, ours
 // (101, ENEMYHP) enemy life percent per extra player: ours (a host sends it), the host's (a guest; -1 not heard yet)
 static int local_enemy_hp = 0, host_enemy_hp = -1;
 static int local_revive = 0, host_revive = -1;  // (103) COOP_REVIVE_*
+static int local_respawn = 0, host_respawn = -1;  // (106) COOP_RESPAWN_*
+#define COOP_SHARE_OPT_KNOWN        1u
+#define COOP_SHARE_OPT_PROG         2u
+#define COOP_SHARE_OPT_INV          4u
+#define COOP_SHARE_OPT_VRANGE_SHIFT 3u
+#define COOP_SHARE_OPT_VRANGE_MASK  0x18u  // (107) host voice_range (0..3)
+#define COOP_SHARE_OPT_REST_HOST    0x20u  // (107) host rest_mode (0 Vote, 1 Host only)
+#define COOP_SHARE_OPT_RUPEES       0x40u  // (108) host "Share rupees"
+#define COOP_SHARE_OPT_MASK         0x7fu
+static int local_share_prog = 0, host_share_prog = -1;  // (106, Issue #9)
+static int local_share_inv = 0, host_share_inv = -1;    // (106, Issue #9)
+static int local_share_rupees = 0, host_share_rupees = -1;  // (108)
+static int local_voice_range = 1, host_voice_range = -1;  // (107) 0..3 (default 1 = 30 m)
+static int local_rest_mode = 0, host_rest_mode = -1;      // (107) COOP_REST_*
+// (111) shared cutscenes / player damage (1 on), the Coliseum Lynel level (0..4): ours, the host's (-1 not heard)
+static int local_story = 1, host_story = -1, local_pvp = 1, host_pvp = -1, local_arena = 0, host_arena = -1;
 static void view_reset(int pid) {
     if (pid < 0 || pid >= COOP_MAX_PLAYERS) return;
     memset(&views[pid], 0, sizeof views[pid]);
@@ -1686,6 +1725,82 @@ bool coop_revive_ok(const CoopRevive *e) {
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
     return true;
 }
+_Static_assert(sizeof(CoopSharedInv) == 60 && sizeof(CoopSharedInv) <= COOP_EVENT_DATA, "co-op sharedinv layout (107)");
+bool coop_sharedinv_ok(const CoopSharedInv *e) {
+    if (e->pad[0] || e->pad[1]) return false;
+    if (e->kind == COOP_SINV_ITEM || e->kind == COOP_SINV_ITEM_FLOOR) {
+        if (e->orb_delta != 0 || e->val2 != 0) return false;
+        if (e->kind == COOP_SINV_ITEM) {
+            if (e->delta == 0 || e->delta < -999 || e->delta > 999) return false;
+        } else {
+            if (e->delta < 1 || e->delta > 999) return false;
+        }
+        for (int i = 0; i < (int)sizeof e->name; i++) {
+            char ch = e->name[i];
+            if (!ch) return i > 0;
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'))
+                return false;
+        }
+        return false;
+    }
+    if (e->kind == COOP_SINV_PROG) {
+        if (e->orb_delta < -4 || e->orb_delta > 0) return false;
+        if (e->delta < 12 || e->delta > 120 || (e->delta % 4) != 0) return false;
+        if (e->val2 < 1000 || e->val2 > 3000 || (e->val2 % 200) != 0) return false;
+        if (e->name[0] != 0) return false;
+        return true;
+    }
+    if (e->kind == COOP_SINV_SYNC_REQ) {
+        if (e->orb_delta != 0 || e->val2 != 0 || e->name[0] != 0) return false;
+        return e->delta >= 1 && e->delta <= 7;
+    }
+    if (e->kind == COOP_SINV_KOROK_COUNT) {
+        if (e->orb_delta != 0 || e->val2 != 0 || e->name[0] != 0) return false;
+        return e->delta >= 0 && e->delta <= 900;
+    }
+    if (e->kind == COOP_SINV_RUPEE_DELTA) {
+        if (e->orb_delta != 0 || e->val2 != 0 || e->name[0] != 0) return false;
+        return e->delta >= -999 && e->delta <= 999 && e->delta != 0;
+    }
+    if (e->kind == COOP_SINV_RUPEE_FLOOR) {
+        if (e->orb_delta != 0 || e->val2 != 0 || e->name[0] != 0) return false;
+        return e->delta >= 0 && e->delta <= 999999;
+    }
+    return false;
+}
+_Static_assert(sizeof(CoopSharedDish) == 68 && sizeof(CoopSharedDish) <= COOP_EVENT_DATA, "co-op shared dish layout (108)");
+bool coop_shared_dish_ok(const CoopSharedDish *e) {
+    if (e->kind < COOP_SDISH_ADD || e->kind > COOP_SDISH_FLOOR || e->pad[0] || e->pad[1]) return false;
+    // ADD/REMOVE: 1..9 copies; FLOOR (the owner's initial list): 1..9 copies too (0 read as 1 by old receivers)
+    if (e->count > 9) return false;
+    if (e->kind != COOP_SDISH_FLOOR && e->count < 1) return false;
+    const CoopDish *dish = &e->dish;
+    const char *end = memchr(dish->name, 0, sizeof dish->name);
+    if (!end || end == dish->name + 10 || strncmp(dish->name, "Item_Cook_", 10)) return false;
+    for (const char *p = dish->name + 10; p < end; p++) {
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+              (*p >= '0' && *p <= '9') || *p == '_')) return false;
+    }
+    return dish->hearts >= 0 && dish->hearts <= 120 &&
+           dish->seconds >= 0 && dish->seconds <= 1800 &&
+           dish->price >= 0 && dish->price <= 99999 &&
+           dish->effect >= -1 && dish->effect <= 32 &&
+           isfinite(dish->level) && dish->level >= 0 && dish->level <= 120 && dish->level == truncf(dish->level);
+}
+_Static_assert(sizeof(CoopRest) == 4 && sizeof(CoopRest) <= COOP_EVENT_DATA, "co-op rest layout (107)");
+bool coop_rest_ok(const CoopRest *e) {
+    if (e->what < COOP_REST_EV_PROPOSE || e->what > COOP_REST_EV_CANCEL) return false;
+    if (e->proposer >= COOP_MAX_PLAYERS || e->vote_id == 0) return false;
+    if (e->target_hour != 5 && e->target_hour != 12 && e->target_hour != 21) return false;
+    return true;
+}
+_Static_assert(sizeof(CoopKorok) == 24 && sizeof(CoopKorok) <= COOP_EVENT_DATA, "co-op korok layout (110)");
+bool coop_korok_ok(const CoopKorok *e) {
+    if (!e->hashid || !e->area || e->kind != COOP_KOROK_APPEAR || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
+    return true;
+}
 bool coop_critter_ok(const CoopCritter *e) {
     if (!e->hash || !e->area) return false;
     for (int k = 0; k < 3; k++)
@@ -1728,11 +1843,19 @@ bool coop_areafx_ok(const CoopAreaFx *e) {
     return isfinite(e->radius) && e->radius >= 0 && e->radius <= 20;
 }
 bool coop_drop_ok(const CoopDrop *d) {
-    if (!(d->id & COOP_DROP_ID) || d->life < -1 || d->life > 10000000 || !isfinite(d->yaw) || fabsf(d->yaw) > 720)
-        return false;
+    if (!(d->id & COOP_DROP_ID) || d->life < -1 || d->life > 10000000 || d->pad2) return false;
     if ((d->flags & ~(COOP_DROP_F_MOVING | COOP_DROP_F_UPDATE)) || d->pad[0] || d->pad[1] || d->pad[2]) return false;  // (34)
+    // (108, THROWPOSE) rot: all 0 (unknown) or a unit quaternion
+    float qlen = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!isfinite(d->rot[i]) || fabsf(d->rot[i]) > 1.01f) return false;
+        qlen += d->rot[i] * d->rot[i];
+    }
+    if (qlen > 1e-6f && (qlen < 0.9f || qlen > 1.1f)) return false;
     for (int i = 0; i < 3; i++)
-        if (!isfinite(d->pos[i]) || fabsf(d->pos[i]) > 100000 || !isfinite(d->vel[i]) || fabsf(d->vel[i]) > 60) return false;
+        if (!isfinite(d->pos[i]) || fabsf(d->pos[i]) > 100000 || !isfinite(d->vel[i]) || fabsf(d->vel[i]) > 60 ||
+            d->angvel[i] < -32512 || d->angvel[i] > 32512)
+            return false;
     // ((33) also insects / frogs / lizards and Courser Bee Honey: materials without the Item_ prefix)
     if (strncmp(d->name, "Weapon_", 7) && strncmp(d->name, "Item_", 5) && strncmp(d->name, "Obj_", 4) &&
         strncmp(d->name, "Animal_Insect_", 14) && strcmp(d->name, "BeeHome"))
@@ -1890,7 +2013,9 @@ int coop_net_remote_spawned(CoopEnemyDamage *out, double *heard_age_s, int max) 
         if (!link_on(L)) continue;
         const WorldLink *w = &wl[L];
         for (int i = 0; i < w->n && n < max; i++)
-            if ((w->en[i].flags & COOP_ENEMY_SPAWNED) && w->heard[i]) {
+            // (108) only entries the sender still includes: an old unloaded actor kept its SPAWNED flag forever and
+            // filled the caller's list (no new run-time enemies were copied after that)
+            if ((w->en[i].flags & COOP_ENEMY_SPAWNED) && w->heard[i] && now - w->heard[i] < 3000000000ull) {
                 out[n] = w->en[i];
                 heard_age_s[n++] = (now - w->heard[i]) / 1e9;
             }
@@ -2604,11 +2729,16 @@ void coop_name_clean(const char *name, char out[COOP_NAME_LEN]) {
 static bool name_text_ok(const char *s) { return coop_name_ok(s); }
 static bool coop_name_packet_ok(const CoopNamePacket *p) {
     if (p->magic != COOP_NAME_MAGIC || p->version != COOP_VERSION || p->count > COOP_MAX_PLAYERS || !p->session ||
-        p->pad[0] || p->pad[1] || p->revive > COOP_REVIVE_MODES || p->enemy_hp > COOP_ENEMY_HP_MAX + 1)
+        p->respawn > COOP_RESPAWN_MODES || (p->share_opts & ~COOP_SHARE_OPT_MASK) || (p->revive & 0xff) > COOP_REVIVE_MODES ||
+        p->enemy_hp > COOP_ENEMY_HP_MAX + 1)
+        return false;
+    // (111) the high byte: host options 2 (known bits only) and an arena level 0..4
+    unsigned o2 = (unsigned)(p->revive >> 8);
+    if ((o2 & ~COOP_HOST_OPT2_MASK) || ((o2 & COOP_HOST_OPT2_ARENA_MASK) >> COOP_HOST_OPT2_ARENA_SHIFT) > COOP_ARENA_LEVELS)
         return false;
     for (int i = 0; i < p->count; i++) {
         const CoopNameEntry *e = &p->e[i];
-        if ((e->pid >= COOP_MAX_PLAYERS && e->pid != 0xff) || (e->tint & ~COOP_LOOK_BIT) >= COOP_TINT_COUNT ||
+        if ((e->pid >= COOP_MAX_PLAYERS && e->pid != 0xff) || (e->tint & 0x0f) >= COOP_TINT_COUNT ||
             !name_text_ok(e->name))
             return false;
     }
@@ -2631,17 +2761,20 @@ static void update_peer_name(int pid, const char *name, uint64_t now) {
 }
 
 static void update_peer_tint(int pid, uint8_t tint) {
-    uint8_t look = (tint & COOP_LOOK_BIT) != 0;
-    tint &= (uint8_t)~COOP_LOOK_BIT;
+    uint8_t look = tint >> COOP_LOOK_SHIFT;
+    tint &= 0x0fu;  // (2026-12-02 TINTRX) was `&= ~0x0f` since 109: it kept the look and dropped the colour, so every
+                    // partner showed the default tunic (online and split screen) and a look 2 player read as "colour 32"
     if (looks[pid] != look) {
         looks[pid] = look;
-        LOG("[coop] player %d's look: %s\n", pid, look ? "the mods' look" : "Link");
+        LOG("[coop] player %d's look: %s%d\n", pid, look ? "look " : "Link ", look);
     }
     if (tints[pid] == tint) return;
     tints[pid] = tint;
     LOG("[coop] player %d's tunic colour: %d\n", pid, (int)tint);
 }
-static uint8_t tint_byte(uint8_t tint, uint8_t look) { return (uint8_t)(tint | (look ? COOP_LOOK_BIT : 0)); }
+static uint8_t tint_byte(uint8_t tint, uint8_t look) {
+    return (uint8_t)((tint & 0x0fu) | ((uint8_t)(look & 0x0fu) << COOP_LOOK_SHIFT));
+}
 
 static void take_names(const CoopNamePacket *p, const struct sockaddr_in *from) {
     uint64_t now = plat_now_ns();
@@ -2665,9 +2798,57 @@ static void take_names(const CoopNamePacket *p, const struct sockaddr_in *from) 
         host_enemy_hp = p->enemy_hp - 1;
         LOG("[coop] the host's enemy life: +%d%% per extra player\n", host_enemy_hp);
     }
-    if (p->revive && host_revive != p->revive - 1) {
-        host_revive = p->revive - 1;
-        LOG("[coop] the host's choice when a player dies: %d (0 off, 1 revive window, 2 shared fate)\n", host_revive);
+    if (p->revive >> 8 & COOP_HOST_OPT2_KNOWN) {  // (111)
+        unsigned o2 = (unsigned)(p->revive >> 8);
+        int st = (o2 & COOP_HOST_OPT2_STORY_OFF) ? 0 : 1, pv = (o2 & COOP_HOST_OPT2_PVP_OFF) ? 0 : 1;
+        int ar = (int)((o2 & COOP_HOST_OPT2_ARENA_MASK) >> COOP_HOST_OPT2_ARENA_SHIFT);
+        if (host_story != st) {
+            host_story = st;
+            LOG("[coop] the host's shared cutscenes: %s\n", st ? "on" : "off");
+        }
+        if (host_pvp != pv) {
+            host_pvp = pv;
+            LOG("[coop] the host's player damage: %s\n", pv ? "on" : "off");
+        }
+        if (host_arena != ar) {
+            host_arena = ar;
+            LOG("[coop] the host's Coliseum Lynel level: %d\n", ar);
+        }
+    }
+    if ((p->revive & 0xff) && host_revive != (p->revive & 0xff) - 1) {
+        host_revive = (p->revive & 0xff) - 1;
+        LOG("[coop] the host's choice when a player dies: %d (0 off, 1 revive window all die, 2 shared fate, 3 revive window solo)\n", host_revive);
+    }
+    if (p->respawn && host_respawn != p->respawn - 1) {
+        host_respawn = p->respawn - 1;
+        LOG("[coop] the host's respawn after Game Over: %d (0 partner, 1 death location, 2 last save)\n", host_respawn);
+    }
+    if (p->share_opts & COOP_SHARE_OPT_KNOWN) {
+        int sp = (p->share_opts & COOP_SHARE_OPT_PROG) ? 1 : 0;
+        int si = (p->share_opts & COOP_SHARE_OPT_INV) ? 1 : 0;
+        int sr = (p->share_opts & COOP_SHARE_OPT_RUPEES) ? 1 : 0;
+        int vr = (int)((p->share_opts & COOP_SHARE_OPT_VRANGE_MASK) >> COOP_SHARE_OPT_VRANGE_SHIFT);
+        int rm = (p->share_opts & COOP_SHARE_OPT_REST_HOST) ? COOP_REST_HOST_ONLY : COOP_REST_VOTE;
+        if (host_share_prog != sp) {
+            host_share_prog = sp;
+            LOG("[coop] the host's shared progression: %s\n", sp ? "on" : "off");
+        }
+        if (host_share_inv != si) {
+            host_share_inv = si;
+            LOG("[coop] the host's shared inventory: %s\n", si ? "on" : "off");
+        }
+        if (host_share_rupees != sr) {
+            host_share_rupees = sr;
+            LOG("[coop] the host's shared rupees: %s\n", sr ? "on" : "off");
+        }
+        if (host_voice_range != vr) {
+            host_voice_range = vr;
+            LOG("[coop] the host's voice range: %d (0=15m, 1=30m, 2=60m, 3=Everywhere)\n", vr);
+        }
+        if (host_rest_mode != rm) {
+            host_rest_mode = rm;
+            LOG("[coop] the host's rest mode: %d (0=Vote, 1=Host only)\n", rm);
+        }
     }
     for (int i = 0; i < p->count; i++) {
         const CoopNameEntry *e = &p->e[i];
@@ -2690,7 +2871,16 @@ static void send_names(uint64_t now) {
     b.magic = COOP_NAME_MAGIC, b.version = COOP_VERSION, b.session = local_session, b.t_ns = now;
     if (host_mode) {
         b.enemy_hp = (uint16_t)(local_enemy_hp + 1);
-        b.revive = (uint16_t)(local_revive + 1);
+        b.revive = (uint16_t)((local_revive + 1) |
+                              ((COOP_HOST_OPT2_KNOWN | (local_story ? 0 : COOP_HOST_OPT2_STORY_OFF) |
+                                (local_pvp ? 0 : COOP_HOST_OPT2_PVP_OFF) |
+                                ((unsigned)(local_arena & 7) << COOP_HOST_OPT2_ARENA_SHIFT)) << 8));
+        b.respawn = (uint8_t)(local_respawn + 1);
+        b.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (local_share_prog ? COOP_SHARE_OPT_PROG : 0) |
+                                 (local_share_inv ? COOP_SHARE_OPT_INV : 0) |
+                                 (local_share_rupees ? COOP_SHARE_OPT_RUPEES : 0) |
+                                 (((uint8_t)(local_voice_range & 3)) << COOP_SHARE_OPT_VRANGE_SHIFT) |
+                                 (local_rest_mode ? COOP_SHARE_OPT_REST_HOST : 0));
         b.e[b.count].pid = 0, b.e[b.count].ping_ms = 0, b.e[b.count].tint = tint_byte(local_tint, local_look);
         memcpy(b.e[b.count].name, local_name, COOP_NAME_LEN), b.count++;
         for (int g = 1; g < COOP_MAX_PLAYERS; g++)
@@ -2756,9 +2946,118 @@ int coop_net_revive(void) {
     pthread_mutex_unlock(&lock);
     return v;
 }
+void coop_net_set_shared_story(bool on) {
+    pthread_mutex_lock(&lock);
+    local_story = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_shared_story(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_story : local_story;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_player_damage(bool on) {
+    pthread_mutex_lock(&lock);
+    local_pvp = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_player_damage(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_pvp : local_pvp;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_arena(int level) {
+    pthread_mutex_lock(&lock);
+    local_arena = level >= 0 && level <= COOP_ARENA_LEVELS ? level : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_arena(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_arena : local_arena;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_respawn(int mode) {
+    pthread_mutex_lock(&lock);
+    local_respawn = mode >= 0 && mode < COOP_RESPAWN_MODES ? mode : COOP_RESPAWN_PARTNER;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_respawn(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_respawn : local_respawn;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_share_prog(bool on) {
+    pthread_mutex_lock(&lock);
+    local_share_prog = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_share_prog(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_share_prog : local_share_prog;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_share_inv(bool on) {
+    pthread_mutex_lock(&lock);
+    local_share_inv = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_share_inv(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_share_inv : local_share_inv;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_share_rupees(bool on) {
+    pthread_mutex_lock(&lock);
+    local_share_rupees = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_share_rupees(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_share_rupees : local_share_rupees;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+// (108) Player pid's session as we know it (same link rules as a dish transfer). Our own id for ourselves, 0 when that
+// player has no world link with us.
+uint64_t coop_net_player_session(int pid) {
+    pthread_mutex_lock(&lock);
+    uint64_t s = 0;
+    if (pid == my_id && local_session) s = local_session;
+    else if (dish_link(pid)) s = dish_session_of(pid);
+    pthread_mutex_unlock(&lock);
+    return s;
+}
+void coop_net_set_voice_range(int range) {
+    pthread_mutex_lock(&lock);
+    local_voice_range = range >= 0 && range <= 3 ? range : 1;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_voice_range(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_voice_range : local_voice_range;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_rest_mode(int mode) {
+    pthread_mutex_lock(&lock);
+    local_rest_mode = mode == COOP_REST_HOST_ONLY ? COOP_REST_HOST_ONLY : COOP_REST_VOTE;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_rest_mode(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_rest_mode : local_rest_mode;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
 void coop_net_set_look(int look) {
     pthread_mutex_lock(&lock);
-    local_look = look == 1;
+    local_look = look > 0 && look <= 15 ? (uint8_t)look : 0;
     pthread_mutex_unlock(&lock);
 }
 int coop_net_player_look(int pid) {
@@ -3286,10 +3585,18 @@ bool coop_net_env_config(CoopNetConfig *c) {
 }
 
 static bool env_driven;
+static CoopNetConfig last_cfg;  // (2026-12-01, LOOKAPPLY) the running session as started: bound port, room code
 static char room_code[sizeof ((CoopNetConfig *)0)->code];
 static int local_join_port;
 static bool split_room;
-const char *coop_net_room_code(void) { return running && host_mode ? room_code : ""; }
+const char *coop_net_room_code(void) {
+    if (!running) return "";
+    if (!host_mode) {
+        const char *v = getenv("SAVAGEWIND_COOP_GUESTCODE");
+        if (v && !strcmp(v, "0")) return "";
+    }
+    return room_code;
+}
 int coop_net_local_join_port(void) { return running && host_mode ? local_join_port : 0; }
 bool coop_net_split_room(void) { return running && split_room; }
 
@@ -3446,6 +3753,9 @@ bool coop_net_start(const CoopNetConfig *cfg) {
         return false;
     }
     running = true;
+    last_cfg = *cfg;
+    last_cfg.port = port;  // (the one bound: a guest that comes back on it is "the same player, restarted")
+    snprintf(last_cfg.code, sizeof last_cfg.code, "%s", room_code);  // (a host's made-up code stays the same)
     // (coop-upnp) a host others reach from the internet: the router is asked to forward the port (background)
     if (host_mode && !split_room && (ntohl(a.sin_addr.s_addr) >> 24) != 127) coop_upnp_start(port);
     char peer_log[INET_ADDRSTRLEN + 8] = "(waiting for one)", peer_ip[INET_ADDRSTRLEN];
@@ -3471,8 +3781,18 @@ void coop_net_stop(void) {
     running = false, env_driven = false;
     coop_close(sock);
     sock = COOP_BAD_SOCKET;
-    retire(peer_session);
-    for (int g = 0; g < COOP_MAX_PLAYERS; g++) retire(conn[g].session), view_reset(g);
+    // (2026-12-02, REJOIN, GitHub #22 "after Leave co-op the guest cannot join again until the game is closed") The
+    // sessions we knew used to be retired here, and a retired session is ignored for the rest of the process: the
+    // host, still in the same session, could never be joined again from this game. Not needed: our next start gets a
+    // new local_session, and the other side's delayed packets echo the old one, so they still fail. The players are
+    // only forgotten. SAVAGEWIND_COOP_REJOIN=0: retired as before.
+    const char *rejoin = getenv("SAVAGEWIND_COOP_REJOIN");
+    bool keep = !(rejoin && !strcmp(rejoin, "0"));
+    if (!keep) retire(peer_session);
+    for (int g = 0; g < COOP_MAX_PLAYERS; g++) {
+        if (!keep) retire(conn[g].session);
+        view_reset(g);
+    }
     memset(conn, 0, sizeof conn);
     world_reset();
     have_peer = false, host_mode = false, peer_session = 0;
@@ -3482,11 +3802,73 @@ void coop_net_stop(void) {
     remote_hour = -1, remote_hour_ns = 0;
     host_enemy_hp = -1;
     host_revive = -1;
+    host_respawn = -1;
+    host_share_prog = -1;
+    host_share_inv = -1;
+    host_voice_range = -1;
+    host_rest_mode = -1;
+    host_story = host_pvp = host_arena = -1;  // (111)
     memset(relay_last_ns, 0, sizeof relay_last_ns);
     voice_rx_r = voice_rx_w = 0;
     room_code[0] = 0;
     pthread_mutex_unlock(&lock);
     LOG("[coop] network stopped (left the co-op session)\n");
+}
+
+// (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look" restarts the game in this process (rt_request_reboot): the
+// network is stopped first (the others see this player leave) and started again by itself after the restart with the
+// same mode, address, port, room code and name, so the others see the player come back (a guest on the same port is
+// "the same player, restarted"; a host on the same port is "a new host session", which guests follow).
+static CoopNetConfig resume_cfg;
+static bool resume_armed, resume_env;
+static int resume_tries;
+static uint64_t resume_next_ns;
+// coop_net_stop retires the sessions it knew (the host's, or the guests'), and a retired session is ignored for the
+// rest of the process. The players we come back to are those same sessions (the host or guests that did not restart):
+// they are let in again (delayed packets of the old pair still fail, they echo our old session).
+static uint64_t resume_keep[COOP_MAX_PLAYERS];
+static void unretire(uint64_t session) {
+    for (Retired **r = &retired; *r;)
+        if ((*r)->session == session) { Retired *d = *r; *r = d->next; free(d); }
+        else r = &(*r)->next;
+}
+bool coop_net_resume_arm(void) {
+    if (!running) return false;
+    resume_cfg = last_cfg;
+    pthread_mutex_lock(&lock);
+    snprintf(resume_cfg.name, sizeof resume_cfg.name, "%s", local_name);
+    memset(resume_keep, 0, sizeof resume_keep);
+    if (host_mode) for (int g = 1; g < COOP_MAX_PLAYERS; g++) resume_keep[g] = conn[g].used ? conn[g].session : 0;
+    else resume_keep[0] = peer_session;
+    pthread_mutex_unlock(&lock);
+    resume_env = env_driven;
+    resume_armed = true;
+    resume_tries = 0;
+    resume_next_ns = 0;
+    LOG("[coop] look apply: co-op starts again after the restart (%s, port %d)\n",
+        resume_cfg.mode == COOP_MODE_HOST ? "host" : "guest", resume_cfg.port);
+    return true;
+}
+bool coop_net_resume_pending(void) { return resume_armed; }
+void coop_net_resume_poll(void) {  // (game thread, every frame) start the armed session again once the net is off
+    if (!resume_armed || running) return;
+    uint64_t now = plat_now_ns();
+    if (now < resume_next_ns) return;
+    for (int g = 0; g < COOP_MAX_PLAYERS; g++)  // (the network thread is not running: the list is ours)
+        if (resume_keep[g]) unretire(resume_keep[g]), resume_keep[g] = 0;
+    if (coop_net_start(&resume_cfg)) {
+        env_driven = resume_env;
+        resume_armed = false;
+        LOG("[coop] look apply: co-op started again as %s\n", resume_cfg.mode == COOP_MODE_HOST ? "host" : "guest");
+        return;
+    }
+    if (++resume_tries >= 10) {  // (the port stays taken: give up, the co-op menu can start it)
+        resume_armed = false;
+        LOG("[coop] look apply: could not start co-op again: %s\n", start_error);
+        return;
+    }
+    if (resume_cfg.mode == COOP_MODE_JOIN && resume_tries >= 3) resume_cfg.port = 0;  // (a guest: any port then)
+    resume_next_ns = now + 1000000000ull;
 }
 
 bool coop_net_send_voice(const uint8_t *opus, int len, uint32_t seq, uint8_t flags) {

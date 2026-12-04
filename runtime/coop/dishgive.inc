@@ -31,6 +31,7 @@ static uint64_t dish_id, dish_next_send, dish_next_scan, dish_mem;
 // and the transfer state stay on the game thread.
 static CoopDish dish_req;
 static int dish_req_pending, dish_can_give;
+static void sharedinv_dish_resync(void);  // (108, sharedinv.inc: a manual give is not applied twice)
 static uint64_t dish_notice_until;
 static int dish_notice;
 static int dish_dev_action;  // control thread: -1 dump, 1..60 give that row
@@ -371,6 +372,7 @@ static void dish_frame(Cpu *c) {
                 dish_reply[g] = true;
                 dish_in.id = 0;
                 if (accepted) {
+                    sharedinv_dish_resync();  // (108) shared dishes: the transfer already happened
                     dish_next_scan = 0;
                     dish_status_set(DISH_RECEIVED);
                 }
@@ -397,12 +399,14 @@ static void dish_frame(Cpu *c) {
             dish_status_set(DISH_CHANGED);
             return;
         }
+        sharedinv_dish_resync();  // (108) shared dishes: this give is the transfer, not a pouch change to broadcast
         LOG("[coop] dishgive: removed %s to give\n", dish_out.dish.name);
         dish_next_scan = dish_next_send = 0;
         dish_status_set(DISH_SENDING);
     }
     if (dish_returning) {
         if (can_change_pouch && dish_add(c, mgr, &dish_out.dish)) {
+            sharedinv_dish_resync();  // (108) a returned dish is not a new shared dish
             LOG("[coop] dishgive: %s back in our pouch\n", dish_out.dish.name);
             dish_out.id = 0, dish_returning = false, dish_next_scan = 0;
             dish_status_set(DISH_RETURNED);

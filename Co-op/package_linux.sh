@@ -37,7 +37,7 @@ V=$L/coop-venv
 [ -x "$V/bin/pyinstaller" ] || { rm -rf "$V" && python3.12 -m venv "$V" &&
     "$V/bin/python" -m pip install -q --disable-pip-version-check oead==1.3.0 pyinstaller==6.22.3; }
 "$V/bin/python" -m PyInstaller --noconfirm --clean --log-level WARN --onedir --name coop-overlay \
-    --paths Co-op --hidden-import astree_tables --hidden-import bfres_rename \
+    --paths Co-op --hidden-import astree_tables --hidden-import bfres_rename --hidden-import look_clips \
     --distpath "$L/coop-overlay-dist" --workpath "$L/coop-pyinstaller" \
     --specpath "$L/coop-pyinstaller" Co-op/build_overlay.py
 
@@ -47,7 +47,7 @@ cp "$B/savagewind" "$out/"
 llvm-strip --strip-debug "$out/savagewind"
 printf '%s\n' $ids > "$out/gamelib.id"
 cp -R "$L/coop-overlay-dist/coop-overlay" "$out/overlay-builder"
-cp Co-op/play_coop.sh Co-op/setup_coop.sh Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py \
+cp Co-op/play_coop.sh Co-op/setup_coop.sh Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py Co-op/look_clips.py \
    Co-op/CHANGELOG.md Co-op/VERSION docs/coop-linux.md "$out/"
 chmod +x "$out/play_coop.sh" "$out/setup_coop.sh" "$out/savagewind"
 cp docs/icon/icon_1024.png "$out/icon.png"

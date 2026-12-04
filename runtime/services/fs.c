@@ -93,6 +93,7 @@ static _Atomic bool inventory_clip_layout_valid;
 static _Atomic bool game_image_open;  // images[0] is open and indexed (fs_game_files_open)
 static pthread_mutex_t game_file_lock = PTHREAD_MUTEX_INITIALIZER;  // held while fs_game_file reads images[0]
 
+static void look_forget(void);  // ("Your look", below)
 // Reboot: the next boot builds its own index / overlay when the game opens the RomFS again.
 RT_ON_RESET(fs_reset) {
     pthread_mutex_lock(&game_file_lock);  // (first: no fs_game_file reads the image while it closes, or after)
@@ -116,6 +117,7 @@ RT_ON_RESET(fs_reset) {
     R = &images[0];
     atomic_store_explicit(&inventory_clip_layout_valid, false, memory_order_release);
     g_save_dir = "save";
+    look_forget();  // (2026-12-01, LOOKAPPLY) the next boot reads "Your look" again: an in-place restart applies it
 }
 
 // The overlay layer support lives in runtime/mods.c (mods_find_file, mods_active_*)
@@ -125,41 +127,90 @@ static const char *overlay_dir(void) {
     return e && *e ? e : NULL;
 }
 
-// (2026-11-28, co-op mod looks) The overlay's coop_look/ folder holds the mods' files for Link's own body / armor
-// models (Co-op/build_overlay.py LOOK: e.g. SWMM's Linkle). They replace the game's only when this player picks the
-// mods' look (settings coop_look, Options > Co-op "Your look"; SAVAGEWIND_COOP_LOOK=mod|game overrides), read once
-// at the first RomFS use, so a change applies at the next start. The partner figures use their own copies
-// (CoopM_ / CoopV_ model names), so in split screen each player can be Link or the mods' look.
+// (2026-11-28, co-op mod looks; 2026-12-01 multi-look) The overlay's coop_look/ folder (coop_look2/ for the second
+// look, ...) holds a mod character's files for Link's own body / armor models (Co-op/build_overlay.py LOOK: e.g.
+// SWMM's Linkle or Zelda's Ballad). They replace the game's only when this player picks that look (settings
+// coop_look, Options > Co-op "Your look"; SAVAGEWIND_COOP_LOOK=mod|game overrides), read once at the first RomFS use,
+// so a change applies at the next start. The overlay's coop_looks.txt lists the looks it has ("<index> <name>",
+// 1-based; an older overlay with only coop_look.txt is one look). The partner figures use their own copies
+// (CoopM_ / LnkM for look 1, Coop2_ / Lnk2 for look 2, ...), so in split screen each player can be Link or a look.
 #define LOOK_DIR "coop_look"
+#define LOOK_MAX 8
+static char look_names[LOOK_MAX + 1][48];  // 1-based names ("Mod look" when the list has none)
+static int look_n;                         // looks in the overlay (0: none)
+static int look_index;                     // this player's (0: Link)
+static int look_checked;
 static bool look_have;
-bool fs_coop_look_active(void);
-bool fs_coop_look_available(void) { (void)fs_coop_look_active(); return look_have; }  // (the overlay has a mod look)
-bool fs_coop_look_active(void) {
-    static int on = -1;
-    if (on >= 0) return on;
-    const char *dir = overlay_dir(), *e = getenv("SAVAGEWIND_COOP_LOOK");
-    bool want = e && *e ? (!strcmp(e, "mod") || !strcmp(e, "1")) : g_settings.coop_look == 1;
+static void look_read(void) {
+    if (look_checked) return;
+    look_checked = 1;
+    const char *dir = overlay_dir();
+    if (!dir) return;
     char mark[1100];
-    struct stat sb;
-    snprintf(mark, sizeof mark, "%s/coop_look.txt", dir ? dir : "");
-    bool have = dir && stat(mark, &sb) == 0;
-    on = want && have;
-    look_have = have;
-    if (want || have)
-        LOG("[fs] co-op look: %s (the overlay %s a mod look)\n", on ? "the mods' look" : "Link", have ? "has" : "has no");
-    return on;
+    snprintf(mark, sizeof mark, "%s/coop_looks.txt", dir);
+    FILE *f = fopen(mark, "rb");
+    if (f) {
+        char line[96];
+        while (fgets(line, sizeof line, f)) {
+            int k = atoi(line);
+            if (k < 1 || k > LOOK_MAX) continue;
+            const char *sp = strchr(line, ' ');
+            char name[48] = "Mod look";
+            if (sp) {
+                size_t n = strcspn(sp + 1, "\r\n");
+                if (n >= sizeof name) n = sizeof name - 1;
+                memcpy(name, sp + 1, n), name[n] = 0;
+            }
+            if (name[0]) snprintf(look_names[k], sizeof look_names[k], "%s", name);
+            if (k > look_n) look_n = k;
+        }
+        fclose(f);
+    } else {
+        struct stat sb;
+        snprintf(mark, sizeof mark, "%s/" LOOK_DIR ".txt", dir);
+        if (stat(mark, &sb) == 0) {  // (an overlay built before looks had names: one look)
+            look_n = 1;
+            snprintf(look_names[1], sizeof look_names[1], "Mod look");
+        }
+    }
+    look_have = look_n > 0;
+    const char *e = getenv("SAVAGEWIND_COOP_LOOK");
+    int want = e && *e ? ((!strcmp(e, "mod") || !strcmp(e, "1")) ? 1 : 0) : g_settings.coop_look;
+    if (want < 0 || want > look_n) want = 0;  // (a look this overlay does not have: Link)
+    look_index = want;
+    if (want || look_n)
+        LOG("[fs] co-op look: %s (the overlay has %d look%s)\n", want ? look_names[want] : "Link", look_n,
+            look_n == 1 ? "" : "s");
+}
+static void look_forget(void) {  // (fs_reset: a reboot of the game in this process)
+    memset(look_names, 0, sizeof look_names);
+    look_n = look_index = look_checked = 0;
+    look_have = false;
+}
+const char *fs_coop_look_name(int index) { look_read(); return index >= 1 && index <= look_n ? look_names[index] : ""; }
+int fs_coop_look_count(void) { look_read(); return look_n; }
+int fs_coop_look_index(void) { look_read(); return look_index; }
+bool fs_coop_look_available(void) { look_read(); return look_have; }  // (the overlay has a look)
+bool fs_coop_look_active(void) { look_read(); return look_index != 0; }
+static const char *fs_coop_look_dir(void) {  // coop_look, coop_look2, ...
+    look_read();
+    if (look_index <= 1) return LOOK_DIR;
+    static char d[24];
+    snprintf(d, sizeof d, LOOK_DIR "%d", look_index);
+    return d;
 }
 
-// Highest-priority replacement for RomFS file `path`: coop_look/ when this player chose the mods' look, else
+// Highest-priority replacement for RomFS file `path`: the chosen look's folder when this player picked one, else
 // runtime/mods.c's layered lookup (SAVAGEWIND_ROMFS_OVERLAY first, then Mods tab layers).
 static bool fs_find_overlay(const char *ov_sub, const char *path, char *out, size_t cap,
                             char *mod_name_out, size_t mod_name_cap) {
     const char *dir = overlay_dir();
     if (dir && R == &images[0] && fs_coop_look_active()) {
         struct stat sb;
-        snprintf(out, cap, "%s/" LOOK_DIR "/%s", dir, path);
+        const char *lk = fs_coop_look_dir();
+        snprintf(out, cap, "%s/%s/%s", dir, lk, path);
         if (stat(out, &sb) == 0 && S_ISREG(sb.st_mode)) {
-            if (mod_name_out && mod_name_cap) strlcpy(mod_name_out, LOOK_DIR, mod_name_cap);
+            if (mod_name_out && mod_name_cap) strlcpy(mod_name_out, lk, mod_name_cap);
             return true;
         }
     }
@@ -213,7 +264,7 @@ static void walk_new(const char *root, const char *rel, char **known, int nknown
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         if (!rel[0] && R == &images[0] && !strcmp(e->d_name, "aoc")) continue;  // (the add-on contents' files)
-        if (!rel[0] && !strcmp(e->d_name, LOOK_DIR)) continue;  // (co-op mod look: replacements, read by overlay_file)
+        if (!rel[0] && !strncmp(e->d_name, LOOK_DIR, sizeof LOOK_DIR - 1)) continue;  // (co-op mod look: replacements)
         char r2[1024], h2[1200];
         snprintf(r2, sizeof r2, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
         snprintf(h2, sizeof h2, "%s/%s", root, r2);
@@ -1827,7 +1878,7 @@ static void overlay_sizes_walk(const char *root, const char *rel, OverlaySize **
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.') continue;
         if (!rel[0] && R == &images[0] && !strcmp(e->d_name, "aoc")) continue;
-        if (!rel[0] && !strcmp(e->d_name, LOOK_DIR)) continue;  // (walked as its own root when it is in use)
+        if (!rel[0] && !strncmp(e->d_name, LOOK_DIR, sizeof LOOK_DIR - 1)) continue;  // (walked as its own root when in use)
         char r2[1024], h2[1200];
         snprintf(r2, sizeof r2, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
         snprintf(h2, sizeof h2, "%s/%s", root, r2);
@@ -1878,12 +1929,23 @@ static int rstb_overlay(uint8_t **dp, size_t *np, const OverlaySize *os, int nos
             // (2026-11-28, LOOK) a renamed model copy (Model/CoopV_Armor_001.bfres, build_overlay.py look_copy) needs
             // at least the game's entry of its plain name (already grown for models above): the loader's heap for
             // a model comes from it, and file size + 64 KB was too small (crash writing at 0x8, test_look.sh)
-            //  (CoopV_001 / CoopM_001 -> Armor_001, LnkV / LnkM -> Link)
+            //  (CoopV_001 / CoopM_001 -> Armor_001, LnkV / LnkM -> Link; 2026-12-01 look 2+: Coop2_001 -> Armor_001,
+            //   Lnk2 -> Link, Player2Animation -> Player_Animation)
             char like[300] = "";
-            if (!strncmp(os[i].name, "Model/CoopV_", 12) || !strncmp(os[i].name, "Model/CoopM_", 12))
+            if (!strncmp(os[i].name, "Model/CoopV_", 12) || !strncmp(os[i].name, "Model/CoopM_", 12)) {
                 snprintf(like, sizeof like, "Model/Armor_%s", os[i].name + 12);
-            else if (!strncmp(os[i].name, "Model/LnkV.", 11) || !strncmp(os[i].name, "Model/LnkM.", 11))
+            } else if (!strncmp(os[i].name, "Model/Coop", 10) && os[i].name[10] && os[i].name[10] != '_') {
+                const char *us = strchr(os[i].name + 10, '_');
+                if (us) snprintf(like, sizeof like, "Model/Armor_%s", us + 1);
+            } else if ((!strncmp(os[i].name, "Model/LnkV.", 11) || !strncmp(os[i].name, "Model/LnkM.", 11) ||
+                        (!strncmp(os[i].name, "Model/Lnk", 9) && os[i].name[9] >= '0' && os[i].name[9] <= 'Z'))) {
                 snprintf(like, sizeof like, "Model/Link%s", os[i].name + 10);
+            } else if ((!strncmp(os[i].name, "Model/PlayerVAnimation.", 23) || !strncmp(os[i].name, "Model/PlayerMAnimation.", 23) ||
+                        (!strncmp(os[i].name, "Model/Player", 12) && os[i].name[12] >= '0' && os[i].name[12] <= 'Z')) &&
+                       (!getenv("SAVAGEWIND_COOP_ANIMLOOK") || strcmp(getenv("SAVAGEWIND_COOP_ANIMLOOK"), "0") != 0)) {
+                const char *suf = strstr(os[i].name, "Animation.");
+                if (suf) snprintf(like, sizeof like, "Model/Player_Animation%s", suf + 9);
+            }
             if (like[0]) {
                 uint32_t *ls = rstb_entry(d, ncrc, nname, like), lv = 0;
                 if (ls) memcpy(&lv, ls, 4);
@@ -1962,7 +2024,7 @@ static void rstb_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         snprintf(root, sizeof root, "%s/%s", overlay_dir(), R->ov_sub ? R->ov_sub : "");
         overlay_sizes_walk(root, "", &os, &nos, &oscap);
         if (fs_coop_look_active()) {  // (its files replace the game's under their plain names)
-            snprintf(root, sizeof root, "%s/" LOOK_DIR, overlay_dir());
+            snprintf(root, sizeof root, "%s/%s", overlay_dir(), fs_coop_look_dir());
             overlay_sizes_walk(root, "", &os, &nos, &oscap);
         }
     }

@@ -303,6 +303,25 @@ static bool ice_mine_near(const float p[3]) {
     }
     return false;
 }
+// (2026-12-01, ICECHEST) Is p within r metres (flat) of one of our blocks (1) or only of a copy of the partner's (2)? 0: none.
+static int ice_block_near(const float p[3], float r) {
+    int res = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        const struct Ice *t = pass ? ice_copy : ice_mine;
+        int n = pass ? ice_copy_n : ice_mine_n;
+        for (int i = 0; i < n; i++) {
+            if (!in_guest(t[i].actor)) continue;
+            const float *m = (const float *)(uintptr_t)(t[i].actor + ACTOR_MTX);
+            if (m[3] == 0 && m[7] == 0 && m[11] == 0) continue;
+            float dx = p[0] - m[3], dz = p[2] - m[11], dy = p[1] - m[7];
+            if (dx * dx + dz * dz < r * r && dy > -6.0f && dy < 6.0f) {
+                if (!pass) return 1;
+                res = 2;
+            }
+        }
+    }
+    return res;
+}
 static void ice_found(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)c, (void)name;
     const float *me = ctx;

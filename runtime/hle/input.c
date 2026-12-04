@@ -119,17 +119,109 @@ static int pad_wanted(void) {  // 0: any (the first), -1: none, n: player n
     return want;
 }
 // The gamepad this game should use among the connected ones (0: none). Two games on one PC must pick different
-// pads the same way: XInput controllers keep their player slot in every process; others go by connection order.
+// pads the same way.
+// (2026-12-02, PADMAP; SAVAGEWIND_COOP_PADMAP=0 restores the old rule) Every game builds the same full table
+// "controller n -> pad" and takes its own row, so one pad can never be two players' controller:
+//   1. an XInput pad (SDL path "XInput#<u>") is controller u+1, as XInput numbers it in every process;
+//   2. every other pad fills the free numbers in order of its device path (the same string in every process).
+// The old rule mixed two numberings: "the pad whose player index is n-1, else the n-th one connected". SDL hands
+// out player indices per process, so in the user's 3-player test (DualSense + Xbox 360) player 1 (controller 1:
+// the Xbox, XInput slot 0) and player 2 (controller 2: no pad with index 1, so "the 2nd connected" = the Xbox again)
+// both read the Xbox 360 controller (local/split1202.log + split-player2's log).
+static int pad_xinput_slot(SDL_JoystickID id) {
+    const char *p = SDL_GetGamepadPathForID(id);
+    if (!p || strncmp(p, "XInput#", 7) || !isdigit((unsigned char)p[7])) return -1;
+    int u = atoi(p + 7);
+    return u >= 0 && u < 4 ? u : -1;
+}
+static void pad_key(SDL_JoystickID id, char *out, size_t size) {  // the stable sort key: path, else GUID + name
+    const char *p = SDL_GetGamepadPathForID(id);
+    if (p && *p) { snprintf(out, size, "%s", p); return; }
+    char guid[40];
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof guid);
+    const char *name = SDL_GetGamepadNameForID(id);
+    snprintf(out, size, "~%s %s", guid, name ? name : "");
+}
+static bool padmap_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SAVAGEWIND_COOP_PADMAP"); on = !(e && !strcmp(e, "0")); }
+    return on;
+}
+static bool padvirt_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SAVAGEWIND_COOP_PADVIRT"); on = !(e && !strcmp(e, "0")); }
+    return on;
+}
+#ifndef _WIN32
+static int plat_pad_virtual_xinput(void) { return 0; }
+static bool plat_pad_path_virtual(const char *sdl_path) { (void)sdl_path; return false; }
+#endif
 static SDL_JoystickID pad_pick(void) {
     int want = pad_wanted();
     if (want < 0) return 0;
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n), found = 0;
-    if (ids && n > 0) {
-        if (want == 0) found = ids[0];
+    if (ids && n > 0 && want == 0) found = ids[0];
+    else if (ids && n > 0 && !padmap_on()) {
         for (int i = 0; i < n && !found; i++)
             if (SDL_GetGamepadPlayerIndexForID(ids[i]) == want - 1) found = ids[i];
         if (!found && want <= n) found = ids[want - 1];
+    } else if (ids && n > 0) {
+        enum { MAXP = 16 };
+        SDL_JoystickID table[MAXP + 1] = {0};  // controller number -> pad
+        bool placed[MAXP] = {0};
+        int m = n < MAXP ? n : MAXP;
+        // (PADVIRT; SAVAGEWIND_COOP_PADVIRT=0 keeps them) A virtual pad that mirrors a real one is left out while
+        // a real one is connected: DSX / DS4Windows (ViGEm) show an "Xbox 360 Controller" beside the DualSense, and
+        // in the user's test player 1 read that one and player 2 the DualSense itself - one controller, two players.
+        bool virt[MAXP] = {0};
+        if (padvirt_on()) {
+            int nx = 0, real = 0;
+            for (int i = 0; i < m; i++) nx += pad_xinput_slot(ids[i]) >= 0;
+            int vx = nx ? plat_pad_virtual_xinput() : 0;  // (XInput: only a count, so all of them or none)
+            for (int i = 0; i < m; i++) {
+                virt[i] = pad_xinput_slot(ids[i]) >= 0 ? vx >= nx : plat_pad_path_virtual(SDL_GetGamepadPathForID(ids[i]));
+                real += !virt[i];
+            }
+            if (!real) memset(virt, 0, sizeof virt);  // (only virtual ones: they are the controllers)
+            for (int i = 0; i < m; i++) placed[i] = virt[i];
+        }
+        for (int i = 0; i < m; i++) {
+            if (placed[i]) continue;
+            int u = pad_xinput_slot(ids[i]);
+            if (u >= 0 && !table[u + 1]) table[u + 1] = ids[i], placed[i] = true;
+        }
+        for (;;) {  // the rest by path, smallest first, into the free numbers
+            int best = -1;
+            char best_key[512] = "", key[512];
+            for (int i = 0; i < m; i++) {
+                if (placed[i]) continue;
+                pad_key(ids[i], key, sizeof key);
+                if (best < 0 || strcmp(key, best_key) < 0) best = i, snprintf(best_key, sizeof best_key, "%s", key);
+            }
+            if (best < 0) break;
+            placed[best] = true;
+            for (int c = 1; c <= MAXP; c++)
+                if (!table[c]) { table[c] = ids[best]; break; }
+        }
+        if (want <= MAXP) found = table[want];
+        static int logged_n = -1, logged_want = -1;
+        if (logged_n != n || logged_want != want) {
+            logged_n = n, logged_want = want;
+            for (int c = 1; c <= MAXP; c++) {
+                if (!table[c]) continue;
+                const char *nm = SDL_GetGamepadNameForID(table[c]), *pth = SDL_GetGamepadPathForID(table[c]);
+                LOG("[input] padmap: controller %d = %s (%s)%s\n", c, nm ? nm : "?", pth ? pth : "no path",
+                    c == want ? " <- this game" : "");
+            }
+            for (int i = 0; i < m; i++)
+                if (virt[i]) {
+                    const char *nm = SDL_GetGamepadNameForID(ids[i]);
+                    LOG("[input] padmap: %s left out: a virtual controller (ViGEm: DSX, DS4Windows...) beside a real "
+                        "one, probably the same controller\n", nm ? nm : "?");
+                }
+            if (!found) LOG("[input] padmap: no controller %d connected (keyboard and mouse only)\n", want);
+        }
     }
     SDL_free(ids);
     return found;
@@ -1162,9 +1254,21 @@ RT_ON_RESET(input_reboot_reset) {
 // content notice, which only B closes), once per game start, until the game has left the start screen. Any button of
 // the player's stops it at once. The setting is read at each game start.
 static bool auto_armed, auto_read, auto_title_seen;
-RT_ON_RESET(auto_continue_reset) { auto_read = auto_armed = auto_title_seen = false; }
+static _Atomic bool auto_once;  // (2026-12-01, LOOKAPPLY) the next game start goes on to Continue even with the setting off
+static bool auto_by_once;  // (this start's auto Continue came from auto_once)
+void input_auto_continue_once(void) { auto_once = true; }
+// (LOOKAPPLY) the restart's Continue also runs while the window has no focus (a split-screen pane, another window in
+// front): it was asked for from inside the game; only the overlay holding the controls stops it
+static bool auto_once_wanted(void) { return auto_once || (auto_by_once && auto_armed); }
+RT_ON_RESET(auto_continue_reset) { auto_read = auto_armed = auto_title_seen = auto_by_once = false; }
 static uint64_t auto_continue_buttons(uint64_t player) {
-    if (!auto_read) auto_read = true, auto_armed = g_settings.auto_continue;
+    if (!auto_read) {
+        auto_read = true, auto_armed = g_settings.auto_continue;
+        if (auto_once) {
+            auto_once = false, auto_armed = auto_by_once = true;
+            LOG("[input] start at continue: once, after a restart to apply the look\n");
+        }
+    }
     if (!auto_armed) return 0;
     if (player) {
         auto_armed = false;
@@ -1349,7 +1453,8 @@ static void fill_state(Cpu *c) {
     bool in_menu = menu || ui_menu;
     uint64_t raw = menu ? 0 : (in_menu ? (key_buttons | pad_buttons) : act_gameplay_buttons(key_buttons | pad_buttons, game_key, host_buttons));
     uint64_t b = raw | (menu ? 0 : escape_buttons | bow) | script_buttons;
-    if (!menu) b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
+    if (!menu || (auto_once_wanted() && !menu_input_captured()))
+        b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
     bool in_play = !in_menu && !pc_cursor_active() && !framepace_in_event() && !framepace_dialogue_ui();
@@ -1394,6 +1499,7 @@ static void fill_state(Cpu *c) {
     // (after the control endpoint's buttons and sticks: a scripted press latches as a player's does)
     b = toggle_sprint(b, lx, ly, in_play);
     b = unconsumed_buttons(b);
+    { extern uint64_t coop_maptp_buttons(uint64_t); b = coop_maptp_buttons(b); }  // (co-op: A on the partner's map arrow)
     { extern uint64_t quick_replace_buttons(uint64_t); b = quick_replace_buttons(b); }
     b = quick_drop_action_filter_buttons(b);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&

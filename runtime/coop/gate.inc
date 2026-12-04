@@ -52,6 +52,7 @@ static bool world_actor_name(const char *n) {
            korok_actor_name(n);
 }
 struct NamedCtx { const char *prefix; uint64_t now; float me[3]; };
+static void korok_seen(Cpu *c, uint64_t a, const char *name, uint32_t hid, const char *flag, const float p[3]);
 static void named_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     struct NamedCtx *x = ctx;
     float p[3];
@@ -75,6 +76,7 @@ static void named_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     char flag[96];
     snprintf(flag, sizeof flag, "%s_%s_%u", x->prefix, name, hid);
     named_add(flag, hid, x->now);
+    if (korok_actor_name(name) && !strcmp(x->prefix, "MainField")) korok_seen(c, a, name, hid, flag, p);
 }
 
 static int pouch_read(struct PouchCount *out) {
@@ -140,9 +142,46 @@ static bool gdt_set_bool(Cpu *c, const char *name, bool val) {
     return ok;
 }
 
+// (2026-11-29, RELOADSYNC) Session-wide record of world bool flags that became true during this co-op session
+// (whether triggered locally or shared by a partner), plus high-water HiddenKorok_Number. When a player dies and
+// reloads an older disk save, BOTW rolls those flags back to 0; reloadsync_apply() restores them after the reload
+// without re-broadcasting them. SAVAGEWIND_COOP_RELOADSYNC=0 turns it off.
+#define SESSION_FLAGS_MAX 512
+static struct {
+    char flag[80];
+    uint32_t crc;
+    uint32_t hashid;
+    uint32_t area;
+} session_world_flags[SESSION_FLAGS_MAX];
+static int session_world_flag_n;
+static int32_t session_korok_max = -1;
+static bool reloadsync_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RELOADSYNC") && !strcmp(getenv("SAVAGEWIND_COOP_RELOADSYNC"), "0"));
+    return on;
+}
+static void session_flag_record(const char *flag, uint32_t hashid, uint32_t area) {
+    if (!flag || !flag[0]) return;
+    uint32_t crc = crc_of(flag);
+    for (int i = 0; i < session_world_flag_n; i++) {
+        if (session_world_flags[i].crc == crc && !strcmp(session_world_flags[i].flag, flag)) {
+            if (hashid && !session_world_flags[i].hashid) session_world_flags[i].hashid = hashid;
+            if (area && !session_world_flags[i].area) session_world_flags[i].area = area;
+            return;
+        }
+    }
+    if (session_world_flag_n >= SESSION_FLAGS_MAX) return;
+    snprintf(session_world_flags[session_world_flag_n].flag, sizeof session_world_flags[session_world_flag_n].flag, "%s", flag);
+    session_world_flags[session_world_flag_n].crc = crc;
+    session_world_flags[session_world_flag_n].hashid = hashid;
+    session_world_flags[session_world_flag_n].area = area;
+    session_world_flag_n++;
+}
+
 static void acq_send(void) {
     if (!acq.open) return;
     acq.open = false;
+    session_flag_record(acq.w.flag, acq.w.hashid, acq.w.area);
     bool ok = coop_net_send_event(EV_WORLD, &acq.w, sizeof acq.w);
     for (int i = 0; i < acq.n && ok; i++) ok = coop_net_send_event(EV_ITEM, &acq.items[i], sizeof acq.items[i]);
     char list[256] = "";
@@ -184,7 +223,17 @@ static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29:
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
 static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
+static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (108, COOP_EV_SHAREDINV_DISH 42)
 static bool downed_active(void);
+static bool downed_is_alive(void);
+static int respawn_mode(void);
+static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
+static bool shared_inv_on(void);
+static bool sharedinv_handles_name(const char *name);
+static void sharedinv_note_applied(const char *name, int32_t delta);
+static void sharedinv_ev(const uint8_t *data, int len, int origin);
+static void rest_ev(const uint8_t *data, int len, int origin);  // (107, REST: rest.inc)
+static void korok_ev(const uint8_t *data, int len, int origin);  // (110, KOROKAPPEAR: korok.inc)
 static void arrow_fly_ev(const uint8_t *data, int len);  // (COOP_EV_ARROW_FLY 22: arrows.inc)
 static void chest_shut_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CHEST_SHUT 23: below)
 static void gate_frame(Cpu *c, uint64_t now);
@@ -208,11 +257,16 @@ static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const cha
 #define A_GETDEMO_OPEN 0x70013e942cull
 #define A_GETDEMO_IS_OPEN 0x70013e8bccull
 #define A_SCREEN_MGR 0x7001e374b8ull
+#define GETDEMO_Q_MAX 24
 static bool peer_world_chest;  // (the last EV_WORLD taken was a chest: its EV_ITEMs get the window)
-static struct { char name[64]; uint64_t queued_ns; int mode; } getdemo_q[8];  // (mode 0 pick-up panel, 1 flow, 2 dialog)
+static struct { char name[64]; uint64_t queued_ns; int mode; } getdemo_q[GETDEMO_Q_MAX];  // (mode 0 pick-up panel, 1 flow, 2 dialog)
 static int getdemo_n;
 static bool getdemo_mine;
 static uint64_t getdemo_watch_until_ns;  // (diagnostic: window / pause / event changes logged for a few seconds)
+static bool pickup_toast_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_PICKUP_TOAST", &on);
+}
 // (2026-11-16, a probe) Both routes to the big window fail the same way: the window's screen does not exist
 // until the open call creates it, goes to its loading state (0xfe = 3) and is shut and freed within 2 frames (also when
 // the open call is repeated every frame for 1.5 s). Cause not found (polish2, 2026-11-16, ~1.5 h: the window's show
@@ -246,7 +300,8 @@ static bool pickup_win_show(Cpu *c, const char *name) {
     return ok;
 }
 static void getdemo_push_mode(const char *name, int mode) {
-    if (getdemo_n >= 8) return;
+    if (!name || !name[0] || getdemo_n >= GETDEMO_Q_MAX) return;
+    if (getdemo_n > 0 && !strcmp(getdemo_q[getdemo_n - 1].name, name)) return;
     snprintf(getdemo_q[getdemo_n].name, sizeof getdemo_q[0].name, "%s", name);
     getdemo_q[getdemo_n].mode = mode;
     getdemo_q[getdemo_n++].queued_ns = plat_now_ns();
@@ -323,7 +378,7 @@ static void getdemo_frame(Cpu *c) {
     if (mode == 0) {  // (the pick-up panel: no pause, no event: only not in a menu)
         if (local_paused()) return;
         bool shown = pickup_win_show(c, getdemo_q[0].name);
-        LOG("[coop] item from the other player's chest: %s in the pick-up panel: %s\n", getdemo_q[0].name,
+        LOG("[coop] shared item: %s in the pick-up panel: %s\n", getdemo_q[0].name,
             shown ? "shown" : "panel not ready, retried");
         if (shown) getdemo_pop();
         return;
@@ -343,6 +398,54 @@ static void getdemo_frame(Cpu *c) {
     if (ok) getdemo_mine = flow, getdemo_pop();
 }
 static struct { int count; int32_t had; uint64_t until_ns; } orb_wait;  // (shared spirit orb held in a shrine)
+// (2026-11-29, GitHub #2, MENUSHARE) Shared items / Korok seeds arriving while the receiver has a pause / inventory
+// menu open (local_paused()) or during spawn_hold() are queued and granted once back in normal gameplay, so an open
+// PauseMenuDataMgr UI never drops or overwrites them. Distance is still checked when EV_WORLD arrives.
+// SAVAGEWIND_COOP_MENUSHARE=0: off (grant immediately as before).
+#define MENU_SHARE_MAX 32
+#define MENU_SHARE_SETTLE_NS 250000000ull
+#define MENU_SHARE_TTL_NS 300000000000ull
+static struct { char name[64]; int32_t count; bool from_chest; uint64_t queued_ns; } menu_share_q[MENU_SHARE_MAX];
+static int menu_share_n;
+static uint64_t menu_share_calm_ns;
+static bool menushare_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_MENUSHARE");
+    return on;
+}
+static void menu_share_push(const char *name, int32_t count, bool from_chest, uint64_t now) {
+    if (menu_share_n >= MENU_SHARE_MAX) {
+        LOG("[coop] share from the other player: menu queue full, dropping %s x%d\n", name, count);
+        return;
+    }
+    snprintf(menu_share_q[menu_share_n].name, sizeof menu_share_q[0].name, "%s", name);
+    menu_share_q[menu_share_n].count = count;
+    menu_share_q[menu_share_n].from_chest = from_chest;
+    menu_share_q[menu_share_n].queued_ns = now;
+    menu_share_n++;
+    LOG("[coop] share from the other player: %s x%d queued (%s): will grant after menu closes\n", name, count,
+        local_paused() ? "menu open" : "busy");
+}
+static void menu_share_frame(Cpu *c, uint64_t now) {
+    if (!menu_share_n) { menu_share_calm_ns = 0; return; }
+    if (!local_in_world() || local_paused() || spawn_hold()) { menu_share_calm_ns = 0; return; }
+    if (!menu_share_calm_ns) { menu_share_calm_ns = now; return; }
+    if (now - menu_share_calm_ns < MENU_SHARE_SETTLE_NS) return;
+    int n = menu_share_n;
+    menu_share_n = 0;
+    menu_share_calm_ns = 0;
+    for (int i = 0; i < n; i++) {
+        if (now - menu_share_q[i].queued_ns > MENU_SHARE_TTL_NS) {
+            LOG("[coop] share from the other player: queued %s x%d expired\n", menu_share_q[i].name, menu_share_q[i].count);
+            continue;
+        }
+        int32_t had = pouch_count_of(menu_share_q[i].name);
+        give_shared_item(c, menu_share_q[i].name, menu_share_q[i].count);
+        if ((pickup_toast_on() || menu_share_q[i].from_chest) && pouch_count_of(menu_share_q[i].name) > had &&
+            getdemo_mode() >= 0)
+            getdemo_push(menu_share_q[i].name);
+    }
+}
 static bool chest_early_was(uint64_t a);  // (chest_early_frame) a chest we locked when another player began opening it
 // (2026-11-16) The freeze bit (ENEMY_SKIP_AI) also stops the chest's model animation: an AS played on a frozen chest
 // never moves the lid, and freezing holds the lid wherever it is (probes, one game:
@@ -411,9 +514,40 @@ static void chest_lid_frame(Cpu *c) {
         for (int i = 0; i < 4; i++)
             if (chest_lid[i].a) chest_lid[i].at_ns += now_ns - last_ns;
     last_ns = now_ns;
+    // (CHESTWALKUP, 2026-12-03 real session: the partner opened a chest while our Link was > 4 m away; the lid
+    // played free for 6 s, our player walked up and opened it too, then the freeze stopped the lid under our own
+    // opening event = softlock, Demo000_0 never ended.) While the lid plays, our Link coming within CHEST_LID_NEAR
+    // takes the near path at once (open pose, locked in a moment); and the freeze never lands while our own chest
+    // event runs (that opening is left to finish). SAVAGEWIND_COOP_CHESTWALKUP=0: off.
+    static int walkup_on = -1;
+    if (walkup_on < 0) walkup_on = look_on("SAVAGEWIND_COOP_CHESTWALKUP");
+    if (walkup_on && local_in_world()) {
+        float me[3];
+        memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
+        for (int i = 0; i < 4; i++) {
+            uint64_t a = chest_lid[i].a;
+            if (!a || chest_lid[i].stage != 0 || !in_guest(a)) continue;
+            float dx = LDF32(a + ACTOR_MTX + 12) - me[0], dz = LDF32(a + ACTOR_MTX + 44) - me[2];
+            if (dx * dx + dz * dz >= CHEST_LID_NEAR * CHEST_LID_NEAR || local_chest_opening(3000000000ull)) continue;
+            play_anim(c, a, "OpenWait", 0);
+            chest_lid[i].stage = 1, chest_lid[i].at_ns = now_ns + CHEST_LID_NEAR_NS;
+            LOG("[coop] chest %llx: our Link came close while the lid played: open pose now, locked in a moment\n",
+                (unsigned long long)a);
+        }
+    }
     for (int i = 0; i < 4; i++) {
         if (!chest_lid[i].a || plat_now_ns() < chest_lid[i].at_ns) continue;
         uint64_t a = chest_lid[i].a;
+        if (walkup_on && chest_lid[i].stage == 1 && local_chest_opening(3000000000ull)) {
+            static uint64_t said_ns;
+            if (now_ns - said_ns > 2000000000ull) {
+                said_ns = now_ns;
+                LOG("[coop] chest %llx: our own chest opening runs: not frozen (it would hold our event)\n",
+                    (unsigned long long)a);
+            }
+            chest_lid[i].at_ns = now_ns + 500000000ull;  // (tried again once our event is over)
+            continue;
+        }
         if (!local_in_world()) { chest_lid[i].a = 0; continue; }
         chest_lid_find = a;
         walk_actors(c, share_actor_name, chest_lid_seen, NULL);
@@ -435,10 +569,91 @@ static void chest_lid_frame(Cpu *c) {
         LOG("[coop] chest %llx: lid played, frozen now (AS: %s)\n", (unsigned long long)a, all);
     }
 }
+static bool fardeath_enemy_name(const char *n) { return !strncmp(n, "Enemy_", 6) && !strstr(n, "Stal"); }
 static void find_hashid(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)name;
     struct HashHit *hit = ctx;
     if (!hit->a && actor_hash(c, a) == hit->hid) hit->a = a;
+}
+
+// ---- SESSIONKILLS (2026-12-02, user report, paraphrased: when someone loads in, or dies and comes back, can't that bug out enemies?)
+// Every enemy kill of the session (its revival flag MainField_Enemy_<name>_<hash>, ours and the partners') is kept
+// here until the next blood moon (weather.inc clears it, as the game clears the flags):
+// (1) a Game Over reload of an older save turned those flags off again, so those enemies came back in that game only
+//     (the partners' games had them dead: an enemy only one player saw). Whenever our world becomes loaded, every
+//     listed flag that is off is set again; a copy the game already placed dies once set up (enemies_frame.inc
+//     sk_dead).
+// (2) a player who joined later never heard of earlier kills. When another player appears, the list is sent again
+//     (paced, SK_SEND_PER_FRAME) as the usual EV_WORLD kill marked SK_REPLAY in its area field (no layout change):
+//     the receiver sets the flag even when it has that enemy alive (it is dead for the sender, not in a live fight).
+// Off: SAVAGEWIND_COOP_SESSIONKILLS=0.
+#define SK_MAX 2048
+#define SK_SLOTS 4096  // (open addressing, power of 2)
+#define SK_REPLAY 0x4b494c4cu
+#define SK_SEND_PER_FRAME 6
+static struct { uint32_t hash; char flag[80]; } sk_list[SK_MAX];
+static int sk_n;
+static uint32_t sk_slot[SK_SLOTS];  // hashes (0: empty)
+static int sk_send_i = -1;          // next list entry to send (-1: nothing to send)
+static int sk_on_c = -1;
+static bool sk_on(void) { return fardeath_on() && env_on("SAVAGEWIND_COOP_SESSIONKILLS", &sk_on_c); }
+static bool sk_has(uint32_t h) {
+    if (!h) return false;
+    for (uint32_t i = h & (SK_SLOTS - 1), n = 0; n < SK_SLOTS; i = (i + 1) & (SK_SLOTS - 1), n++) {
+        if (sk_slot[i] == h) return true;
+        if (!sk_slot[i]) return false;
+    }
+    return false;
+}
+static void sk_record(const char *flag, uint32_t h) {
+    if (!h || !flag || strncmp(flag, "MainField_Enemy_", 16) || strlen(flag) >= sizeof sk_list[0].flag || sk_has(h) ||
+        sk_n >= SK_MAX || !sk_on())
+        return;
+    sk_list[sk_n].hash = h;
+    snprintf(sk_list[sk_n].flag, sizeof sk_list[sk_n].flag, "%s", flag);
+    sk_n++;
+    uint32_t i = h & (SK_SLOTS - 1);
+    while (sk_slot[i]) i = (i + 1) & (SK_SLOTS - 1);
+    sk_slot[i] = h;
+}
+static void sk_clear(const char *why) {
+    if (sk_n) LOG("[coop] session kills: %d forgotten (%s)\n", sk_n, why);
+    sk_n = 0, sk_send_i = -1;
+    memset(sk_slot, 0, sizeof sk_slot);
+}
+// (enemies_frame.inc) an enemy set up and alive here that the session knows is dead and whose flag is on: it dies
+static bool sk_dead(uint32_t h) { return sk_on() && sk_has(h); }
+static void sk_apply(Cpu *c, const char *why) {
+    if (!sk_on() || !sk_n) return;
+    int set = 0;
+    for (int i = 0; i < sk_n; i++)
+        if (gdt_get_bool(sk_list[i].flag) == 0 && gdt_set_bool(c, sk_list[i].flag, true)) set++;
+    LOG("[coop] session kills: %s: %d of %d enemy flags were off here, set again\n", why, set, sk_n);
+}
+static void sk_frame(Cpu *c) {
+    static bool was_in;
+    static uint32_t players_was;
+    bool in = local_in_world();
+    if (in && !was_in) sk_apply(c, "world loaded");
+    was_in = in;
+    if (!sk_on() || !coop_net_on()) { players_was = 0; return; }
+    uint32_t players = coop_net_players(3.0);
+    if (players & ~players_was && sk_n) {
+        sk_send_i = 0;
+        LOG("[coop] session kills: another player appeared (players %x -> %x): sending our %d kills\n", players_was,
+            players, sk_n);
+    }
+    players_was = players;
+    for (int k = 0; k < SK_SEND_PER_FRAME && sk_send_i >= 0 && sk_send_i < sk_n; k++) {
+        EvWorld w;
+        memset(&w, 0, sizeof w);
+        w.hashid = sk_list[sk_send_i].hash;
+        w.area = SK_REPLAY;
+        snprintf(w.flag, sizeof w.flag, "%s", sk_list[sk_send_i].flag);
+        if (!coop_net_send_event(EV_WORLD, &w, sizeof w)) break;  // (queue full: again next frame)
+        sk_send_i++;
+    }
+    if (sk_send_i >= sk_n) sk_send_i = -1;
 }
 
 // A peer's event (game thread).
@@ -454,6 +669,29 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             peer_world_taken = false;
             return;
         }
+        // (FARDEATH, enemies_frame.inc) an enemy that died in the partner's game: its flag here at any distance, so
+        // it is not placed again until the blood moon. One loaded here right now is left to the enemy sync.
+        if (!strncmp(w.flag, "MainField_Enemy_", 16)) {
+            peer_world_taken = false;
+            bool replay = w.area == SK_REPLAY;  // (SESSIONKILLS: a partner's earlier kill, sent again)
+            sk_record(w.flag, w.hashid);  // (also while loading: set when our world is loaded, sk_frame)
+            if (!fardeath_on() || !local_in_world() || gdt_get_bool(w.flag) != 0) return;
+            for (int k = 0; k < enemy_count && !replay; k++)
+                if (enemies[k].hash == w.hashid && enemies[k].actor && enemies[k].last > 1) {
+                    LOG("[coop] enemy flag %s from the partner: it is set up and alive here: left to the enemy sync\n",
+                        w.flag);
+                    return;
+                }
+            bool ok = gdt_set_bool(c, w.flag, true);
+            // (the game may already have created it here, far from us, not set up yet: the flag only stops the next
+            // placing, and a removed copy was placed again; it dies the game's way once set up, enemies_frame.inc)
+            struct HashHit hit = {w.hashid, 0};
+            if (ok && w.hashid) walk_actors(c, fardeath_enemy_name, find_hashid, &hit);
+            if (hit.a) fardead_add(w.hashid);
+            LOG("[coop] enemy flag %s from the partner (died there): %s%s\n", w.flag, ok ? "set here" : "could not set",
+                hit.a ? "; our copy waits to be set up, then dies" : "");
+            return;
+        }
         // (the area the flag turned on in, sent with it: the other player may have left it since, e.g. a shrine's
         // clear goes out once they ride back up, seen 2026-11-08)
         char area[96];
@@ -466,31 +704,24 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         // Sheikah Tower still gets the tower/quest flags that fire after the cutscene moves Link to the top.
         bool whole_shrine = same_area && !strncmp(area, "CDungeon", 8) &&
                             (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
-                             (w.hashid && !strncmp(w.flag, "CDungeon_TBox_", 14)));  // (a shrine's chests: as its treasure)
+                             (w.hashid && !strncmp(w.flag, "CDungeon_TBox_", 14)) ||  // (a shrine's chests: as its treasure)
+                             rune_flag(w.flag));  // (RUNESHARE, world.inc: a Plateau rune, anywhere in its shrine)
         // (2026-11-12) Inside a Divine Beast: everything from a partner in the same beast (they are 200 m long; the
         // terminals and the main control unit are progress for both).
         bool whole_beast = same_area && beast_on() && !strncmp(area, "MainFieldDungeon/Remains", 24);
         // (2026-11-14) In the Sanctum / Ganon's arena or the Dark Beast's field: story flags from a partner there too.
         bool whole_castle = same_area && !w.hashid && castle_whole(w.pos, me);
         float dist_check = (!w.hashid && fabsf(dy) < 120.0f) ? d_xz : d;
-        peer_world_taken = local_in_world() && same_area &&
-                           (dist_check < share_radius() || whole_shrine || whole_beast || whole_castle);
+        bool global_prog = shared_prog_on() &&
+                           (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
+                            !strncmp(w.flag, "MapTower_", 9) || !strncmp(w.flag, "Location_MapTower", 17) ||
+                            !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag));
+        bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
+        float eff_radius = enemy_chest && share_radius() < 120.0f ? 120.0f : share_radius();
+        peer_world_taken = local_in_world() &&
+                           (global_prog || (same_area && (dist_check < eff_radius || whole_shrine || whole_beast || whole_castle)));
         if (!peer_world_taken) {
-            // (2026-11-17, play report: "the other players must not be able to open the chest once one player opened
-            // it".) A chest opened by a player too far away for its items: still opened here (flag set, our copy
-            // locked), its items not given. SAVAGEWIND_COOP_CHESTFAR=0: left closed here, as before.
-            if (w.hashid && strstr(w.flag, "_TBox_") && same_area && local_in_world() &&
-                look_on("SAVAGEWIND_COOP_CHESTFAR") && gdt_get_bool(w.flag) == 0) {
-                gdt_set_bool(c, w.flag, true);
-                applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
-                applied_next = (applied_next + 1) % 64;
-                struct HashHit hit = {w.hashid, 0};
-                walk_actors(c, share_actor_name, find_hashid, &hit);
-                if (hit.a && !chest_early_was(hit.a)) chest_lid_open(c, hit.a);
-                LOG("[coop] share from the other player: %s - %.0f m away: chest opened here too%s, items not given\n",
-                    w.flag, d, hit.a ? " (ours locked)" : "");
-                return;
-            }
+            // Leave far chests closed here when items are not given so the partner can still open them upon arrival.
             LOG("[coop] share from the other player: %s - not here (%.0f m away%s)\n", w.flag, d,
                 same_area ? "" : ", another area");
             return;
@@ -511,8 +742,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         // within 4 m of it, it is ours being opened: leave the chest alone and take none of their items (our own
         // scene gives ours; the other game skips ours since its flag is on). SAVAGEWIND_COOP_CHESTBOTH=0: off.
         struct HashHit chest = {w.hashid, 0};
-        if (w.hashid && strstr(w.flag, "_TBox_") && look_on("SAVAGEWIND_COOP_CHESTBOTH") && local_chest_open_ns &&
-            plat_now_ns() - local_chest_open_ns < 10000000000ull &&
+        if (w.hashid && strstr(w.flag, "_TBox_") && look_on("SAVAGEWIND_COOP_CHESTBOTH") &&
+            local_chest_opening(10000000000ull) &&
             (walk_actors(c, share_actor_name, find_hashid, &chest), chest.a)) {
             float cx = LDF32(chest.a + ACTOR_MTX + 12) - me[0], cz = LDF32(chest.a + ACTOR_MTX + 44) - me[2];
             if (cx * cx + cz * cz < 16.0f) {
@@ -524,6 +755,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         }
         peer_world_chest = w.hashid && strstr(w.flag, "_TBox_");
         gdt_set_bool(c, w.flag, true);
+        session_flag_record(w.flag, w.hashid, w.area);
         applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
         applied_next = (applied_next + 1) % 64;
         // A placed item/weapon the other player picked up: gone here too (its actor; the flag keeps it gone).
@@ -559,6 +791,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         if (strstr(w.flag, "_Npc_HiddenKorok") && env_on("SAVAGEWIND_COOP_KOROKCOUNT", &kc_c) &&
             gdt_get_s32("HiddenKorok_Number", &kn) && kn >= 0 && kn < 900) {
             bool ok = gdt_set_s32(c, "HiddenKorok_Number", kn + 1);  // (reads back the new value from the next frame)
+            if (ok && kn + 1 > session_korok_max) session_korok_max = kn + 1;
             LOG("[coop] korok: Koroks found %d -> %d%s\n", kn, kn + 1, ok ? "" : " (set refused)");
         }
         LOG("[coop] share from the other player: %s (%.0f m away): flag set%s\n", w.flag, d,
@@ -620,6 +853,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         memcpy(&it, data, sizeof it);
         it.name[sizeof it.name - 1] = 0;
         if (!peer_world_taken || it.count <= 0 || it.count > 999) return;
+        if (shared_inv_on() && sharedinv_handles_name(it.name)) return;  // (Issue #9: sharedinv syncs all pouch deltas)
         // (2026-11-15, play: "I have 2 spirit orbs, she has 1, she did the shrine's closing scene".) The orb came from
         // her clear, then the same closing scene, shared, ran here too and its own orb came on top. A shared orb that
         // arrives while we are in a shrine waits until we leave it (or 3 min): if our own scene gave us one meanwhile,
@@ -632,9 +866,14 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 it.count, orb_wait.had);
             return;
         }
+        if (menushare_on() && (local_paused() || spawn_hold())) {
+            menu_share_push(it.name, it.count, peer_world_chest, plat_now_ns());
+            return;
+        }
         int32_t had = pouch_count_of(it.name);
         give_shared_item(c, it.name, it.count);
-        if (peer_world_chest && pouch_count_of(it.name) != had && getdemo_mode() >= 0) getdemo_push(it.name);
+        if ((pickup_toast_on() || peer_world_chest) && pouch_count_of(it.name) > had && getdemo_mode() >= 0)
+            getdemo_push(it.name);
     }
 }
 
@@ -657,6 +896,22 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_REVIVE) {
         downed_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_SHAREDINV) {
+        sharedinv_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_SHAREDINV_DISH) {
+        sharedinv_dish_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_REST) {
+        rest_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_KOROK) {
+        korok_ev(data, len, origin);
         return;
     }
     if (type == COOP_EV_WILD_POLL || type == COOP_EV_WILD_ROSTER) {
@@ -704,6 +959,7 @@ static void give_shared_item(Cpu *c, const char *name, int count) {
             }
             if (k < pouch_prev_n) pouch_prev[k].count += gained;
         }
+        sharedinv_note_applied(it.name, gained);
         LOG("[coop] share from the other player: got %s x%d (pouch %d -> %d)\n", it.name, it.count, had, now_has);
         // (2026-11-21, 11-20 evening play: the host opened a chest, the partner's weapon pouch was full, she got
         // nothing.) A weapon / shield / bow that did not fit is put on the ground at our Link instead, as the game
@@ -771,7 +1027,7 @@ static void chest_early_one(Cpu *c, int pid, uint8_t *seq_done, bool all) {
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
     float mx = LDF32(k.a + ACTOR_MTX + 12) - me[0], mz = LDF32(k.a + ACTOR_MTX + 44) - me[2];
-    if (local_chest_open_ns && plat_now_ns() - local_chest_open_ns < 10000000000ull && mx * mx + mz * mz < 16.0f) {
+    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f) {
         LOG("[coop] chest: player %d opens the chest we are opening too: left alone\n", pid);
         return;
     }
@@ -928,7 +1184,7 @@ static void chest_shut_ev(Cpu *c, const uint8_t *data, int len) {
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
     float mx = LDF32(hit.a + ACTOR_MTX + 12) - me[0], mz = LDF32(hit.a + ACTOR_MTX + 44) - me[2];
-    if (local_chest_open_ns && plat_now_ns() - local_chest_open_ns < 10000000000ull && mx * mx + mz * mz < 16.0f) {
+    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f) {
         LOG("[coop] chest: the other player's chest %u closed again: we are opening it ourselves, left alone\n", e.hash);
         return;
     }
@@ -952,7 +1208,7 @@ static void world_frame(Cpu *c) {
     chest_early_frame(c);
     chest_lid_frame(c);
     getdemo_frame(c);
-    if (orb_wait.count && local_in_world()) {  // (a shared spirit orb held while we were in the shrine)
+    if (orb_wait.count && local_in_world() && !(menushare_on() && (local_paused() || spawn_hold()))) {  // (a shared spirit orb held while we were in the shrine)
         char area[96];
         local_area(area, sizeof area);
         if (strncmp(area, "CDungeon", 8) || plat_now_ns() > orb_wait.until_ns) {
@@ -998,6 +1254,7 @@ static void world_frame(Cpu *c) {
         area_was = here;
         if (!placed) return;
     }
+    menu_share_frame(c, now);
     {
         uint16_t type;
         int len;
@@ -1027,7 +1284,16 @@ static void world_frame(Cpu *c) {
         walk_actors(c, world_actor_name, named_seen, &x);
     }
     chest_mine_frame(c, now, me);
-    world_flags(now, me);  // (first: an item picked up turns its flag on in the same frame it reaches the pouch)
+    // (108) a load in progress (a manual System > Load included, which keeps PlayerInfo "placed"): drop the flag
+    // baseline so the first look after the world is back records the save's pre-existing flags instead of sharing
+    // them as newly earned.
+    if (local_in_world()) world_flags(now, me);  // (first: an item picked up turns its flag on in the same frame it reaches the pouch)
+    else flag_n = 0;
+    if (local_in_world() && !framepace_in_event() && downed_is_alive() && !revive.pending) {
+        int32_t kn = 0;
+        if (gdt_get_s32("HiddenKorok_Number", &kn) && kn > session_korok_max && kn < 900)
+            session_korok_max = kn;
+    }
     // Pouch: what came in since the last look (only counted while an acquisition is open).
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
@@ -1132,6 +1398,7 @@ static void shrine_door_send(const char *flag, const float me[3]) {
     if (!shrine_door_on()) return;
     char area[96];
     uint32_t here = local_area(area, sizeof area);
+    session_flag_record(flag, 0, here);
     if (!local_in_world() || strcmp(area, "MainField")) {
         // (split-screen playtest 2026-11-26: the flag turns on as the door scene ends, while our Link is not "in the
         // world" for 3 s (the scene let it go): it was dropped here. Kept and sent again from shrine_door_watch.)
@@ -1161,7 +1428,8 @@ static void shrine_door_send(const char *flag, const float me[3]) {
 static uint64_t door_scene_from_partner_ns;  // (when a partner's door started our pedestal scene)
 static void shrine_door_scene_started(const char *flow) {
     static int on = -1;
-    if (!shrine_door_on() || !env_on("SAVAGEWIND_COOP_DOORSTART", &on) || strncmp(flow, "Demo008_", 8)) return;
+    if (!shrine_door_on() || !env_on("SAVAGEWIND_COOP_DOORSTART", &on) ||
+        (strcmp(flow, "Demo008_0") && strcmp(flow, "Demo008_9"))) return;
     uint64_t now = plat_now_ns();
     if (door_scene_from_partner_ns && now - door_scene_from_partner_ns < 15000000000ull) return;  // (theirs, not ours)
     char area[96];
@@ -1286,10 +1554,21 @@ static void shrine_pedestal_seen(Cpu *c, uint64_t a, const char *name, void *ctx
 }
 static bool shrine_door_scene(Cpu *c, const CoopShrineDoor *door, const float me[3]) {
     if (!shrine_door_scene_on() || local_paused() || framepace_in_event()) return false;
+    if (door->dungeon <= COOP_SHRINE_MAX) {
+        char flag[24];
+        snprintf(flag, sizeof flag, "Open_Dungeon%03u", door->dungeon);
+        if (gdt_get_bool(flag) == 1) return false;
+    }
     struct PedestalCtx x = {{door->pos[0], door->pos[1], door->pos[2]}, 12.0f, 0};
     walk_actors(c, shrine_pedestal_name, shrine_pedestal_seen, &x);
     if (!x.actor) {
         LOG("[coop] shrine: no pedestal near the partner's spot; only the door flag\n");
+        return false;
+    }
+    uint64_t prec = as_layer_rec(x.actor, 0, 0);
+    const char *pas = prec ? as_layer_name(prec) : "";
+    if (!strcmp(pas, "OnWait") || !strcmp(pas, "On") || !strcmp(pas, "OpenWait")) {
+        LOG("[coop] shrine: pedestal already active (AS %s); skipping door scene\n", pas);
         return false;
     }
     Cpu saved = *c;
@@ -1323,10 +1602,12 @@ static void shrine_door_ev(Cpu *c, const uint8_t *data, int len) {
     applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = plat_now_ns();
     applied_next = (applied_next + 1) % 64;
     if (shrine_door_scene(c, &door, me)) {
+        session_flag_record(flag, 0, local_area(area, sizeof area));
         LOG("[coop] shrine: %s opening here with the door scene, for a nearby partner\n", flag);
         return;
     }
     if (!gdt_set_bool(c, flag, true)) return;
+    session_flag_record(flag, 0, local_area(area, sizeof area));
     LOG("[coop] shrine: %s opened here for a nearby partner\n", flag);
 }
 
@@ -1700,22 +1981,142 @@ static void leave_ev(const uint8_t *data, int len) {
     leave_pending.on = true, leave_pending.until_ns = plat_now_ns() + 30000000000ull;
 }
 
-static bool revive_ground(const CoopState *rs) {  // (standing, walking, fighting: on the ground)
-    return rs->anim <= COOP_ANIM_DASH || coop_anim_is_cut(rs->anim) || rs->anim == COOP_ANIM_SQUAT_WAIT ||
-           rs->anim == COOP_ANIM_SQUAT_MOVE || rs->anim == COOP_ANIM_GUARD || rs->anim == COOP_ANIM_BOW ||
-           rs->anim == COOP_ANIM_GUARD_JUST || rs->anim == COOP_ANIM_BOW_SHOOT || rs->anim == COOP_ANIM_LAND;
+static bool revive_ground_anim(int anim) {  // (standing, walking, fighting: on the ground)
+    return anim >= 0 && (anim <= COOP_ANIM_DASH || coop_anim_is_cut(anim) || anim == COOP_ANIM_SQUAT_WAIT ||
+           anim == COOP_ANIM_SQUAT_MOVE || anim == COOP_ANIM_GUARD || anim == COOP_ANIM_BOW ||
+           anim == COOP_ANIM_GUARD_JUST || anim == COOP_ANIM_BOW_SHOOT || anim == COOP_ANIM_LAND ||
+           // (2026-12-02) standing idles added after this list was written: idle fidgets, shivering / fanning in
+           // cold or hot places, the lock-on stance, low-hearts stance, turning on the spot. Without them "teleport
+           // to partner" said "busy" while Link stood shivering, and the respawn spot / partner checks skipped them.
+           (anim >= COOP_ANIM_IDLE_SLEEPY && anim <= COOP_ANIM_HURT_WAIT) || anim == COOP_ANIM_TURN ||
+           anim == COOP_ANIM_TURN_LOCKON);
 }
-// The death rule's second half (see revive_died): once back in the world after a death, next to the partner.
-static void revive_frame(uint64_t now) {
-    if (!revive.pending) return;
-    if (!revive_on()) { revive.pending = false; return; }
-    if (downed_active()) return;  // (103: lying downed, not reloaded: stays where it fell)
-    if (!local_in_world() || framepace_in_event()) return;  // (the reload, or the game's own scene after it)
-    if (!revive.since_ns) revive.since_ns = now;
-    CoopState rs;
-    double age = 99;
+static bool revive_ground(const CoopState *rs) { return revive_ground_anim(rs->anim); }
+
+static void reloadsync_apply(Cpu *c, uint64_t now) {
+    if (!reloadsync_on()) return;
     char area[96];
     uint32_t here = local_area(area, sizeof area);
+    int restored = 0, locked = 0, removed = 0;
+    for (int i = 0; i < session_world_flag_n; i++) {
+        const char *flag = session_world_flags[i].flag;
+        if (gdt_get_bool(flag) != 0) continue;
+        if (!gdt_set_bool(c, flag, true)) continue;
+        restored++;
+        applied[applied_next].crc = session_world_flags[i].crc, applied[applied_next].at_ns = now;
+        applied_next = (applied_next + 1) % 64;
+        uint32_t hid = session_world_flags[i].hashid;
+        if (hid && (!session_world_flags[i].area || session_world_flags[i].area == here)) {
+            struct HashHit hit = {hid, 0};
+            walk_actors(c, share_actor_name, find_hashid, &hit);
+            if (hit.a) {
+                if (strstr(flag, "_TBox_")) {
+                    if (!chest_early_was(hit.a)) chest_lid_open(c, hit.a);
+                    locked++;
+                } else if (despawn_now(c, hit.a, ACTOR_DELETE_REASON)) {
+                    removed++;
+                }
+            }
+        }
+    }
+    if (restored > 0) {
+        flag_n = 0;  // re-baseline world_flags so restored flags are never re-broadcast
+        LOG("[coop] reloadsync: restored %d of %d session flags after reload (%d chests locked, %d items removed)\n",
+            restored, session_world_flag_n, locked, removed);
+    }
+    int32_t kn = 0;
+    if (session_korok_max > 0 && gdt_get_s32("HiddenKorok_Number", &kn) && kn >= 0 && kn < session_korok_max) {
+        bool ok = gdt_set_s32(c, "HiddenKorok_Number", session_korok_max);
+        LOG("[coop] reloadsync: restored HiddenKorok_Number %d -> %d%s\n", kn, session_korok_max, ok ? "" : " (set refused)");
+    }
+}
+
+static bool looks_world_ray(Cpu *c, const float from[3], const float to[3], float hit_pos[3]);
+static bool revive_safe_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SAFE_RESPAWN", &on);
+}
+static bool revive_pick_safe_spot(Cpu *c, const float ref[3], float yaw_deg, float out[3]) {
+    float yaw = yaw_deg * 3.14159265f / 180.0f;
+    // Order: behind, left, right, behind-left, behind-right, front-left, front-right, front
+    static const float offs[8] = {
+        3.14159265f, -1.57079633f, 1.57079633f, -2.35619449f,
+        2.35619449f, -0.78539816f, 0.78539816f, 0.0f,
+    };
+    const float r = 1.3f;
+    float eye[3] = {ref[0], ref[1] + 1.0f, ref[2]};
+    for (int i = 0; i < 8; i++) {
+        float a = yaw + offs[i];
+        float cx = ref[0] + r * sinf(a), cz = ref[2] + r * cosf(a);
+        float hto[3] = {cx, ref[1] + 1.0f, cz};
+        float hp[3] = {0, 0, 0};
+        if (looks_world_ray(c, eye, hto, hp)) continue;
+        float dfrom[3] = {cx, ref[1] + 2.5f, cz}, dto[3] = {cx, ref[1] - 2.0f, cz};
+        if (!looks_world_ray(c, dfrom, dto, hp)) continue;
+        if (fabsf(hp[1] - ref[1]) > 1.5f) continue;
+        float ufrom[3] = {cx, hp[1] + 0.35f, cz}, uto[3] = {cx, hp[1] + 2.0f, cz}, uhp[3] = {0, 0, 0};
+        if (looks_world_ray(c, ufrom, uto, uhp)) continue;
+        out[0] = cx, out[1] = hp[1] + 0.35f, out[2] = cz;
+        return true;
+    }
+    out[0] = ref[0], out[1] = ref[1] + 0.35f, out[2] = ref[2];
+    return false;
+}
+
+// The death rule's second half (see revive_died): once back in the world after a death, restore rolled-back session
+// world flags (RELOADSYNC) and put Link at the host-chosen respawn spot (0 partner, 1 death location, 2 last save).
+static float last_safe_pos[3];
+static uint32_t last_safe_area;
+static bool last_safe_valid;
+static void revive_frame(Cpu *c, uint64_t now) {
+    uint64_t pi = player_info_ptr(), pa_act = pi ? LD64(pi + 0x60) : 0;
+    bool alive_ready = downed_is_alive() && local_in_world() && !framepace_in_event() && !spawn_hold() &&
+                       in_guest(pa_act) && (int)LD32(pa_act + 0x848) > 0;
+    // Track last safe grounded spot for COOP_RESPAWN_DEATH (1), before death/reload happens.
+    if (!revive.pending && alive_ready && revive_ground_anim(local_anim_now) && fabsf(last_local.vertical) < 1.5f) {
+        char sarea[96];
+        memcpy(last_safe_pos, (const void *)(uintptr_t)(pi + 0x88), 12);
+        last_safe_area = local_area(sarea, sizeof sarea);
+        last_safe_valid = true;
+    }
+    if (!revive.pending) return;
+    if (!alive_ready) return;  // (wait until post-Game-Over reload finishes with life > 0 and DN_ALIVE)
+    static bool reloadsync_done;
+    if (!revive.since_ns) {
+        revive.since_ns = now;
+        reloadsync_done = false;
+    }
+    if (!reloadsync_done) {
+        reloadsync_done = true;
+        reloadsync_apply(c, now);
+    }
+    if (!revive_on()) { revive.pending = false; return; }
+    int rmode = respawn_mode();
+    char area[96];
+    uint32_t here = local_area(area, sizeof area);
+    if (rmode == COOP_RESPAWN_SAVE) {
+        revive.pending = false;
+        LOG("[coop] revive: staying at last save point (host respawn mode 2)\n");
+        return;
+    }
+    if (rmode == COOP_RESPAWN_DEATH) {
+        revive.pending = false;
+        if (last_safe_valid && last_safe_area == here) {
+            const float *me = (const float *)(uintptr_t)(pi + 0x88);
+            float dx = last_safe_pos[0] - me[0], dy = last_safe_pos[1] - me[1], dz = last_safe_pos[2] - me[2];
+            float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            float to[3] = {last_safe_pos[0], last_safe_pos[1] + 0.5f, last_safe_pos[2]};
+            uint64_t pa = control_cell_addr(&control_cell_player_pos);
+            bool ok = pa && control_mem_poke(pa, to, sizeof to);
+            LOG("[coop] revive: back at death location (%.0f m from the save point) at %.1f %.1f %.1f%s (we were at %.0f %.0f %.0f)\n",
+                d, to[0], to[1], to[2], ok ? "" : " (could not move Link)", me[0], me[1], me[2]);
+        } else {
+            LOG("[coop] revive: staying at save point (no safe death location in this area)\n");
+        }
+        return;
+    }
+    CoopState rs;
+    double age = 99;
     // (58) more than two players: next to the nearest one alive and on the ground in our area (else the partner,
     // with the reasons below)
     int pick = -1;
@@ -1756,14 +2157,23 @@ static void revive_frame(uint64_t now) {
         LOG("[coop] revive: the other player is %.0f m away; staying here\n", d);
         return;
     }
-    // 1.5 m beside them (behind, from their facing) and 1 m up: Link drops onto the ground they stand on.
-    float yaw = rs.yaw * 3.14159265f / 180.0f;
-    float to[3] = {rs.pos[0] - 1.5f * sinf(yaw), rs.pos[1] + 1.0f, rs.pos[2] - 1.5f * cosf(yaw)};
+    float to[3];
+    bool safe_used = revive_safe_on();
+    bool clear = false;
+    if (safe_used) {
+        clear = revive_pick_safe_spot(c, rs.pos, rs.yaw, to);
+    } else {
+        float yaw = rs.yaw * 3.14159265f / 180.0f;
+        to[0] = rs.pos[0] - 1.5f * sinf(yaw);
+        to[1] = rs.pos[1] + 1.0f;
+        to[2] = rs.pos[2] - 1.5f * cosf(yaw);
+    }
     uint64_t pa = control_cell_addr(&control_cell_player_pos);
     bool ok = pa && control_mem_poke(pa, to, sizeof to);
-    LOG("[coop] revive: back next to the other player (%.0f m from the save point) at %.1f %.1f %.1f%s (player %d; we were at %.0f %.0f %.0f)\n",
-        d, to[0], to[1], to[2], ok ? "" : " (could not move Link)", pick >= 0 ? pick : coop_net_partner_id(), me[0], me[1],
-        me[2]);
+    LOG("[coop] revive: back next to the other player (%.0f m from the save point) at %.1f %.1f %.1f%s (%s, player %d; we were at %.0f %.0f %.0f)\n",
+        d, to[0], to[1], to[2], ok ? "" : " (could not move Link)",
+        !safe_used ? "legacy" : clear ? "safe-offset" : "safe-fallback",
+        pick >= 0 ? pick : coop_net_partner_id(), me[0], me[1], me[2]);
 }
 
 // `coop bodies <actor>` (dev, RE): every rigid body (vtable RIGID_BODY_VT) reachable from the actor through at most

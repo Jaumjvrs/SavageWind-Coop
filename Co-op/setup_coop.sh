@@ -143,8 +143,325 @@ find_or_create_python() {
     echo "$py"
 }
 
+swmm_ini_disabled() {
+    local ini=""
+    if [[ -n "${1:-}" && -f "$1/savagewind.ini" ]]; then
+        ini="$1/savagewind.ini"
+    elif [[ -n "${2:-}" && -f "$2/savagewind.ini" ]]; then
+        ini="$2/savagewind.ini"
+    else
+        return 1
+    fi
+    local dis=1 line val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        if [[ "$line" =~ ^[[:space:]]*[Ss][Ww][Mm][Mm]_[Mm][Oo][Dd][Ss][[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
+            val="$(printf '%s' "${BASH_REMATCH[1]}" | sed -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+            case "$val" in
+                0|false|off|no) dis=0 ;;
+                *) dis=1 ;;
+            esac
+        fi
+    done < "$ini"
+    return "$dis"
+}
+
+swmm_has_active_mods() {
+    local list="${1:-}/savagewind-mods.txt"
+    [[ -f "$list" ]] || return 1
+    local line trimmed
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        trimmed="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        [[ -n "$trimmed" && "$trimmed" != \#* ]] && return 0
+    done < "$list"
+    return 1
+}
+
+swmm_parse_deploy_dir() {
+    local yml="$1" depth=0 line stripped ind key v out=""
+    [[ -f "$yml" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        stripped="${line#"${line%%[! ]*}"}"
+        [[ -z "$stripped" || "$stripped" == \#* ]] && continue
+        ind=$(( ${#line} - ${#stripped} ))
+        key="$(printf '%s' "$stripped" | sed -e 's/[[:space:]]*$//')"
+        if (( ind == 0 )); then
+            [[ "$key" == "switch_config:" ]] && depth=1 || depth=0
+        elif (( depth >= 1 && ind == 2 )); then
+            [[ "$key" == "deploy_config:" ]] && depth=2 || depth=1
+        elif (( depth == 2 && ind == 4 )) && [[ "$key" == output:* ]]; then
+            v="${key#output:}"
+            v="$(printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [[ ${#v} -ge 2 && "${v:0:1}" == "'" && "${v: -1}" == "'" ]]; then
+                v="${v:1:${#v}-2}"
+                local sq="'"
+                out="${v//"$sq$sq"/$sq}"
+            elif [[ ${#v} -ge 2 && "${v:0:1}" == '"' && "${v: -1}" == '"' ]]; then
+                v="${v:1:${#v}-2}"
+                local i=0 ch
+                out=""
+                while (( i < ${#v} )); do
+                    ch="${v:i:1}"
+                    if [[ "$ch" == '\' && $((i + 1)) -lt ${#v} ]]; then
+                        i=$((i + 1))
+                        ch="${v:i:1}"
+                    fi
+                    out+="$ch"
+                    i=$((i + 1))
+                done
+            elif [[ "$v" == "null" || "$v" == "~" ]]; then
+                out=""
+            else
+                out="$v"
+            fi
+            break
+        fi
+    done < "$yml"
+    while [[ ${#out} -gt 3 && ( "${out: -1}" == "/" || "${out: -1}" == '\' ) ]]; do
+        out="${out%?}"
+    done
+    [[ -n "$out" ]] || return 1
+    printf '%s' "$out"
+}
+
+find_swmm_plus_dir() {
+    [[ "${SAVAGEWIND_COOP_SWMMPLUS:-}" == "0" ]] && return 1
+    if swmm_ini_disabled "$COOP_DIR/$PROFILE" "$GAME_DIR"; then return 1; fi
+    if [[ "${SWMM_LAUNCHED:-}" == "1" && -n "${SAVAGEWIND_ROMFS_OVERLAY:-}" && -d "${SAVAGEWIND_ROMFS_OVERLAY}" ]]; then
+        local inc="${SAVAGEWIND_ROMFS_OVERLAY%/}"
+        local c_inc c_own
+        c_inc="$(realpath -m "$inc" 2>/dev/null || printf '%s' "$inc")"
+        c_own="$(realpath -m "$OUT_DIR" 2>/dev/null || printf '%s' "$OUT_DIR")"
+        if [[ "$c_inc" != "$c_own" ]] && swmm_has_active_mods "$inc"; then
+            printf '%s' "$inc"
+            return 0
+        fi
+    fi
+    local cands=()
+    [[ -n "${SAVAGEWIND_COOP_SWMM_YML:-}" ]] && cands+=("$SAVAGEWIND_COOP_SWMM_YML")
+    if [[ -n "${SAVAGEWIND_SWMM:-}" ]]; then
+        local sw_dir="$(dirname "$SAVAGEWIND_SWMM")"
+        [[ -d "$sw_dir/config" ]] && cands+=("$sw_dir/config/settings.yml")
+    fi
+    cands+=(
+        "$GAME_DIR/SWMM+/config/settings.yml"
+        "$(dirname "$GAME_DIR")/SWMM+/config/settings.yml"
+        "$COOP_DIR/SWMM+/config/settings.yml"
+    )
+    if [[ -n "${SAVAGEWIND_COOP_SWMM_YML:-}" || -z "${SAVAGEWIND_COOP_SWMM_INI:-}" ]]; then
+        cands+=("${XDG_CONFIG_HOME:-$HOME/.config}/SWMM/settings.yml")
+        if [[ -n "${APPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+            cands+=("$(cygpath -u "$APPDATA")/SWMM/settings.yml")
+        fi
+    fi
+    local yml out
+    for yml in "${cands[@]}"; do
+        [[ -n "$yml" && -f "$yml" ]] || continue
+        out="$(swmm_parse_deploy_dir "$yml" || true)"
+        if [[ -n "$out" && -d "$out" ]]; then
+            if swmm_has_active_mods "$out"; then
+                printf '%s' "$out"
+                return 0
+            fi
+            return 1
+        fi
+    done
+    return 1
+}
+
+# (2026-12-02, per-mod looks; the Linux side of launcher_common.ps1 Get-CoopSwmmPerModArgs) SWMM deploys ONE merged
+# overlay, so two character mods (Linkle + Zelda) overwrite each other and give one mashed-up look. SWMM keeps each
+# installed mod's converted package (<storage>/tmp/*.bnp or *.7z, 7z archives) and its profile
+# (<storage>/profiles/<profile>/profile.yml lists the mods and which are on). Unpack each enabled mod's package into
+# <data>/looks-cache/<slug> (again only when the archive changes) and pass --look NAME=DIR per character mod and
+# --world-mod DIR per other mod. Needs 7z/7za/7zr or bsdtar; without one, the merged look is kept.
+# Off switch: SAVAGEWIND_COOP_PERMOD=0.
+permod_log() { echo "mods: $*" >&2; }
+permod_norm() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9'; }
+permod_settings_ymls() {
+    [[ -n "${SAVAGEWIND_COOP_SWMM_YML:-}" ]] && printf '%s\n' "$SAVAGEWIND_COOP_SWMM_YML"
+    if [[ -n "${SAVAGEWIND_SWMM:-}" ]]; then printf '%s\n' "$(dirname "$SAVAGEWIND_SWMM")/config/settings.yml"; fi
+    printf '%s\n' "$GAME_DIR/SWMM+/config/settings.yml" "$(dirname "$GAME_DIR")/SWMM+/config/settings.yml" \
+        "$COOP_DIR/SWMM+/config/settings.yml" "${XDG_CONFIG_HOME:-$HOME/.config}/SWMM/settings.yml"
+    if [[ -n "${APPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then printf '%s\n' "$(cygpath -u "$APPDATA")/SWMM/settings.yml"; fi
+}
+permod_yml_value() {  # <yml> <top-level key>: its plain value (quotes removed)
+    sed -n -e "s/^$2:[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*\$/\1/p" "$1" 2>/dev/null | head -n 1 | tr -d '\r' | sed -e "s/^[\"']//" -e "s/[\"']\$//"
+}
+permod_profile_name() {
+    local yml
+    while IFS= read -r yml; do
+        [[ -n "$yml" && -f "$yml" ]] || continue
+        local p
+        p="$(awk '/^switch_config:/{s=1;next} s&&/^[^ ]/{exit} s&&/^[ ]+profile:/{sub(/^[ ]+profile:[ ]*/,""); gsub(/["\047\r]/,""); print; exit}' "$yml")"
+        [[ -n "$p" ]] && { printf '%s' "$p"; return; }
+    done < <(permod_settings_ymls)
+    printf 'Default'
+}
+permod_storage() {  # <merged overlay>
+    local cands=("$(dirname "${1%/}")") yml s
+    while IFS= read -r yml; do
+        [[ -n "$yml" && -f "$yml" ]] || continue
+        s="$(permod_yml_value "$yml" storage_dir)"
+        [[ -n "$s" ]] && cands+=("$s")
+    done < <(permod_settings_ymls)
+    cands+=("${XDG_DATA_HOME:-$HOME/.local/share}/SWMM")
+    for s in "${cands[@]}"; do
+        [[ -n "$s" && -d "$s/profiles" && -d "$s/tmp" ]] && { printf '%s' "$s"; return 0; }
+    done
+    return 1
+}
+permod_enabled_mods() {  # <profile.yml> -> lines "<id>\t<name>\t<opt|opt..>" of enabled mods (same rules as Windows)
+    awk '
+        { sub(/\r$/, "") }
+        /^mods:[ \t]*$/ { inm = 1; next }
+        inm && /^[^ ]/ { exit }
+        !inm { next }
+        /^  [0-9]+:[ \t]*$/ { flush(); id = $1; sub(/:$/, "", id); name = ""; en = 0; opts = ""; ino = 0; next }
+        id == "" { next }
+        # (2026-12-02) the options ticked in SWMM (enabled_options: "- name/path" entries; the Umbrella Glider of Linkle)
+        /^    enabled_options:/ { ino = 1; next }
+        ino && $0 !~ /^    -/ && $0 !~ /^     / { ino = 0 }
+        ino && /^ +-? *path:/ { o = $0; sub(/^ *-? *path:[ \t]*/, "", o); sub(/[ \t]+$/, "", o); gsub(/^["\047]|["\047]$/, "", o)
+                                     if (o != "" && o !~ /[|\/\\]/ && o !~ /^\./) opts = (opts == "" ? o : opts "|" o); next }
+        /^      name:/ && name == "" { n = $0; sub(/^      name:[ \t]*/, "", n); sub(/[ \t]+$/, "", n); gsub(/^["\047]|["\047]$/, "", n); name = n; next }
+        /^    enabled:/ { v = $0; sub(/^    enabled:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); en = (v == "true"); next }
+        function flush() { if (id != "" && en && name != "") print id "\t" name "\t" opts }
+        END { flush() }
+    ' "$1"
+}
+permod_is_look_dir() {  # same files as Test-CoopLookDir
+    local root rel
+    for root in "$1" "$1/romfs"; do
+        for rel in Model/Link.sbfres Model/Link.Tex.sbfres Model/Player_Animation.sbfres \
+                   Actor/Pack/GameROMPlayer.sbactorpack Model/Armor_Default.sbfres; do
+            [[ -f "$root/$rel" ]] && return 0
+        done
+        compgen -G "$root/Model/Armor_*.sbfres" >/dev/null && return 0
+        compgen -G "$root/Model/Link*.sbfres" >/dev/null && return 0
+        compgen -G "$root/Model/Player_Animation*.sbfres" >/dev/null && return 0
+    done
+    return 1
+}
+permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked romfs dir, then each option's, one per line
+    local arc="$1" cache="$2" optstr="${3:-}" stamp romfs tmp tool="" o opts=()
+    [[ -n "$optstr" ]] && IFS='|' read -r -a opts <<< "$optstr"
+    stamp="$(stat -c '%s|%Y' "$arc")|3|$optstr"
+    romfs="$cache/01007EF00011E000/romfs"
+    if [[ -f "$cache/.stamp" && "$(head -n 1 "$cache/.stamp")" == "$stamp" && -d "$romfs" ]]; then
+        printf '%s\n' "$romfs"
+        for o in "${opts[@]}"; do [[ -d "$cache/options/$o/01007EF00011E000/romfs" ]] && printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; done
+        return 0
+    fi
+    for t in 7z 7za 7zr bsdtar; do command -v "$t" >/dev/null 2>&1 && { tool="$t"; break; }; done
+    [[ -n "$tool" ]] || return 1
+    tmp="$cache.part"
+    rm -rf "$tmp" "$cache"; mkdir -p "$tmp"
+    if [[ "$tool" == bsdtar ]]; then
+        bsdtar -xf "$arc" -C "$tmp" '01007EF00011E000/romfs' >/dev/null 2>&1 || true
+        bsdtar -xf "$arc" -C "$tmp" 'logs' >/dev/null 2>&1 || true  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
+        for o in "${opts[@]}"; do bsdtar -xf "$arc" -C "$tmp" "options/$o/01007EF00011E000/romfs" >/dev/null 2>&1 || true; done
+    else
+        local incl=('-ir!01007EF00011E000/romfs/*' '-i!logs/*')
+        for o in "${opts[@]}"; do incl+=("-ir!options/$o/01007EF00011E000/romfs/*"); done
+        "$tool" x -y -bd "-o$tmp" "$arc" "${incl[@]}" >/dev/null 2>&1 || true
+    fi
+    if [[ ! -d "$tmp/01007EF00011E000/romfs" ]]; then rm -rf "$tmp"; return 1; fi
+    mv "$tmp" "$cache"
+    printf '%s\n' "$stamp" > "$cache/.stamp"
+    printf '%s\n' "$romfs"
+    local miss=0
+    for o in "${opts[@]}"; do
+        if [[ -d "$cache/options/$o/01007EF00011E000/romfs" ]]; then printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; else miss=$((miss + 1)); fi
+    done
+    (( miss )) && permod_log "$miss ticked SWMM option(s) not found in $(basename "$arc")" >&2
+    return 0
+}
+PERMOD_ARGS=()
+permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the merged look should be kept
+    PERMOD_ARGS=()
+    if [[ "${SAVAGEWIND_COOP_PERMOD:-}" == "0" ]]; then permod_log "per-mod looks are off (SAVAGEWIND_COOP_PERMOD=0)"; return 1; fi
+    local storage
+    storage="$(permod_storage "$1")" || { permod_log "no SWMM storage (profiles + tmp folders) found next to $1; using its merged look"; return 1; }
+    local yml="$storage/profiles/$(permod_profile_name)/profile.yml"
+    [[ -f "$yml" ]] || { permod_log "no SWMM profile file $yml; using the merged look"; return 1; }
+    local ids=() names=() norms=() optsof=() id name mopts
+    while IFS=$'\t' read -r id name mopts; do ids+=("$id"); names+=("$name"); optsof+=("$mopts"); norms+=("$(permod_norm "$name")"); done < <(permod_enabled_mods "$yml")
+    permod_log "SWMM storage $storage, ${#ids[@]} enabled mod(s): $(IFS=';'; echo "${names[*]:-}")"
+    (( ${#ids[@]} )) || return 1
+    # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
+    local -A pkg_of=() pkg_size=()
+    local pk base stem i k best bestlen sz nn pkgs=()
+    for pk in "$storage"/tmp/*.bnp "$storage"/tmp/*.7z; do
+        [[ -f "$pk" ]] || continue
+        pkgs+=("$(basename "$pk")")
+        base="$(basename "$pk")"; base="${base%.*}"; base="${base#install_}"
+        [[ "$base" =~ ^(.*)_[0-9a-f]{5}$ ]] && base="${BASH_REMATCH[1]}"
+        stem="$(permod_norm "$base")"
+        best=-1; bestlen=7
+        for i in "${!ids[@]}"; do
+            nn="${norms[$i]}"; k=0
+            while (( k < ${#stem} && k < ${#nn} )) && [[ "${stem:k:1}" == "${nn:k:1}" ]]; do k=$((k + 1)); done
+            (( k > bestlen )) && { best=$i; bestlen=$k; }
+        done
+        (( best >= 0 )) || continue
+        sz="$(stat -c %s "$pk")"
+        # (two packages of one mod, a standalone and an all-in-one: keep the bigger one)
+        if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; fi
+    done
+    permod_log "converted packages in tmp: $(IFS=';'; echo "${pkgs[*]:-}")"
+    local cache="$COOP_DIR/$PROFILE/looks-cache" looks=() worlds=() dir slug nm lbase n j fam dirs=() od
+    local -A used=()
+    for i in "${!ids[@]}"; do
+        name="${names[$i]}"
+        if [[ -z "${pkg_of[$i]:-}" ]]; then
+            # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
+            fam=0
+            for j in "${!ids[@]}"; do
+                [[ $j != "$i" && -n "${pkg_of[$j]:-}" && "${norms[$j]}" == "${norms[$i]:0:8}"* ]] && { fam=1; break; }
+            done
+            (( fam )) || permod_log "no converted package found for SWMM mod '$name'; skipped"
+            continue
+        fi
+        pk="${pkg_of[$i]}"
+        slug="${norms[$i]}"; [[ -n "$slug" ]] || slug="${ids[$i]}"
+        dirs=()
+        mapfile -t dirs < <(permod_unpack "$pk" "$cache/$slug" "${optsof[$i]:-}" && echo OK)
+        if (( ${#dirs[@]} < 2 )) || [[ "${dirs[-1]}" != OK ]]; then
+            permod_log "could not unpack $(basename "$pk") for '$name' (install p7zip or bsdtar); skipped"; continue
+        fi
+        unset 'dirs[-1]'; dir="${dirs[0]}"
+        if permod_is_look_dir "$dir"; then
+            # look name as on Windows: "The Linkle Mod (x)" -> Linkle, at most 24 characters, "Linkle 2" for a second one
+            nm="$(printf '%s' "$name" | sed -E -e 's/[[:space:]]*[([].*$//' -e 's/[[:space:]]*&.*$//' -e 's/[[:space:]]+[Mm][Oo][Dd][[:space:]]*$//' -e 's/^[Tt][Hh][Ee][[:space:]]+//' | tr -cd 'A-Za-z0-9 _-' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+            nm="${nm:0:24}"; nm="$(printf '%s' "$nm" | sed -E 's/[[:space:]]+$//')"
+            [[ -n "$nm" ]] || nm="Mod look"
+            lbase="$nm"; n=2
+            while [[ -n "${used[${nm,,}]:-}" ]]; do nm="$lbase $n"; n=$((n + 1)); done
+            used[${nm,,}]=1
+            permod_log "'$name' <- $(basename "$pk"): character look '$nm'"
+            looks+=(--look "$nm=$dir")
+            for od in "${dirs[@]:1}"; do looks+=(--look-option "$nm=$od"); done
+            if (( ${#dirs[@]} > 1 )); then permod_log "'$nm' with its ticked SWMM option(s): ${optsof[$i]//|/; }"; fi
+        else
+            permod_log "'$name' <- $(basename "$pk"): world mod"
+            worlds+=(--world-mod "$dir")
+        fi
+    done
+    if (( ${#looks[@]} == 0 )); then permod_log "no character look among the SWMM mods; using the merged overlay"; return 1; fi
+    PERMOD_ARGS=("${looks[@]}" "${worlds[@]}")
+}
+
 if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
-    if [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
+    swmm_plus_dir="$(find_swmm_plus_dir || true)"
+    if [[ -n "$swmm_plus_dir" ]]; then
+        MOD_ARGS+=(--mods "$swmm_plus_dir")
+    elif ! swmm_ini_disabled "$COOP_DIR/$PROFILE" "$GAME_DIR" && [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
         swmm_en=1; swmm_ov=""
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%$'\r'}"
@@ -179,6 +496,25 @@ if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
     fi
 fi
 
+# (per-mod looks) a merged SWMM overlay (found above or passed by play_coop.sh) becomes one look per character mod
+if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]] && (( ${#MOD_ARGS[@]} )); then
+    new_args=()
+    for ((ai = 0; ai < ${#MOD_ARGS[@]}; ai++)); do
+        if [[ "${MOD_ARGS[$ai]}" == "--mods" ]] && (( ai + 1 < ${#MOD_ARGS[@]} )); then
+            ai=$((ai + 1))
+            if permod_args "${MOD_ARGS[$ai]}"; then
+                new_args+=("${PERMOD_ARGS[@]}")
+            else
+                new_args+=(--mods "${MOD_ARGS[$ai]}")
+            fi
+        else
+            new_args+=("${MOD_ARGS[$ai]}")
+        fi
+    done
+    MOD_ARGS=("${new_args[@]}")
+fi
+if [[ "${SAVAGEWIND_COOP_SETUP_DRYRUN:-}" == "1" ]]; then printf 'builder args:'; printf ' [%s]' "${MOD_ARGS[@]:-}"; echo; exit 0; fi
+
 if [[ -x "$COOP_DIR/overlay-builder/coop-overlay" ]]; then
     # (the ready-made package: the builder with its own Python)
     BUILDER=("$COOP_DIR/overlay-builder/coop-overlay")
@@ -189,7 +525,7 @@ fi
 BUILD_ARGS=(--play --game "$ROMFS" --out "$OUT_DIR")
 (( ${#MOD_ARGS[@]} )) && BUILD_ARGS+=("${MOD_ARGS[@]}")
 [[ -n "$MODS_STAMP" ]] && BUILD_ARGS+=(--mods-stamp "$MODS_STAMP")
-echo "Building the co-op files from your game files (about a minute)..."
+echo "Building the co-op files from your game files (a few minutes, more with mods)..."
 "${BUILDER[@]}" "${BUILD_ARGS[@]}"
 init_coop_ini "$COOP_DIR/$PROFILE"
 echo 'Co-op setup done. Start the game with play_coop.sh (next to this script).'

@@ -402,6 +402,22 @@ fs::path prepare_data(int slot) {
     for (const auto &entry : fs::directory_iterator(root))
         if (_wcsicmp(entry.path().extension().c_str(), L".ttf") == 0)
             copy_once(entry.path(), data / entry.path().filename(), false);
+    if (!fs::exists(fs::symlink_status(data / L"cache")) && !env_off("SAVAGEWIND_COOP_SPLITCACHE")) {
+        fs::path src_cache = root / L"cache";
+        std::error_code ec;
+        if (fs::is_directory(src_cache, ec) && !fs::is_symlink(src_cache, ec)) {
+            fs::create_directory(data / L"cache", ec);
+            if (!ec) {
+                for (const auto &entry : fs::directory_iterator(src_cache, ec)) {
+                    std::error_code e2;
+                    auto st = entry.symlink_status(e2);
+                    if (!e2 && fs::is_regular_file(st))
+                        fs::copy_file(entry.path(), data / L"cache" / entry.path().filename(),
+                                      fs::copy_options::skip_existing, e2);
+                }
+            }
+        }
+    }
     return data;
 }
 
@@ -801,6 +817,17 @@ bool coop_split_pending() { return g_request != 0; }
 bool coop_split_failed() { return g_failed; }
 int coop_split_host_pad() { return g_pad; }
 
+// (2026-12-01, LOOKAPPLY) the players this game started (slot order): their controllers and the layout, so that a
+// restart of player 1's game (which ends theirs) can add them again
+int coop_split_players(int *pads, int max, int *layout) {
+    int n = 0;
+    if (is_guest()) return 0;
+    for (int i = 1; i < k_slots && n < max; i++)
+        if (g_guests[i].process && g_guests[i].pad >= 1) pads[n++] = g_guests[i].pad;
+    if (layout) *layout = g_layout;
+    return n;
+}
+
 // (split map) the block the games of this window share (coop_split_hud.h): player 1 makes it with its first extra
 // player and keeps it while it runs; the others open it (again at most once a second while it isn't there)
 SplitHud *coop_split_hud() {
@@ -1061,6 +1088,7 @@ int coop_split_last_player() { return 0; }
 bool coop_split_pending() { return false; }
 bool coop_split_failed() { return false; }
 int coop_split_host_pad() { return -2; }
+int coop_split_players(int *, int, int *) { return 0; }
 SplitHud *coop_split_hud() { return nullptr; }
 int coop_split_hud_slot() { return -1; }
 void coop_split_startup() {}

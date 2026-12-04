@@ -63,6 +63,33 @@ static void rb_set_linvel(Cpu *c, uint64_t rb, const float v[3]) {
     guest_call(c, A_RB_SET_LINVEL);
     *c = saved;
 }
+// (108, THROWPOSE) angular velocity (water.inc also uses these two game functions under their plain names)
+#define A_RB_GET_ANGVEL_D 0x70012d4cc8ull  // void f(rb, float out[3])
+#define A_RB_SET_ANGVEL_D 0x70012d32a8ull  // f(rb, const float v[3])
+static bool rb_get_angvel(Cpu *c, uint64_t rb, float out[3]) {
+    if (!in_guest(rb)) return false;
+    if (!rb_mem) rb_mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+    if (!rb_mem) return false;
+    memset((void *)(uintptr_t)(rb_mem + 0x70), 0, 12);
+    Cpu saved = *c;
+    c->x[0] = rb; c->x[1] = rb_mem + 0x70;
+    guest_call(c, A_RB_GET_ANGVEL_D);
+    *c = saved;
+    memcpy(out, (const void *)(uintptr_t)(rb_mem + 0x70), 12);
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(out[k])) return false;
+    return true;
+}
+static void rb_set_angvel(Cpu *c, uint64_t rb, const float v[3]) {
+    if (!in_guest(rb)) return;
+    if (!rb_mem) rb_mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+    if (!rb_mem) return;
+    memcpy((void *)(uintptr_t)(rb_mem + 0x70), v, 12);
+    Cpu saved = *c;
+    c->x[0] = rb; c->x[1] = rb_mem + 0x70;
+    guest_call(c, A_RB_SET_ANGVEL_D);
+    *c = saved;
+}
 // (2026-11-28, THROWFIX) Read the body's real linear velocity through MotionAccessor vtable +0x58 (verified in
 // FUN_71012d4c7c, the twin of A_RB_GET_ANGVEL 0x70012d4cc8).
 static bool rb_get_linvel(Cpu *c, uint64_t rb, float out[3]) {
@@ -129,8 +156,20 @@ static struct Obj {
     bool fake_fixed;        // (`coop stasisfake`: we fixed the body ourselves)
     // hinged objects (2026-11-16, HINGE)
     bool hinged;            // a seesaw / hinged door / fence / gear: obj_is_hinged
+    bool shrine_hazard;     // (2026-11-30, SHRINE_CALM) continuous shrine hazard/mechanism: no passive physics claims
     uint8_t claim_frames;   // consecutive looks a claim condition held (hinged objects need OBJ_HINGE_FRAMES)
+    uint64_t post_release_until_ns;  // (2026-11-30, SHRINE_CALM) after free_until_ns ends: releaser stays owner while rolling
+    uint64_t ice_until_ns;  // (2026-12-01, ICECHEST) a chest at a Cryonis block: no passive claims / gentle following until then
+    int8_t ice_side;        // (ICECHEST) 1: our own real block is at it (our rune lifts it), 2: only a copy of the partner's block
 } objs[OBJ_MAX];
+static int ice_block_near(const float p[3], float r);  // (runes.inc, ICECHEST) 0 none, 1 our real block, 2 a copy only
+static bool icechest_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_ICECHEST", &on);
+}
+#define ICECHEST_HOLD_NS 8000000000ull  // a chest stays "at the ice" this long after the last block was near
+#define ICECHEST_R 3.5f
+#define ICECHEST_VEL_MAX 6.0f           // m/s: a chest is never sent or driven faster (a shove by overlapping ice is not a throw)
 static int obj_n;
 static uint32_t obj_area;
 static bool objects_on(void) {
@@ -163,6 +202,36 @@ static bool obj_is_hinged(const char *n) {
     for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
         if (strstr(n, parts[i])) return true;
     return false;
+}
+// (2026-11-30, SHRINE_CALM) Continuous/oscillating shrine hazards and mechanisms (HangedLamp, SpikeBall, SliderBlock,
+// IronDoor, BoardIron, Seesaw, Pendulum, Roller, Piston) constantly move under physics, causing endless ownership
+// ping-pong over internet RTT. SAVAGEWIND_COOP_SHRINE_CALM=0: off (old passive claim rules).
+static bool shrine_calm_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SHRINE_CALM", &on);
+}
+static bool obj_is_shrine_hazard(const char *n) {
+    static const char *const parts[] = {"HangedLamp", "SpikeBall", "SliderBlock", "IronDoor", "DoorIron",
+                                        "BoardIron", "Seesaw", "Pendulum", "Roller", "Piston"};
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
+        if (strstr(n, parts[i])) return true;
+    return false;
+}
+// (2026-11-30, CRATEFIX) Wooden crates (Kibako*) and breakable boxes: stop fighting local hits when resting and
+// remove Kibako* immediately on remote break (MapDynamicPassive ignores life=0 for 1.5 s). SAVAGEWIND_COOP_CRATEFIX=0: off.
+static bool cratefix_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_CRATEFIX", &on);
+}
+static bool obj_is_crate(const char *n) {
+    return !strncmp(n, "Kibako", 6) || !strncmp(n, "DgnObj_KibakoDungeon", 20) || !strncmp(n, "Obj_BreakBox", 12);
+}
+// The rigid body / actor currently held by our local Magnesis rune, or 0.
+static uint64_t obj_magnesis_held(void) {
+    if (!magbeam_on()) return 0;
+    uint64_t mgr = LD64(mb_site.mgr);
+    if (!in_guest(mgr) || !in_guest(mgr + 0x331) || !LD8(mgr + 0x331)) return 0;
+    return LD64(mgr + 0x318);
 }
 static bool obj_is_ball(const char *n) {
     return !strncmp(n, "AncientBall", 11) || !strncmp(n, "StoneBall", 9) || !strncmp(n, "IronBall", 8) ||
@@ -244,6 +313,7 @@ static void obj_found(Cpu *c, uint64_t a, const char *name, void *ctx) {
     o->body = LD64(rb + 0x78);
     snprintf(o->name, sizeof o->name, "%s", name);
     o->hinged = hinge_on() && obj_is_hinged(name);
+    o->shrine_hazard = obj_is_shrine_hazard(name);
     memcpy(o->rest, (void *)(uintptr_t)(o->body + 0x1a0), 12);
     memcpy(o->last, o->rest, 12);
     o->found_ns = o->last_ns = f->now;
@@ -463,12 +533,22 @@ static bool stasisfoe_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_STASISFOE", &on);
 }
-static bool brk_delete_only(const char *n) { return !strcmp(n, "IceBlock") || !strcmp(n, "IceWall"); }
+static bool brk_delete_only(const char *n) {
+    if (!strcmp(n, "IceBlock") || !strcmp(n, "IceWall")) return true;
+    // (2026-11-30, CRATEFIX) Kibako* has profile MapDynamicPassive: writing life=0 leaves it sitting indestructible
+    // for 1.5 s until BRK_KILL_NS removes it. Delete immediately so crates break right away on both screens.
+    if (cratefix_on() && (!strncmp(n, "Kibako", 6) || !strncmp(n, "DgnObj_KibakoDungeon", 20))) return true;
+    return false;
+}
 static bool brk_only_name(const char *n) {
     if ((!strcmp(n, "IceBlock") || !strcmp(n, "IceWall")) && stasisfoe_on()) return true;
     if (!strncmp(n, "Obj_Mineral", 11) || !strncmp(n, "BreakableRock", 13) || !strncmp(n, "FldObj_BreakableRock", 20) ||
         !strncmp(n, "Obj_RockCover", 13) || !strncmp(n, "FldObj_ScaffoldWoodBreak", 24) ||
-        !strncmp(n, "BlockCrack", 10))  // (2026-11-15 play, bomb shrine Dungeon041: cracked walls not shared)
+        !strncmp(n, "BlockCrack", 10) ||  // (2026-11-15 play, bomb shrine Dungeon041: cracked walls not shared)
+        // (2026-11-30, 1.5h playtest: bombable Korok boulders & cracked walls were skipped by Obj_Rock in obj_name)
+        !strncmp(n, "Obj_RockBroken", 14) || !strncmp(n, "DgnObj_WallCrack", 16) ||
+        !strncmp(n, "WallCrack", 9) || !strncmp(n, "FldObj_SkullRockBroken", 22) ||
+        (!strncmp(n, "TwnObj_", 7) && strstr(n, "WallCrack")))
         return true;
     return !strncmp(n, "TwnObj_", 7) && strstr(n, "Pot_") && strstr(n, "_Act_");
 }
@@ -568,7 +648,7 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
             despawn_now(c, a, ACTOR_DELETE_REASON);
             return true;
         }
-        if (!silent && brk_kill(c, o->actor)) {
+        if (!silent && !brk_delete_only(o->name) && brk_kill(c, o->actor)) {
             o->kill_ns = now + BRK_KILL_NS;
             LOG("[coop] break: %s %u broke in the other game: broken here too (life 0)\n", o->name, hash);
         } else {
@@ -785,6 +865,7 @@ static void objects_ev(Cpu *c, const uint8_t *data, int len) {
     o->owner = 2, o->gen = e.gen, o->changed_ns = now, o->released_ns = now;
     if (world_ev_origin >= 0) o->opid = (int8_t)world_ev_origin;  // (59: who let go of it)
     o->free_until_ns = now + OBJ_FREE_NS, o->free_rest_ns = 0;
+    o->post_release_until_ns = now + 3000000000ull;
     LOG("[coop] objects: %s %u released by the other player at %.2f %.2f %.2f, vel %.2f %.2f %.2f: flying here%s\n",
         o->name, o->hash, e.pos[0], e.pos[1], e.pos[2], e.vel[0], e.vel[1], e.vel[2],
         newer ? " (from their newer pose)" : "");
@@ -876,6 +957,7 @@ static void objects_frame(Cpu *c) {
     }
     bool host = coop_net_is_host();
     uint64_t frozen_actor = stasis_target(c);  // (what our Stasis holds now, 0: nothing)
+    uint64_t mag_held = shrine_calm_on() ? obj_magnesis_held() : 0;  // (what our Magnesis holds now, 0: nothing)
     CoopObject out[COOP_OBJ_MAX];
     int out_n = rails_fill(c, out, 4);  // (rails.inc) the host's rail lifts first
     static int rr;  // round-robin start among owned objects (more than fit in a packet)
@@ -889,7 +971,8 @@ static void objects_frame(Cpu *c) {
             bool fresh = now - o->last_ns < 500000000ull && now - o->found_ns > 1000000000ull;
             bool near = obj_near_any(&nr, me, o->last, BRK_NEAR_M);
             bool released = carry_on() && o->released_ns && now - o->released_ns < OBJ_GONE_NS;
-            bool driven = o->driven_ns && now - o->driven_ns < 500000000ull && dist3(o->last, me) > 4.0f;
+            float driven_r = (cratefix_on() && obj_is_crate(o->name)) ? BRK_NEAR_M : 4.0f;
+            bool driven = o->driven_ns && now - o->driven_ns < 500000000ull && dist3(o->last, me) > driven_r;
             if (o->kill_ns || o->parked || !brk_on()) {
                 // (nothing new to share; the protocol 30 rule below, unchanged, when breakables are off)
             } else if (fresh && near && (obj_breakable(o->name) || released)) {
@@ -981,6 +1064,14 @@ static void objects_frame(Cpu *c) {
             if (o->fake_fixed) rb_fix(c, o->rb, false), o->fake_fixed = false;
             LOG("[coop] stasis: %s %u released here (at %.2f %.2f %.2f)\n", o->name, o->hash, pos[0], pos[1], pos[2]);
         }
+        bool mag_holding = mag_held && (mag_held == o->rb || mag_held == o->body || mag_held == o->actor);
+        if (shrine_calm_on() && mag_holding && !holding && !frozen && o->owner != 1) {
+            uint16_t g = o->gen;
+            if (have_ro && (int16_t)(ro.gen - g) > 0) g = ro.gen;
+            o->owner = 1, o->gen = (uint16_t)(g + 1), o->changed_ns = o->moved_ns = now;
+            o->have_put = o->matched = false, o->free_until_ns = 0;
+            LOG("[coop] objects: %s %u held by our Magnesis: ours (claim %u)\n", o->name, o->hash, o->gen);
+        }
         bool gyro_driving = false;
         bool maze_ball = gyro_maze_ball(o->hash, &gyro_driving);
         // The active maze driver needs their own ball physics immediately on takeover. A previous
@@ -993,8 +1084,8 @@ static void objects_frame(Cpu *c) {
             o->have_put = o->matched = false;
             LOG("[coop] objects: %s %u follows our maze tilt (claim %u)\n", o->name, o->hash, o->gen);
         }
-        // A newer claim of theirs wins (a tie: the host's) - not while our player holds it or our Stasis does.
-        if (theirs && !holding && !frozen && o->owner != 2 &&
+        // A newer claim of theirs wins (a tie: the host's) - not while our player holds it or our Stasis/Magnesis does.
+        if (theirs && !holding && !frozen && !mag_holding && o->owner != 2 &&
             (o->owner == 0 || ro.gen > o->gen || (ro.gen == o->gen && !host))) {
             LOG("[coop] objects: %s %u is the other player's now (claim %u, player %u)\n", o->name, o->hash, ro.gen,
                 ro.pid);
@@ -1031,6 +1122,39 @@ static void objects_frame(Cpu *c) {
         // (2026-11-14) While the other player tilts a motion-control platform, what rolls on ours is their tilt, not
         // our player: their game owns it (the ball of a tilt maze).
         if (calm && gyro_partner_tilting()) calm = false;
+        // (2026-11-30, SHRINE_CALM) Continuous shrine hazards (lamps, spikeballs, sliders, iron doors/boards, seesaws,
+        // pendulums, rollers, pistons) and recently released rolling rocks must not ping-pong ownership from physics
+        // drift over RTT. On Guest, let Host own shrine hazards by default unless Guest actively interacts.
+        float my_d = dist3(pos, me);
+        float other_d = 9999.0f;
+        for (int p = 0; p < nr.n; p++) {
+            float d = dist3(pos, nr.pos[p]);
+            if (d < other_d) other_d = d;
+        }
+        float owner_d = o->owner == 2 ? dist3(pos, obj_player_pos(&nr, o->opid)) : other_d;
+        bool active_interact = holding || mag_holding || frozen || gyro_driving ||
+                               (my_d < 2.2f && my_d + 2.0f < other_d);
+        // (2026-12-01, ICECHEST, Reddit report: a chest raised from the water with Cryonis "flew away") The partner's ice
+        // copy appears where the chest lies: Havok pushes the chest out, the push counted as our player's move, claims
+        // went back and forth and each side drove the other's flung pose. A chest at a block: the game of the player who
+        // made the ice keeps it (its rune lifts it); the other game only follows, never claims, and drives it gently.
+        if (icechest_on() && !strncmp(o->name, "TBox_", 5)) {
+            int side = ice_block_near(pos, ICECHEST_R);
+            if (side) {
+                if (now >= o->ice_until_ns)
+                    LOG("[coop] objects: %s %u is at a Cryonis block (%s): %s\n", o->name, o->hash,
+                        side == 1 ? "ours" : "the partner's copy", side == 1 ? "our rune lifts it" : "following only, no claims");
+                o->ice_until_ns = now + ICECHEST_HOLD_NS, o->ice_side = (int8_t)side;
+            }
+            if (now < o->ice_until_ns && o->ice_side == 2) calm = false;
+        }
+        if (calm && shrine_calm_on()) {
+            if (o->owner == 2 && o->post_release_until_ns && now < o->post_release_until_ns &&
+                !holding && !mag_holding && !frozen)
+                calm = false;
+            if ((!overworld && o->shrine_hazard) && ((!host && o->owner == 0) || o->owner == 2) && !active_interact)
+                calm = false;
+        }
         if (objtrace_dev.hash == o->hash && now < objtrace_dev.until_ns)
             LOG("[coop] objtrace %u: settled %d (found %.1f s) calm %d (changed %.1f s, avatar near %d, gyro %d) rest %.2f m "
                 "parked %d free %d\n", o->hash, settled, (double)(now - o->found_ns) / 1e9, calm,
@@ -1056,6 +1180,7 @@ static void objects_frame(Cpu *c) {
                 static const float zero[3] = {0, 0, 0};
                 obj_unpark(c, o, ro.pos, ro.rot, zero);
                 o->changed_ns = now;
+                o->post_release_until_ns = now + 3000000000ull;
                 LOG("[coop] objects: %s %u: no release event, unparked to their pose\n", o->name, o->hash);
             }
         } else if (o->parked && !theirs) {
@@ -1083,6 +1208,7 @@ static void objects_frame(Cpu *c) {
                     o->hash, drift ? "went its own way: following again" : "landed", pos[0], pos[1], pos[2],
                     ro.pos[0], ro.pos[1], ro.pos[2], dist3(pos, ro.pos));
                 o->free_until_ns = 0, o->changed_ns = now, o->matched = false, o->have_put = false;
+                o->post_release_until_ns = now + 3000000000ull;
             }
         } else if (o->free_until_ns && (o->owner != 2 || !theirs)) {
             o->free_until_ns = 0;
@@ -1117,11 +1243,15 @@ static void objects_frame(Cpu *c) {
             // (handled above)
         } else if (o->owner == 2) {
             static const float zero[3] = {0, 0, 0};
+            bool ro_moving = dist3(ro.vel, zero) > 0.15f;
+            bool moving_claim_ok = !shrine_calm_on() || !ro_moving || holding || mag_holding || frozen ||
+                                   gyro_driving || (my_d < 2.0f && my_d < owner_d);
+            float settle_m = (cratefix_on() && obj_is_crate(o->name)) ? 0.12f : 0.03f;
             if (!theirs) {  // (they stopped sending it: it stays where it is, nobody's)
                 o->owner = 0, o->have_put = false, o->changed_ns = now;
                 memcpy(o->rest, pos, 12);
                 LOG("[coop] objects: %s %u let go by the other player\n", o->name, o->hash);
-            } else if (CLAIM_OK(o->have_put && settled && calm && dist3(pos, o->put) > claim_m, false)) {  // our player moved it
+            } else if (CLAIM_OK(o->have_put && settled && calm && moving_claim_ok && dist3(pos, o->put) > claim_m, false)) {  // our player moved it
                 o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = false, o->moved_ns = o->changed_ns = now;
                 LOG("[coop] objects: %s %u taken over here (moved %.2f m off; claim %u)\n", o->name, o->hash,
                     dist3(pos, o->put), o->gen);
@@ -1145,7 +1275,7 @@ static void objects_frame(Cpu *c) {
                 }
             } else if (claim_hold) {
                 // (HINGE: our resting copy left its spot; not put back while the claim waits for OBJ_HINGE_FRAMES)
-            } else if (dist3(pos, ro.pos) < 0.03f && dist3(ro.vel, zero) < 0.05f) {
+            } else if (dist3(pos, ro.pos) < settle_m && dist3(ro.vel, zero) < 0.05f) {
                 // Already where they have it, and resting there: let go of it (holding a resting object wakes it
                 // up, and in a stack the others then push it around).
                 static const float maze_socket[3] = {-32.5f, -22.0f, 46.0f};
@@ -1173,13 +1303,19 @@ static void objects_frame(Cpu *c) {
                 }
                 float to[3], m[12];
                 float lead = (float)(age < 0.1 ? age : 0.1);  // (a little ahead along its velocity)
-                for (int k = 0; k < 3; k++) to[k] = ro.pos[k] + ro.vel[k] * lead;
+                float dvel[3] = {ro.vel[0], ro.vel[1], ro.vel[2]};
+                if (icechest_on() && !strncmp(o->name, "TBox_", 5)) {  // (ICECHEST) never drive a chest fast
+                    float sp = dist3(dvel, zero);
+                    if (now < o->ice_until_ns) memset(dvel, 0, sizeof dvel);
+                    else if (sp > ICECHEST_VEL_MAX) for (int k = 0; k < 3; k++) dvel[k] *= ICECHEST_VEL_MAX / sp;
+                }
+                for (int k = 0; k < 3; k++) to[k] = ro.pos[k] + dvel[k] * lead;
                 quat_mtx(ro.rot, to, m);
                 rb_set_transform(c, o->rb, m);
-                rb_set_linvel(c, o->rb, ro.vel);
+                rb_set_linvel(c, o->rb, dvel);
                 o->driven_ns = now;
                 // (where it should be at our next look: it moves along that velocity until then)
-                for (int k = 0; k < 3; k++) o->put[k] = to[k] + ro.vel[k] * (1.0f / 30.0f);
+                for (int k = 0; k < 3; k++) o->put[k] = to[k] + dvel[k] * (1.0f / 30.0f);
                 o->have_put = true;
             }
         } else if (o->owner == 0) {
@@ -1199,6 +1335,10 @@ static void objects_frame(Cpu *c) {
             memset(o->vel, 0, sizeof o->vel);
         static const float zero[3] = {0, 0, 0};
         if (dist3(o->vel, zero) > OBJ_VEL_MAX) memset(o->vel, 0, sizeof o->vel);
+        if (icechest_on() && !strncmp(o->name, "TBox_", 5)) {  // (ICECHEST) a chest's velocity is never sent as a fling
+            float sp = dist3(o->vel, zero);
+            if (sp > ICECHEST_VEL_MAX) for (int k = 0; k < 3; k++) o->vel[k] *= ICECHEST_VEL_MAX / sp;
+        }
         memcpy(o->last, pos, 12), o->last_ns = now;
         if (o->owner == 1 && dist3(o->vel, zero) > 0.05f) o->moved_ns = now;
         // Three frames after our player let go of it: its release pose and velocity (a throw's velocity shows in

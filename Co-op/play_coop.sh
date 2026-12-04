@@ -92,14 +92,30 @@ while [[ $# -gt 0 ]]; do
             ;;
         --wayland|-Wayland)
             WAYLAND=1; shift ;;
+        --play|--skip-launcher|--no-launcher|--game|run)
+            shift ;;
         -h|--help|-Help)
             usage; exit 0 ;;
         *)
-            echo "play_coop.sh: unknown option: $1" >&2
-            usage >&2
-            exit 1 ;;
+            if [[ "$1" != -* && -d "$1" ]]; then
+                if [[ -d "$1/romfs" ]]; then
+                    export SAVAGEWIND_EXTRACTED="$1"
+                elif [[ -d "$1/extracted/romfs" ]]; then
+                    export SAVAGEWIND_EXTRACTED="$1/extracted"
+                fi
+                shift
+            else
+                echo "play_coop.sh: unknown option: $1" >&2
+                usage >&2
+                exit 1
+            fi ;;
     esac
 done
+
+if [[ "${SWMM_LAUNCHED:-}" == "1" && -z "$JOIN" && -z "$CODE" && "$ASK_JOIN" -eq 0 ]]; then
+    MENU=1
+    FOREGROUND=1
+fi
 
 if [[ "$FROM_WINDOW" -eq 1 ]]; then
     JOIN="${SW_WINDOW_JOIN:-}"
@@ -243,14 +259,151 @@ if [[ -n "${COOP_OVERLAY_DIR:-}" && -d "${COOP_OVERLAY_DIR}" ]]; then
     OVERLAY="$COOP_OVERLAY_DIR"
 fi
 
-# Discover active mods (SWMM via SAVAGEWIND_COOP_SWMM_INI, plus Savage Wind 0.7.0 Mods tab <root>/mods.txt + mods/)
-# and fingerprint them so play_coop.sh rebuilds the overlay automatically when mods are enabled, disabled, reordered,
-# or edited. Off switches match Windows: SAVAGEWIND_COOP_MODS=0 (all mods), SAVAGEWIND_COOP_MODSTAB=0 (Mods tab only).
+# Discover active mods (SWMM+ settings.yml / incoming SWMM_LAUNCHED overlay, legacy SWMM via SAVAGEWIND_COOP_SWMM_INI,
+# plus Savage Wind 0.7.0 Mods tab <root>/mods.txt + mods/) and fingerprint them so play_coop.sh rebuilds the overlay
+# automatically when mods are enabled, disabled, reordered, or edited.
+# Off switches match Windows: SAVAGEWIND_COOP_MODS=0 (all mods), SAVAGEWIND_COOP_SWMMPLUS=0 (SWMM+ only),
+# SAVAGEWIND_COOP_MODSTAB=0 (Mods tab only), or swmm_mods = 0 in savagewind.ini.
+swmm_ini_disabled() {
+    local ini=""
+    if [[ -n "${1:-}" && -f "$1/savagewind.ini" ]]; then
+        ini="$1/savagewind.ini"
+    elif [[ -n "${2:-}" && -f "$2/savagewind.ini" ]]; then
+        ini="$2/savagewind.ini"
+    else
+        return 1
+    fi
+    local dis=1 line val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        if [[ "$line" =~ ^[[:space:]]*[Ss][Ww][Mm][Mm]_[Mm][Oo][Dd][Ss][[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
+            val="$(printf '%s' "${BASH_REMATCH[1]}" | sed -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+            case "$val" in
+                0|false|off|no) dis=0 ;;
+                *) dis=1 ;;
+            esac
+        fi
+    done < "$ini"
+    return "$dis"
+}
+
+swmm_has_active_mods() {
+    local list="${1:-}/savagewind-mods.txt"
+    [[ -f "$list" ]] || return 1
+    local line trimmed
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        trimmed="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        [[ -n "$trimmed" && "$trimmed" != \#* ]] && return 0
+    done < "$list"
+    return 1
+}
+
+swmm_parse_deploy_dir() {
+    local yml="$1" depth=0 line stripped ind key v out=""
+    [[ -f "$yml" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        line="${line#$'\xef\xbb\xbf'}"
+        stripped="${line#"${line%%[! ]*}"}"
+        [[ -z "$stripped" || "$stripped" == \#* ]] && continue
+        ind=$(( ${#line} - ${#stripped} ))
+        key="$(printf '%s' "$stripped" | sed -e 's/[[:space:]]*$//')"
+        if (( ind == 0 )); then
+            [[ "$key" == "switch_config:" ]] && depth=1 || depth=0
+        elif (( depth >= 1 && ind == 2 )); then
+            [[ "$key" == "deploy_config:" ]] && depth=2 || depth=1
+        elif (( depth == 2 && ind == 4 )) && [[ "$key" == output:* ]]; then
+            v="${key#output:}"
+            v="$(printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [[ ${#v} -ge 2 && "${v:0:1}" == "'" && "${v: -1}" == "'" ]]; then
+                v="${v:1:${#v}-2}"
+                local sq="'"
+                out="${v//"$sq$sq"/$sq}"
+            elif [[ ${#v} -ge 2 && "${v:0:1}" == '"' && "${v: -1}" == '"' ]]; then
+                v="${v:1:${#v}-2}"
+                local i=0 ch next
+                out=""
+                while (( i < ${#v} )); do
+                    ch="${v:i:1}"
+                    if [[ "$ch" == '\' && $((i + 1)) -lt ${#v} ]]; then
+                        i=$((i + 1))
+                        ch="${v:i:1}"
+                    fi
+                    out+="$ch"
+                    i=$((i + 1))
+                done
+            elif [[ "$v" == "null" || "$v" == "~" ]]; then
+                out=""
+            else
+                out="$v"
+            fi
+            break
+        fi
+    done < "$yml"
+    while [[ ${#out} -gt 3 && ( "${out: -1}" == "/" || "${out: -1}" == '\' ) ]]; do
+        out="${out%?}"
+    done
+    [[ -n "$out" ]] || return 1
+    printf '%s' "$out"
+}
+
+find_swmm_plus_dir() {
+    [[ "${SAVAGEWIND_COOP_SWMMPLUS:-}" == "0" ]] && return 1
+    if swmm_ini_disabled "$DATA_DIR" "$GAME_DIR"; then return 1; fi
+    if [[ "${SWMM_LAUNCHED:-}" == "1" && -n "${SAVAGEWIND_ROMFS_OVERLAY:-}" && -d "${SAVAGEWIND_ROMFS_OVERLAY}" ]]; then
+        local inc="${SAVAGEWIND_ROMFS_OVERLAY%/}"
+        local c_inc c_own
+        c_inc="$(realpath -m "$inc" 2>/dev/null || printf '%s' "$inc")"
+        c_own="$(realpath -m "$OVERLAY" 2>/dev/null || printf '%s' "$OVERLAY")"
+        if [[ "$c_inc" != "$c_own" ]] && swmm_has_active_mods "$inc"; then
+            printf '%s' "$inc"
+            return 0
+        fi
+    fi
+    local cands=()
+    [[ -n "${SAVAGEWIND_COOP_SWMM_YML:-}" ]] && cands+=("$SAVAGEWIND_COOP_SWMM_YML")
+    if [[ -n "${SAVAGEWIND_SWMM:-}" ]]; then
+        local sw_dir="$(dirname "$SAVAGEWIND_SWMM")"
+        [[ -d "$sw_dir/config" ]] && cands+=("$sw_dir/config/settings.yml")
+    fi
+    cands+=(
+        "$GAME_DIR/SWMM+/config/settings.yml"
+        "$(dirname "$GAME_DIR")/SWMM+/config/settings.yml"
+        "$COOP_DIR/SWMM+/config/settings.yml"
+    )
+    if [[ -n "${SAVAGEWIND_COOP_SWMM_YML:-}" || -z "${SAVAGEWIND_COOP_SWMM_INI:-}" ]]; then
+        cands+=("${XDG_CONFIG_HOME:-$HOME/.config}/SWMM/settings.yml")
+        if [[ -n "${APPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+            cands+=("$(cygpath -u "$APPDATA")/SWMM/settings.yml")
+        fi
+    fi
+    local yml out
+    for yml in "${cands[@]}"; do
+        [[ -n "$yml" && -f "$yml" ]] || continue
+        out="$(swmm_parse_deploy_dir "$yml" || true)"
+        if [[ -n "$out" && -d "$out" ]]; then
+            if swmm_has_active_mods "$out"; then
+                printf '%s' "$out"
+                return 0
+            fi
+            return 1
+        fi
+    done
+    return 1
+}
+
 MOD_ARGS=()
 MOD_SWMM_DIR=""
 MOD_ROOTS=()
 if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
-    if [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
+    swmm_plus_dir="$(find_swmm_plus_dir || true)"
+    if [[ -n "$swmm_plus_dir" ]]; then
+        MOD_SWMM_DIR="$swmm_plus_dir"
+        MOD_ARGS+=(--mods "$swmm_plus_dir")
+    elif ! swmm_ini_disabled "$DATA_DIR" "$GAME_DIR" && [[ -n "${SAVAGEWIND_COOP_SWMM_INI:-}" && -f "${SAVAGEWIND_COOP_SWMM_INI}" ]]; then
         swmm_en=1; swmm_ov=""
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%$'\r'}"
@@ -319,6 +472,9 @@ compute_mods_fp() {
         layers=$((layers + 1))
         manifest+="SWMM|$MOD_SWMM_DIR"$'\n'
         manifest+="$(find "$MOD_SWMM_DIR" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)"$'\n'
+        if [[ -f "$MOD_SWMM_DIR/savagewind-mods.txt" ]]; then
+            manifest+="SWMMLIST|$(sha256sum "$MOD_SWMM_DIR/savagewind-mods.txt" | awk '{print $1}')"$'\n'
+        fi
     fi
     local root line first_line state id mod_dir romfs_sub rel top
     for root in "${MOD_ROOTS[@]:-}"; do
@@ -370,7 +526,7 @@ MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
 MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-11-28-lower" ]]; then
+if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-03-deepmerge" ]]; then
     STAMP_OK=1
 fi
 MODS_STAMP_OK=0
@@ -378,7 +534,7 @@ if [[ -f "$MODS_STAMP_FILE" ]] && [[ "$(head -n 1 "$MODS_STAMP_FILE" | tr -d '\r
     MODS_STAMP_OK=1
 fi
 if [[ "$STAMP_OK" -ne 1 || "$MODS_STAMP_OK" -ne 1 || ! -f "$OVERLAY/coop_astree.dat" || ! -f "$OVERLAY/Actor/Pack/Dm_CoopLinkE.sbactorpack" ]]; then
-    echo "Setting up the co-op files from your game files (about a minute, only once)..."
+    echo "Setting up the co-op files from your game files (a few minutes, more with mods)..."
     setup_args=(--game "$EXTRACTED/romfs" --out "$OVERLAY" --profile "$PROFILE" --mods-stamp "$MODS_FP")
     (( ${#MOD_ARGS[@]} )) && setup_args+=("${MOD_ARGS[@]}")
     (( EXCLUSIVE )) && setup_args+=(--exclusive)
@@ -400,7 +556,7 @@ fi
 mkdir -p "$DATA_DIR"
 
 shopt -s nullglob
-for ttf in "$GAME_DIR"/*.ttf "$XDG_SW"/*.ttf; do
+for ttf in "$COOP_DIR"/*.ttf "$GAME_DIR"/*.ttf "$XDG_SW"/*.ttf; do
     base="$(basename "$ttf")"
     [[ -f "$DATA_DIR/$base" ]] || cp "$ttf" "$DATA_DIR/$base"
 done
@@ -411,6 +567,8 @@ if [[ ! -d "$DATA_DIR/colour-luts" ]]; then
         cp -R "$GAME_DIR/colour-luts" "$DATA_DIR/colour-luts"
     elif [[ -d "$XDG_SW/colour-luts" ]]; then
         cp -R "$XDG_SW/colour-luts" "$DATA_DIR/colour-luts"
+    elif [[ -d "$COOP_DIR/colour-luts" ]]; then
+        cp -R "$COOP_DIR/colour-luts" "$DATA_DIR/colour-luts"
     fi
 fi
 
@@ -485,6 +643,7 @@ export SAVAGEWIND_SETTINGS="$INI"
 export SAVAGEWIND_GAME_LIB="$LIBRARY"
 export SAVAGEWIND_NO_LAUNCHER="1"
 export SAVAGEWIND_ROMFS_OVERLAY="$OVERLAY"
+export SAVAGEWIND_DLL_DIR="${SAVAGEWIND_DLL_DIR:-$COOP_DIR}"
 export SWMM_MODS="0"
 
 # Split screen puts every player's window into one X11 window: SDL on its x11 driver (XWayland on a Wayland desktop)
@@ -498,6 +657,10 @@ fi
 
 unset SAVAGEWIND_CONTROL SAVAGEWIND_HIDDEN SAVAGEWIND_TEST_WARP SAVAGEWIND_INPUT SAVAGEWIND_LOG_FILES \
       SAVAGEWIND_SPLIT SAVAGEWIND_PAD SAVAGEWIND_NO_AUDIO SAVAGEWIND_WINDOW SAVAGEWIND_COOP_MENU
+if [[ -n "${SAVAGEWIND_DEV_CONTROL:-}" ]]; then
+    export SAVAGEWIND_CONTROL="$SAVAGEWIND_DEV_CONTROL"
+    export SAVAGEWIND_COOP_SPLIT_CONTROL="$((SAVAGEWIND_DEV_CONTROL + 1))"
+fi
 
 if [[ "$MENU" -eq 1 ]]; then
     unset SAVAGEWIND_COOP_PORT SAVAGEWIND_COOP_PEER SAVAGEWIND_COOP_CODE SAVAGEWIND_COOP_NAME

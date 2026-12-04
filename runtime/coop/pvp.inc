@@ -14,10 +14,13 @@
 // hurts them; the attacker's lag does not matter.
 #define PVP_RECEIVER 0x840
 #define PVP_LIFE 0x848
+// (2026-12-02, protocol 111, GitHub #22) The host's Options > Co-op "Player damage" (settings coop_player_damage, sent
+// to the guests with the names): off turns friendly damage off in every game. A guest that has not heard it yet (-1)
+// keeps it on, as before.
 static bool pvp_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_PVP") && !strcmp(getenv("SAVAGEWIND_COOP_PVP"), "0"));
-    return on;
+    return on && coop_net_player_damage() != 0;
 }
 
 // Inject a hit on our player (game thread, at the frame hook). level: 1 = medium reaction (AS DamageM, ~1.5 m push),
@@ -98,9 +101,9 @@ static int weapon_power(const char *name) {
 // (2026-11-15) An enemy's own Attack Power (its unarmed blows), from the player's files: build_overlay.py writes
 // <overlay>/coop_enemy_power.txt ("Enemy_Bokoblin_Junior 4" per line). -1: not listed (old overlay).
 #define ENEMY_POWER_MAX 700
-static struct { char name[56]; int power; } enemy_pw[ENEMY_POWER_MAX];
+static struct { char name[56]; int power, life; } enemy_pw[ENEMY_POWER_MAX];
 static int enemy_pw_n = -1;
-static int enemy_power(const char *name) {
+static void enemy_pw_load(void) {
     if (enemy_pw_n < 0) {
         enemy_pw_n = 0;
         const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY");
@@ -109,16 +112,30 @@ static int enemy_power(const char *name) {
         FILE *f = dir && *dir ? fopen(path, "r") : NULL;
         while (f && enemy_pw_n < ENEMY_POWER_MAX && fgets(line, sizeof line, f)) {
             char n[80];
-            int p;
-            if (sscanf(line, "%79s %d", n, &p) == 2 && strlen(n) < 56 && p >= 0 && p < 10000)
-                snprintf(enemy_pw[enemy_pw_n].name, 56, "%s", n), enemy_pw[enemy_pw_n++].power = p;
+            int p, l = 0;
+            int got = sscanf(line, "%79s %d %d", n, &p, &l);
+            if (got >= 2 && strlen(n) < 56 && p >= 0 && p < 10000) {
+                if (got < 3 || l < 0 || l > 100000) l = 0;  // (third column since 2026-12-02: full life)
+                snprintf(enemy_pw[enemy_pw_n].name, 56, "%s", n);
+                enemy_pw[enemy_pw_n].power = p, enemy_pw[enemy_pw_n++].life = l;
+            }
         }
         if (f) fclose(f);
         LOG("[coop] foe melee: %d enemy attack powers read%s\n", enemy_pw_n, f ? "" : " (no coop_enemy_power.txt)");
     }
+}
+static int enemy_power(const char *name) {
+    enemy_pw_load();
     for (int i = 0; i < enemy_pw_n; i++)
         if (!strcmp(enemy_pw[i].name, name)) return enemy_pw[i].power;
     return -1;
+}
+// (2026-12-02, DORMANT kill) The enemy's full life in the game's own units (its General.Life); 0: not known.
+static int enemy_table_life(const char *name) {
+    enemy_pw_load();
+    for (int i = 0; i < enemy_pw_n; i++)
+        if (!strcmp(enemy_pw[i].name, name)) return enemy_pw[i].life;
+    return 0;
 }
 static void guard_fx(Cpu *c, uint64_t pa, const float from[3]);  // (below: the game's guard sparkles)
 // Blade length (m from the grip) by weapon class.
@@ -410,6 +427,61 @@ static void guard_fx(Cpu *c, uint64_t pa, const float from[3]) {
     memcpy((void *)(uintptr_t)(ev + 0xbc), &one, 4);
     ST32(ev + 0x180, LD32(ev + 0x180) | 8);
     if (said++ < 40) LOG("[coop] guard fx: sparkles at %.2f %.2f %.2f\n", at[0], at[1], at[2]);
+}
+
+// ---- (2026-12-02) partner hit sparks: the user never saw any hit feedback when the other player hit an enemy. The
+// old HITFX only called 0x7000bdd410 on the enemy (its XLink "Damage" side), which shows nothing that can be told
+// apart. A real sword hit on an enemy goes through the same ReactionHit emitter as Hit_Guard above
+// (FUN_71011f3708 -> "Hit_True" for a damaging hit, "Hit_Player" for a no-power one), placed with a matrix at the
+// hit spot. We emit "Hit_True" at the enemy's body (physics centre, else 1 m over its feet), pulled 0.4 m toward the
+// hitter, plus that key's sound if the set has one. SAVAGEWIND_COOP_HITSPARK=0: off (the old call alone).
+#define S_HIT_TRUE 0x700165820aull  // ("Hit_True" in the game's own strings; checked before use)
+static uint64_t hitspark_mem;
+static bool hitspark_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_HITSPARK");
+    return on;
+}
+static bool hit_spark_fx(Cpu *c, uint64_t enemy, const float from[3]) {
+    static unsigned said;
+    if (!hitspark_on() || !in_guest(enemy) || memcmp((const void *)(uintptr_t)S_HIT_TRUE, "Hit_True", 9)) return false;
+    uint64_t mgr = LD64(G_REACTION_MGR), part = in_guest(mgr) ? LD64(mgr + 0xa0) : 0;
+    uint64_t act = in_guest(part) ? LD64(part + 0x38) : 0;
+    if (!in_guest(act) || !fx_user(act)) {
+        if (said++ < 5) LOG("[coop] hit spark: no hit-effect emitter (mgr %llx)\n", (unsigned long long)mgr);
+        return false;
+    }
+    if (!hitspark_mem) hitspark_mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    if (!hitspark_mem) return false;
+    memset((void *)(uintptr_t)hitspark_mem, 0, 0x40);
+    if (!xl_event_h(c, act, "Hit_True", XL_EV_ELINK, hitspark_mem)) return false;
+    uint64_t ev = LD64(hitspark_mem);
+    uint32_t id = LD32(hitspark_mem + 8);
+    if (!in_guest(ev) || LD32(ev + 0x20) != id) {
+        if (said++ < 5) LOG("[coop] hit spark: Hit_True was not emitted\n");
+        return false;
+    }
+    const float *em = (const float *)(uintptr_t)(enemy + ACTOR_MTX);
+    float at[3] = {em[3], em[7] + 1.0f, em[11]};
+    uint64_t body = enemy_body(enemy);
+    if (body) {
+        float b[3] = {LDF32(body + 0x1a0), LDF32(body + 0x1a4), LDF32(body + 0x1a8)};
+        if (isfinite(b[0] + b[1] + b[2]) && fabsf(b[0] - em[3]) < 4 && fabsf(b[2] - em[11]) < 4 && fabsf(b[1] - em[7]) < 5)
+            memcpy(at, b, 12);
+    }
+    if (from) {
+        float dx = from[0] - at[0], dz = from[2] - at[2], d = sqrtf(dx * dx + dz * dz);
+        if (d > 0.5f && d < 30) at[0] += dx / d * 0.4f, at[2] += dz / d * 0.4f;
+    }
+    float m[12] = {1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, at[2]};
+    memcpy((void *)(uintptr_t)(ev + 0xc0), m, 48);
+    float sc = 1.0f;
+    memcpy((void *)(uintptr_t)(ev + 0xb4), &sc, 4), memcpy((void *)(uintptr_t)(ev + 0xb8), &sc, 4);
+    memcpy((void *)(uintptr_t)(ev + 0xbc), &sc, 4);
+    ST32(ev + 0x180, LD32(ev + 0x180) | 8);
+    bool snd = xl_event(c, act, "Hit_True", XL_EV_SLINK);
+    if (said++ < 40) LOG("[coop] hit spark: Hit_True at %.2f %.2f %.2f (sound %s)\n", at[0], at[1], at[2], snd ? "sent" : "no set");
+    return true;
 }
 
 // One enemy copy's hit landed on our body (foe_melee_frame): blocked, skipped or taken.
@@ -789,7 +861,23 @@ static void pvp_wind(Cpu *c, uint64_t pa, const CoopState *rs, uint64_t now) {
 // 2026-11-11), so the shooter's game has nothing cheap to follow.
 #define SHOT_MAX 8
 #define BOMB_RADIUS 4.5f
-static struct Shot { uint64_t actor, unit; uint32_t id; float pos[3], vel[3]; uint64_t at_ns; uint8_t kind; } shots[SHOT_MAX];
+// (2026-11-29, GitHub #3, BOMBPUTAWAY) A remote bomb that is put away (B), replaced by a new bomb of the same
+// shape, or despawned never enters RemoteBomb.baiprog's Explode state (AS "Explode", 16-frame ForkTimer before
+// Delete). Only send COOP_AREAFX_BOMB when the bomb actually played AS "Explode". SAVAGEWIND_COOP_BOMBPUTAWAY=0: off.
+static bool bombputaway_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_BOMBPUTAWAY");
+    return on;
+}
+static struct Shot {
+    uint64_t actor, unit;
+    uint32_t id;
+    float pos[3], vel[3];
+    uint64_t at_ns;
+    uint8_t kind;
+    bool exploding;
+    char last_as[32];
+} shots[SHOT_MAX];
 // (protocol 34; play-test 3: the bomb's movement had a slight delay, especially on the throw: it showed a
 // little above Link's head before the throw). Causes found in the code: (1) the sender kept the carried prop on the
 // avatar for 0.4 s after the release (avatar.inc local_look: "hold prop for ~0.4s so the throw doesn't show empty
@@ -816,6 +904,7 @@ static void shot_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     }
     if (free_i < 0) return;
     struct Shot *s = &shots[free_i];
+    memset(s, 0, sizeof *s);
     s->actor = a, s->unit = LD64(a + PROC_UNIT), s->id = LD32(a + PROC_ID);
     s->kind = strstr(name, "Cube") ? COOP_BOMB_CUBE : COOP_BOMB_ROUND;
     s->pos[0] = LD32F(a + ACTOR_MTX + 0x0c), s->pos[1] = LD32F(a + ACTOR_MTX + 0x1c), s->pos[2] = LD32F(a + ACTOR_MTX + 0x2c);
@@ -844,6 +933,12 @@ static void pvp_bombs(Cpu *c, const CoopState *rs, bool have, uint64_t now) {
         bool alive = in_guest(s->unit) && LD32(s->unit + UNIT_ID) == s->id && LD64(s->unit + UNIT_ACTOR) == s->actor &&
                      LD8(s->actor + PROC_STATE) != 3;
         if (alive) {
+            if (bombputaway_on()) {
+                char all[128] = "";
+                as_list(c, s->actor, all, sizeof all);
+                if (all[0]) snprintf(s->last_as, sizeof s->last_as, "%.31s", all);
+                if (strstr(all, "Explode")) s->exploding = true;
+            }
             const float *m = (const float *)(uintptr_t)(s->actor + ACTOR_MTX);
             float np[3] = {m[3], m[7], m[11]};
             // (protocol 34) velocity from the last frame's position (a paused frame / a first sample: kept / zero)
@@ -867,7 +962,10 @@ static void pvp_bombs(Cpu *c, const CoopState *rs, bool have, uint64_t now) {
             }
             continue;
         }
-        if (have && (rs->flags & COOP_FLAG_IN_WORLD) && dist3(s->pos, rs->pos) < 30.0f) {
+        if (bombputaway_on() && !s->exploding) {
+            LOG("[coop] pvp: our remote bomb vanished without exploding (put away / despawned, last AS '%s'): no blast sent\n",
+                s->last_as[0] ? s->last_as : "-");
+        } else if (have && (rs->flags & COOP_FLAG_IN_WORLD) && dist3(s->pos, rs->pos) < 30.0f) {
             CoopAreaFx e = {COOP_AREAFX_BOMB, 0, 8, {s->pos[0], s->pos[1], s->pos[2]}, {0, 0, 0}, BOMB_RADIUS};
             bool sent = coop_net_send_event(COOP_EV_AREAFX, &e, sizeof e);
             LOG("[coop] pvp: our remote bomb blew up at %.1f %.1f %.1f, %.1f m from the other player: %s\n", s->pos[0],

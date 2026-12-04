@@ -11,7 +11,10 @@ extern "C" {
 
 // (coop-menu) SETUP / LOBBY are the two top levels; the others are their sub-menus (opened from a row, B comes back).
 // Split and Options hold both the setup's rows and the lobby's own (coop_menu_shown keeps the ones that fit the state).
-enum { COOP_PAGE_SETUP, COOP_PAGE_LOBBY, COOP_PAGE_ONLINE, COOP_PAGE_SPLIT, COOP_PAGE_OPTS, COOP_PAGE_DISH };
+// (2026-12-02, MENUSPLIT) the long Co-op options page became four: OPTS = "Game rules" (host), PLAYER = "Your player",
+// MARKS = "Partner markers" (names, arrow, outline), VOICE = "Voice chat".
+enum { COOP_PAGE_SETUP, COOP_PAGE_LOBBY, COOP_PAGE_ONLINE, COOP_PAGE_SPLIT, COOP_PAGE_OPTS, COOP_PAGE_DISH, COOP_PAGE_PLAYER,
+       COOP_PAGE_MARKS, COOP_PAGE_VOICE };
 enum { COOP_ROW_TOGGLE = 0, COOP_ROW_CHOICE = 1, COOP_ROW_BUTTON = 2 };  // (game_options.mm KIND_*)
 
 typedef struct {
@@ -39,6 +42,7 @@ int coop_menu_press(int id);                     // A on a button row: COOP_PRES
 bool coop_menu_lobby(void);                       // the network runs: Co-op shows the lobby
 bool coop_menu_tick(void);                        // (lobby open, each frame) true: time to redraw its rows
 const char *coop_menu_dish_notice(bool recent_only);
+const char *coop_menu_tp_notice(bool recent_only);   // the teleport to the partner: what to tell now (NULL: nothing)
 void coop_menu_draw(float scale, bool in_game);   // (0.7.0 ImGui settings screen: menu.mm / launcher.mm)
 
 #ifdef __cplusplus

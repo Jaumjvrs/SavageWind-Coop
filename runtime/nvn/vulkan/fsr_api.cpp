@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../paths.h"
 #include "../../rt.h"
 
 #ifdef _WIN32
@@ -29,14 +30,9 @@ extern "C" bool fsr_api_present(void) {
     if (have >= 0) return have;
     have = 0;
 #ifdef _WIN32
-    // (from the game's folder only, by its full path; the loader finds the upscaler DLL next to itself)
+    // (from the game's folder or install dir, by full path; the loader finds the upscaler DLL next to itself)
     wchar_t path[MAX_PATH + 64];
-    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
-    if (!n || n >= MAX_PATH) return false;
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (!slash) return false;
-    wcscpy(slash + 1, L"amd_fidelityfx_loader_vk.dll");
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return false;
+    if (!rt_win_find_dll(L"amd_fidelityfx_loader_vk.dll", path, sizeof path / sizeof *path, NULL, 0)) return false;
     HMODULE m = LoadLibraryW(path);
     if (!m) {
         LOG("[fsr] amd_fidelityfx_loader_vk.dll did not load (error %lu)\n", (unsigned long)GetLastError());

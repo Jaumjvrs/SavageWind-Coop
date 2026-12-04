@@ -1644,6 +1644,32 @@ static void hud_rows(void) {
     }
     opt_toggle("Dynamic HUD", &g_settings.dynamic_hud, false,
                "Hides the HUD while exploring and shows it for 5 seconds when Link takes damage.");
+    opt_section("HUD element sizes");
+    {
+        static const int elem_sizes[] = HUD_ELEM_SIZE_CHOICES;
+        enum { NE = sizeof elem_sizes / sizeof elem_sizes[0] };
+        static char elem_names_buf[NE][16];
+        const char *elem_names[NE];
+        int elem_def = 0;
+        for (int i = 0; i < NE; i++) {
+            snprintf(elem_names_buf[i], sizeof elem_names_buf[i], "%d%%", elem_sizes[i]);
+            elem_names[i] = elem_names_buf[i];
+            if (elem_sizes[i] == 100) elem_def = i;
+        }
+        auto elem_row = [&](const char *label, int *field, const char *tip) {
+            int cur = elem_def;
+            for (int i = 0; i < NE; i++)
+                if (elem_sizes[i] == *field) cur = i;
+            if (opt_choice(label, &cur, elem_names, NE, elem_def, tip, false))
+                *field = elem_sizes[cur];
+        };
+        elem_row("Hearts size", &g_settings.hud_size_hearts, "Relative scale of the heart containers (multiplies HUD size).");
+        elem_row("Stamina size", &g_settings.hud_size_stamina, "Relative scale of the stamina wheel (multiplies HUD size).");
+        elem_row("Minimap size", &g_settings.hud_size_minimap, "Relative scale of the minimap during play (multiplies HUD size).");
+        elem_row("D-pad & abilities size", &g_settings.hud_size_dpad, "Relative scale of the quick-status D-pad and champion abilities (multiplies HUD size).");
+        elem_row("Sensors & weather size", &g_settings.hud_size_sensors, "Relative scale of the Sheikah Sensor, sound, temperature, weather, clock and rupees (multiplies HUD size).");
+        elem_row("Action prompts size", &g_settings.hud_size_prompts, "Relative scale of the on-screen button prompts (multiplies HUD size).");
+    }
     opt_section("Hide HUD elements");
     opt_toggle("Hide hearts", &g_settings.hud_hide_hearts, false, "Hides the heart containers on the HUD.");
     opt_toggle("Hide stamina wheel", &g_settings.hud_hide_stamina, false, "Hides the stamina wheel.");
@@ -2319,6 +2345,25 @@ static void perf_cell(const char *fmt, float v) {
 // draws them in the window (the game image fitted into it as output_scale does: the same aspect, centred), outlined,
 // in a light version of that player's tunic colour.
 extern "C" int coop_name_tags(CoopNameTag *out, int max);
+extern "C" int coop_revive_huds(CoopReviveHud *out, int max);
+extern "C" int coop_partner_arrows(CoopPartnerArrow *out, int max);
+extern "C" bool coop_rest_hud(CoopRestHud *out);
+extern "C" float coop_tpbuddy_cover(void);  // (coop/tpbuddy.inc TPCOVER)
+static void draw_stamina_ring(ImDrawList *dl, float cx, float cy, float r, float frac,
+                              ImU32 fill_col, ImU32 track_col, ImU32 bg_col, float thick) {
+    const float kPi = 3.14159265f;
+    ImVec2 c(cx, cy);
+    dl->AddCircleFilled(c, r + thick * 0.65f, bg_col, 24);
+    dl->AddCircle(c, r, track_col, 24, thick);
+    if (frac > 0.005f) {
+        float f = fminf(fmaxf(frac, 0.0f), 1.0f);
+        float a0 = -kPi * 0.5f;
+        float a1 = a0 + 2.0f * kPi * f;
+        dl->PathClear();
+        dl->PathArcTo(c, r, a0, a1, 28);
+        dl->PathStroke(fill_col, 0, thick);
+    }
+}
 static void draw_speaker_icon(ImDrawList *dl, float cx, float cy, float r, ImU32 col, ImU32 out) {
     // Speaker body + cone + two sound-wave arcs
     ImVec2 b0(cx - r * 0.9f, cy - r * 0.35f), b1(cx - r * 0.45f, cy + r * 0.35f);
@@ -2340,8 +2385,14 @@ static void draw_speaker_icon(ImDrawList *dl, float cx, float cy, float r, ImU32
 static void coop_tags_draw(ImGuiIO &io, float scale) {
     CoopNameTag t[COOP_MAX_PLAYERS];
     int n = coop_name_tags(t, COOP_MAX_PLAYERS);
+    CoopReviveHud huds[COOP_MAX_PLAYERS];
+    int nhud = coop_revive_huds(huds, COOP_MAX_PLAYERS);
+    CoopPartnerArrow arr[COOP_MAX_PLAYERS];
+    int narr = coop_partner_arrows(arr, COOP_MAX_PLAYERS);
+    CoopRestHud rhud = {};
+    bool has_rest = coop_rest_hud(&rhud);
     bool self_talk = coop_voice_local_talking();
-    if ((n <= 0 && !self_talk) || !g_font) return;
+    if ((n <= 0 && nhud <= 0 && narr <= 0 && !has_rest && !self_talk) || !g_font) return;
     static const ImU32 tint_rgb[COOP_TINT_COUNT] = {
         IM_COL32(255, 255, 255, 255), IM_COL32(255, 120, 110, 255), IM_COL32(130, 170, 255, 255),
         IM_COL32(130, 240, 140, 255), IM_COL32(255, 230, 100, 255), IM_COL32(205, 150, 255, 255),
@@ -2357,23 +2408,173 @@ static void coop_tags_draw(ImGuiIO &io, float scale) {
         float x = (W - iw) * 0.5f + g.x * iw, y = (H - ih) * 0.5f + g.y * ih;
         float fs = g_font->FontSize * fmaxf(scale, 0.45f) * 0.85f * g.size;
         if (fs < 11) fs = 11;
-        ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, g.name);
-        float icon_w = g.talking ? fs * 1.15f : 0.0f;
-        ImVec2 p(x - (ts.x + icon_w) * 0.5f + icon_w, y - ts.y);
         int a = (int)(255 * fminf(fmaxf(g.alpha, 0), 1));
         if (a <= 2) continue;
-        ImU32 col = (tint_rgb[g.tint >= 0 && g.tint < COOP_TINT_COUNT ? g.tint : 0] & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
         ImU32 out = IM_COL32(0, 0, 0, a * 3 / 4);
-        float o = fmaxf(1.0f, fs / 16);
-        for (int k = 0; k < 8; k++) {
-            static const float d[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-            dl->AddText(g_font, fs, ImVec2(p.x + d[k][0] * o, p.y + d[k][1] * o), out, g.name);
+        if (g.show_name) {
+            ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, g.name);
+            float icon_w = g.talking ? fs * 1.15f : 0.0f;
+            ImVec2 p(x - (ts.x + icon_w) * 0.5f + icon_w, y - ts.y);
+            ImU32 col = (tint_rgb[g.tint >= 0 && g.tint < COOP_TINT_COUNT ? g.tint : 0] & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
+            float o = fmaxf(1.0f, fs / 16);
+            for (int k = 0; k < 8; k++) {
+                static const float d[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+                dl->AddText(g_font, fs, ImVec2(p.x + d[k][0] * o, p.y + d[k][1] * o), out, g.name);
+            }
+            dl->AddText(g_font, fs, p, col, g.name);
+            if (g.talking) {
+                ImU32 scol = IM_COL32(105, 240, 130, a);
+                draw_speaker_icon(dl, p.x - icon_w * 0.52f, p.y + ts.y * 0.52f, fs * 0.44f, scol, out);
+            }
         }
-        dl->AddText(g_font, fs, p, col, g.name);
-        if (g.talking) {
-            ImU32 scol = IM_COL32(105, 240, 130, a);
-            draw_speaker_icon(dl, p.x - icon_w * 0.52f, p.y + ts.y * 0.52f, fs * 0.44f, scol, out);
+        if (g.downed) {
+            char rlbl[64];
+            bool holding = g.revive_progress > 0.005f;
+            if (g.revive_near || holding) snprintf(rlbl, sizeof rlbl, "%s", tr("[A] Revive"));
+            else snprintf(rlbl, sizeof rlbl, "%s (%ds)", tr("Revive"), g.revive_secs > 0 ? g.revive_secs : 0);
+            float rfs = fmaxf(fs * 0.92f, 12.0f);
+            ImVec2 rts = g_font->CalcTextSizeA(rfs, FLT_MAX, 0, rlbl);
+            float ring_r = rfs * 0.56f;
+            float ring_thick = fmaxf(2.4f, rfs * 0.16f);
+            float ring_box = ring_r * 2.0f + ring_thick + rfs * 0.42f;
+            float pad_x = rfs * 0.52f, pad_y = rfs * 0.30f;
+            float bw = pad_x * 2.0f + ring_box + rts.x;
+            float bh = fmaxf(rts.y, ring_r * 2.0f + ring_thick) + pad_y * 2.0f;
+            float bx = x - bw * 0.5f;
+            float by = g.show_name ? (y + 4.0f) : (y - bh);
+            ImVec2 b0(bx, by), b1(bx + bw, by + bh);
+            ImU32 bg = IM_COL32(16, 20, 24, a * 215 / 255);
+            ImU32 border = (g.revive_near || holding) ? IM_COL32(85, 240, 115, a * 235 / 255)
+                                                      : IM_COL32(255, 130, 75, a * 230 / 255);
+            dl->AddRectFilled(b0, b1, bg, bh * 0.36f);
+            dl->AddRect(b0, b1, border, bh * 0.36f, 0, fmaxf(1.4f, rfs * 0.08f));
+            float rcx = bx + pad_x + ring_r + ring_thick * 0.5f;
+            float rcy = by + bh * 0.5f;
+            float frac = holding ? g.revive_progress : fminf(fmaxf((float)g.revive_secs / 30.0f, 0.0f), 1.0f);
+            ImU32 fill_col = holding ? IM_COL32(75, 245, 105, a)
+                           : g.revive_near ? IM_COL32(110, 225, 125, a * 210 / 255)
+                                           : IM_COL32(255, 145, 75, a * 225 / 255);
+            ImU32 track_col = IM_COL32(55, 72, 62, a * 210 / 255);
+            draw_stamina_ring(dl, rcx, rcy, ring_r, frac, fill_col, track_col, IM_COL32(12, 18, 16, a * 220 / 255), ring_thick);
+            dl->AddText(g_font, rfs, ImVec2(bx + pad_x + ring_box, by + (bh - rts.y) * 0.5f),
+                        IM_COL32(245, 250, 245, a), rlbl);
         }
+    }
+    // (106) Partner directional edge arrows
+    for (int i = 0; i < narr; i++) {
+        const CoopPartnerArrow &pa = arr[i];
+        float aspect = pa.aspect > 0.1f ? pa.aspect : W / H;
+        float iw = W, ih = H;
+        if (W / H > aspect) iw = H * aspect;
+        else ih = W / aspect;
+        float ox = (W - iw) * 0.5f, oy = (H - ih) * 0.5f;
+        float cx = ox + pa.x * iw, cy = oy + pa.y * ih;
+        float s = fmaxf(scale, 0.5f) * (pa.size > 0.05f ? pa.size : 1.0f);
+        float r = (pa.head ? 9.0f : 13.0f) * s;
+        if (pa.head) cy -= (pa.lift > 0 ? pa.lift : 44.0f) * s;  // above the nameplate (or the head)
+        float fx = cosf(pa.angle), fy = sinf(pa.angle);
+        float rx = -fy, ry = fx;
+        auto P = [&](float f, float sd) { return ImVec2(cx + (fx * f + rx * sd) * r, cy + (fy * f + ry * sd) * r); };
+        ImU32 fill = pa.downed ? IM_COL32(255, 95, 65, 245)
+                               : tint_rgb[pa.tint >= 0 && pa.tint < COOP_TINT_COUNT ? pa.tint : 0];
+        static const ImU32 k_outline[4] = {IM_COL32(15, 15, 18, 230), IM_COL32(255, 255, 255, 245),
+                                           IM_COL32(255, 230, 40, 245), IM_COL32(30, 235, 255, 245)};
+        ImU32 edge = pa.downed ? IM_COL32(255, 235, 190, 245) : k_outline[pa.outline >= 0 && pa.outline < 4 ? pa.outline : 0];
+        ImVec2 tip = P(1.20f, 0.0f), lb = P(-0.80f, -0.78f), notch = P(-0.32f, 0.0f), rb = P(-0.80f, 0.78f);
+        dl->AddTriangleFilled(tip, lb, notch, fill);
+        dl->AddTriangleFilled(tip, notch, rb, fill);
+        ImVec2 poly[4] = {tip, rb, notch, lb};
+        dl->AddPolyline(poly, 4, edge, ImDrawFlags_Closed, fmaxf(1.8f, r * (pa.outline ? 0.24f : 0.15f)));
+        if (pa.head && !pa.label) continue;  // no distance label: the nameplate is right below
+        float fs = fmaxf(g_font->FontSize * s * 0.72f, 11.0f);
+        char lbl[64];
+        if (pa.head && pa.label == 2) snprintf(lbl, sizeof lbl, "%.0fm", pa.dist);
+        else snprintf(lbl, sizeof lbl, pa.downed ? "%s %.0fm!" : "%s %.0fm", pa.name, pa.dist);
+        ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, lbl);
+        if (pa.head) {  // (2026-12-02) a far partner on screen: the distance above the arrow
+            float lx = cx - ts.x * 0.5f, ly = cy - r * 1.3f - ts.y;
+            ImU32 lout = IM_COL32(0, 0, 0, 200);
+            for (int k = 0; k < 4; k++) {
+                static const float d[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                dl->AddText(g_font, fs, ImVec2(lx + d[k][0], ly + d[k][1]), lout, lbl);
+            }
+            dl->AddText(g_font, fs, ImVec2(lx, ly), fill, lbl);
+            continue;
+        }
+        // Place label slightly inward toward screen center so it stays cleanly inside the viewport
+        float lx = cx - fx * (r + ts.x * 0.5f + 6.0f * s) - ts.x * 0.5f;
+        float ly = cy - fy * (r + ts.y * 0.5f + 4.0f * s) - ts.y * 0.5f;
+        lx = fminf(fmaxf(lx, ox + 8.0f), ox + iw - ts.x - 8.0f);
+        ly = fminf(fmaxf(ly, oy + 8.0f), oy + ih - ts.y - 8.0f);
+        ImU32 lout = IM_COL32(0, 0, 0, 200);
+        for (int k = 0; k < 4; k++) {
+            static const float d[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            dl->AddText(g_font, fs, ImVec2(lx + d[k][0], ly + d[k][1]), lout, lbl);
+        }
+        dl->AddText(g_font, fs, ImVec2(lx, ly), fill, lbl);
+    }
+    // (106) Optional corner countdown HUD when our Link or any partner is downed
+    if (nhud > 0) {
+        float s = fmaxf(scale, 0.5f);
+        float fs = fmaxf(g_font->FontSize * s * 0.85f, 12.0f);
+        float pad_x = fs * 0.60f, pad_y = fs * 0.35f;
+        float ring_r = fs * 0.48f, ring_thick = fmaxf(2.2f, fs * 0.15f);
+        float ring_box = ring_r * 2.0f + ring_thick + fs * 0.40f;
+        float margin = 24.0f * s;
+        float cur_y[2] = {margin, margin};  // [0] top left, [1] top right
+        // (108) the FPS pill (and the full performance panel) sits in the top-right corner already
+        if (g_settings.perf_overlay != PERF_OFF)
+            cur_y[1] += (g_settings.perf_overlay == PERF_FPS ? 38.0f : 240.0f) * s;
+        for (int i = 0; i < nhud; i++) {
+            const CoopReviveHud &h = huds[i];
+            char lbl[64];
+            if (h.self_downed) snprintf(lbl, sizeof lbl, "%s - %ds", tr("Down"), h.secs);
+            else snprintf(lbl, sizeof lbl, "%s %s - %ds", h.name, tr("down"), h.secs);
+            ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, lbl);
+            float bw = pad_x * 2.0f + ring_box + ts.x;
+            float bh = fmaxf(ts.y, ring_r * 2.0f + ring_thick) + pad_y * 2.0f;
+            int side = h.corner == 2 ? 0 : 1;
+            float bx = (h.corner == 2) ? margin : (W - margin - bw);
+            float by = cur_y[side];
+            cur_y[side] += bh + 8.0f * s;
+            ImVec2 b0(bx, by), b1(bx + bw, by + bh);
+            bool urgent = h.secs <= 10;
+            ImU32 accent = urgent ? IM_COL32(255, 75, 65, 245) : IM_COL32(255, 145, 70, 235);
+            dl->AddRectFilled(b0, b1, IM_COL32(18, 16, 22, 210), bh * 0.35f);
+            dl->AddRect(b0, b1, accent, bh * 0.35f, 0, fmaxf(1.4f, s * 1.2f));
+            draw_stamina_ring(dl, bx + pad_x + ring_r + ring_thick * 0.5f, by + bh * 0.5f, ring_r, h.frac,
+                              accent, IM_COL32(65, 55, 55, 210), IM_COL32(14, 12, 16, 220), ring_thick);
+            dl->AddText(g_font, fs, ImVec2(bx + pad_x + ring_box, by + (bh - ts.y) * 0.5f),
+                        IM_COL32(255, 245, 238, 255), lbl);
+        }
+    }
+    if (has_rest && rhud.text[0]) {
+        float s = fmaxf(scale, 0.5f);
+        float fs = fmaxf(g_font->FontSize * s * 0.88f, 13.0f);
+        float pad_x = fs * 0.75f, pad_y = fs * 0.42f;
+        bool show_ring = (rhud.kind == 1 || rhud.kind == 2);
+        float ring_r = fs * 0.48f, ring_thick = fmaxf(2.2f, fs * 0.15f);
+        float ring_box = show_ring ? (ring_r * 2.0f + ring_thick + fs * 0.45f) : 0.0f;
+        ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, rhud.text);
+        float bw = pad_x * 2.0f + ring_box + ts.x;
+        float bh = fmaxf(ts.y, show_ring ? (ring_r * 2.0f + ring_thick) : 0.0f) + pad_y * 2.0f;
+        float bx = (W - bw) * 0.5f;
+        float by = 24.0f * s;
+        ImVec2 b0(bx, by), b1(bx + bw, by + bh);
+        bool holding = rhud.kind == 1 && rhud.hold_frac > 0.005f;
+        ImU32 accent = holding ? IM_COL32(85, 240, 125, 245)
+                     : rhud.kind == 1 ? IM_COL32(255, 195, 75, 240)
+                     : rhud.kind == 2 ? IM_COL32(130, 195, 255, 230)
+                                      : IM_COL32(180, 220, 185, 225);
+        dl->AddRectFilled(b0, b1, IM_COL32(16, 18, 24, 215), bh * 0.35f);
+        dl->AddRect(b0, b1, accent, bh * 0.35f, 0, fmaxf(1.5f, s * 1.2f));
+        if (show_ring) {
+            float frac = holding ? rhud.hold_frac : fminf(fmaxf((float)rhud.secs / 15.0f, 0.0f), 1.0f);
+            draw_stamina_ring(dl, bx + pad_x + ring_r + ring_thick * 0.5f, by + bh * 0.5f, ring_r, frac,
+                              accent, IM_COL32(60, 58, 52, 210), IM_COL32(14, 14, 18, 220), ring_thick);
+        }
+        dl->AddText(g_font, fs, ImVec2(bx + pad_x + ring_box, by + (bh - ts.y) * 0.5f),
+                    IM_COL32(250, 248, 240, 255), rhud.text);
     }
     if (self_talk) {
         float s = fmaxf(scale, 0.5f);
@@ -2391,7 +2592,10 @@ static void coop_tags_draw(ImGuiIO &io, float scale) {
         dl->AddText(g_font, fs, ImVec2(bx + pad_x + icon_w, by + pad_y), IM_COL32(235, 255, 240, 255), lbl);
     }
 }
-static bool coop_tags_pending(void) { return coop_name_tags(NULL, 0) > 0 || coop_voice_local_talking(); }
+static bool coop_tags_pending(void) {
+    return coop_name_tags(NULL, 0) > 0 || coop_revive_huds(NULL, 0) > 0 ||
+           coop_partner_arrows(NULL, 0) > 0 || coop_rest_hud(NULL) || coop_voice_local_talking();
+}
 // ------------------------------------------------------------------ co-op map arrows (runtime/coop/mapmark.inc)
 // The other players on the minimap / open map: an arrow like Link's own, in that player's tunic colour, pointing where
 // they face. The game thread gives the spot in the game's UI layout (1280x720, centre origin, y up); the layout is
@@ -2424,6 +2628,37 @@ static void coop_arrows_draw(ImGuiIO &io) {
         dl->AddTriangleFilled(tip, notch, rb, fill);
         ImVec2 poly[4] = {tip, rb, notch, lb};
         dl->AddPolyline(poly, 4, edge, ImDrawFlags_Closed, fmaxf(1.5f, r * 0.14f));
+        if (g.rim && g.dist >= 0 && g_font) {  // (minimap rim pin: how far, just inside the pin, like "300m")
+            char lab[24];
+            int m = (int)(g.dist + 0.5f);
+            if (m >= 1000) snprintf(lab, sizeof lab, "%.1fkm", m / 1000.f); else snprintf(lab, sizeof lab, "%dm", m);
+            float fs = fmaxf(11.f, 15.f * s);
+            ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, lab);
+            ImVec2 p(W * 0.5f + g.lx * s - ts.x * 0.5f, H * 0.5f - g.ly * s - ts.y * 0.5f);
+            for (int k = 0; k < 8; k++) {
+                static const float d8[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+                dl->AddText(g_font, fs, ImVec2(p.x + d8[k][0] * 1.2f, p.y + d8[k][1] * 1.2f), IM_COL32(0, 0, 0, a * 3 / 4), lab);
+            }
+            dl->AddText(g_font, fs, p, IM_COL32(255, 255, 255, a), lab);
+        }
+        if (g.hover == 1 && g_font) {  // (maptp: the cursor is on this player and the game's tooltip could not say so)
+            char name[64] = "", line2[160];
+            if (!coop_net_player_name(g.pid, name, sizeof name) || !name[0]) snprintf(name, sizeof name, "P%d", g.pid + 1);
+            snprintf(line2, sizeof line2, "%s (A)", tr("Teleport to partner"));
+            float fs = fmaxf(14.f, 22.f * s);
+            const char *lines[2] = {name, line2};
+            float y0 = cy + r + 6 * s;  // (below: the game's own "Icon / Select" tooltip sits right of the cursor, above)
+            for (int L = 0; L < 2; L++) {
+                ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, lines[L]);
+                ImVec2 p(cx - ts.x * 0.5f, y0 + L * fs);
+                ImU32 col = L ? IM_COL32(255, 255, 255, a) : fill;
+                for (int k = 0; k < 8; k++) {
+                    static const float d[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+                    dl->AddText(g_font, fs, ImVec2(p.x + d[k][0] * 1.5f, p.y + d[k][1] * 1.5f), IM_COL32(0, 0, 0, a * 3 / 4), lines[L]);
+                }
+                dl->AddText(g_font, fs, p, col, lines[L]);
+            }
+        }
     }
 }
 static bool coop_arrows_pending(void) { return coop_map_arrows(NULL, 0) > 0; }
@@ -3465,7 +3700,7 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
     return g_open.load() || g_kbd.load() == 1 || g_sizes.load() || console_is_open() || gyro_on || hover ||
            g_settings.perf_overlay != PERF_OFF || g_settings.show_health || act_log_enabled() || quick_inventory_sort_hint() || quick_drop_hint_state() ||
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load() ||
-           coop_tags_pending() || coop_arrows_pending();
+           coop_tags_pending() || coop_arrows_pending() || coop_tpbuddy_cover() > 0;
 }
 
 bool menu_render_needed(void) { return menu_draws(); }
@@ -3558,6 +3793,20 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     notice_draw(io, scale);
     if (act_log_enabled()) act_overlay_draw(io, scale);
     if (!open && !kbd && !sizes && !con && (quick_inventory_sort_hint() || quick_drop_hint_state())) quick_inventory_hint_draw(io);
+    static bool tp_said;
+    float tpa_now = coop_tpbuddy_cover();
+    if (tpa_now < 1 && tp_said) tp_said = false;  // (fading out; once clear the overlay is not drawn at all)
+    if (float tpa = tpa_now; tpa > 0) {  // (TPCOVER, coop/tpbuddy.inc: a far teleport looks like one trip)
+        if (tpa >= 1 && !tp_said) tp_said = true, fprintf(stderr, "[coop] tpcover: the screen is dark (drawn)\n");
+        ImDrawList *bg = ImGui::GetBackgroundDrawList();
+        bg->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, (int)(255 * tpa)));
+        const char *t = coop_menu_tp_notice(false);
+        if (!t) t = "";
+        float fs = 26 * scale;
+        ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, t);
+        bg->AddText(g_font, fs, ImVec2((io.DisplaySize.x - ts.x) * .5f, io.DisplaySize.y * .5f - ts.y * .5f),
+                    IM_COL32(235, 235, 235, (int)(235 * tpa)), t);
+    }
     if (!open && !kbd && !sizes && !con) coop_tags_draw(io, scale);  // (first: under the other overlays)
     if (!open && !kbd && !sizes && !con) {
         coop_arrows_draw(io);  // (the other players on the map)
@@ -3567,6 +3816,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             ImGui::Begin("##dishgive", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                          ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
             ImGui::TextUnformatted(notice);
+            ImGui::End();
+        } else if (const char *tpn = coop_menu_tp_notice(true)) {
+            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .84f), 0, ImVec2(.5f, 1));
+            ImGui::SetNextWindowBgAlpha(.75f);
+            ImGui::Begin("##tpbuddy", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+            ImGui::TextUnformatted(tpn);
             ImGui::End();
         }
     }

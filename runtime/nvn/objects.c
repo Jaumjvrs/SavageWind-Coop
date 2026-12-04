@@ -757,6 +757,39 @@ NvnTexture *nvn_texture_host(uint64_t guest) {
     return known ? (NvnTexture *)h : NULL;
 }
 
+// (dev, coop hairdump 2026-12-02) A guest NVNtexture as text: size, format, storage address, label and the first 8
+// bytes of its texels (to match against the BNTX data offline). 0 when `guest` is no known texture.
+static void texture_text(const NvnTexture *t, char *out, size_t n) {
+    uint64_t head = 0;
+    if (t->addr >= GUEST_LO && t->addr + 8 <= GUEST_HI) memcpy(&head, (const void *)(uintptr_t)t->addr, 8);
+    snprintf(out, n, "%ux%u fmt %u lv %u addr %llx head %016llx label '%.40s'%s", t->width, t->height, t->format,
+             t->levels, (unsigned long long)t->addr, (unsigned long long)head, t->label, t->finalized ? " FINALIZED" : "");
+}
+int nvn_texture_describe(uint64_t guest, char *out, size_t n) {
+    NvnTexture *t = nvn_texture_host(guest);
+    if (n) out[0] = 0;
+    if (!t) return 0;
+    texture_text(t, out, n);
+    return 1;
+}
+// The texture registered at descriptor `id` in each texture pool (dev, coop hairdump).
+extern NvnDescPool *g_texture_pools[64];
+int nvn_texture_pool_describe(int id, char *out, size_t n) {
+    int found = 0;
+    size_t len = 0;
+    if (n) out[0] = 0;
+    for (int p = 0; p < 64 && g_texture_pools[p]; p++) {
+        NvnDescPool *d = g_texture_pools[p];
+        if (id < 0 || id >= d->count) continue;
+        NvnTexture *t = ((NvnTexEntry *)d->entries)[id].tex;
+        if (!t || len + 8 >= n) continue;
+        len += (size_t)snprintf(out + len, n - len, "[pool %d] ", p);
+        if (len < n) texture_text(t, out + len, n - len), len = strlen(out);
+        found++;
+    }
+    return found;
+}
+
 // Only the renderer's image goes; the host object stays, and so does the guest object's pointer to it. BOTW copies
 // NVNtexture objects and finalizes one copy while it keeps drawing with another, and keeps texture pool entries
 // registered with finalized textures: on hardware those just go on reading the texture's memory. (A texture

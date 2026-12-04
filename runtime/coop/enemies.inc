@@ -120,6 +120,24 @@ static volatile uint64_t follow_actor[FOLLOW_MAX];  // guest: copies following t
 // look-at we solve: actor, its vtable and look-at object as recorded when it began to follow, whether a request is on.
 static volatile uint64_t look_pub_actor[FOLLOW_MAX], look_pub_vt[FOLLOW_MAX], look_pub_obj[FOLLOW_MAX];
 static volatile uint8_t look_pub_req[FOLLOW_MAX];
+// (FARDEATH, enemies_frame.inc enemy_death_share / gate.inc world_event) SAVAGEWIND_COOP_FARDEATH=0: off.
+static bool fardeath_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_FARDEATH", &on);
+}
+// (FARDEATH) enemies the partner killed while their copy here existed but was not set up (life 1, far): removing
+// that copy did not help (probe_fardeath, 2026-12-02: the game placed it again from its loaded map object), so it
+// dies the game's way (life 0) as soon as the game sets it up here (enemies_frame.inc).
+static uint32_t fardead_hash[64];
+static int fardead_n;
+static void fardead_add(uint32_t h) {
+    for (int k = 0; k < 64; k++) if (fardead_hash[k] == h) return;
+    fardead_hash[fardead_n++ & 63] = h;
+}
+static bool fardead_take(uint32_t h) {
+    for (int k = 0; k < 64; k++) if (h && fardead_hash[k] == h) { fardead_hash[k] = 0; return true; }
+    return false;
+}
 static struct Enemy {
     uint32_t hash;
     uint64_t actor, unit;  // 0: not loaded here now (dead, unloaded, or not seen yet since a load)
@@ -135,6 +153,8 @@ static struct Enemy {
     uint32_t own;          // damage our player dealt (running total, sent to the peer)
     uint32_t applied_remote;  // the peer's total last applied (for the log)
     uint64_t inject_ns;       // owner: when the peer's last damage was injected as a hit (0: none pending)
+    bool knock_head;          // (STALKNOCK) the Stal body still had its skull linked when the knock went in
+    uint64_t stalwait_said_ns;  // (STALWAIT) last log line
     bool mine;                // this side runs its AI now (the other side's copy follows ours)
     bool guest_runs;          // host's decision: the guest's player is nearer, the guest runs it
     uint64_t owner_ns;        // host: when guest_runs last changed (hysteresis)
@@ -143,6 +163,10 @@ static struct Enemy {
     uint64_t cand_ns;         // (58, host) when cand_pid / owner_pid last changed
     uint64_t no_handoff_until;  // host: a hand-over to the guest failed (no position came back): not before this
     bool aggro_handoff;         // host: the guest got it because its player hit it (aggro rule)
+    int8_t fail_pid;            // (HANDFAIL, host) the guest a hand-over last failed with (sent no position)
+    uint64_t fail_until;        // (HANDFAIL, host) that guest is not handed this enemy before this
+    uint64_t swaphold_log_ns;   // (SWAPHOLD) last "last pose kept" log line
+    bool dormant_said;          // (DORMANT) "not set up here yet" logged
     bool following;        // guest: AI off, moved to the host's position
     float shown[3];        // guest: where we put it last frame (smoothed toward the host's position)
     char playing[32];      // guest: the host's AS we last told the copy to play
@@ -180,6 +204,7 @@ static struct Enemy {
     bool dead;             // spawned copy: it died here (never created again)
     uint64_t retry_ns;     // spawned copy: no new creation attempt before this
     uint64_t born_ns;      // spawned copy: when we created it (its life reads 1 until the game initialises it)
+    float born_pos[3];     // (STALNIGHT) where a run-time Stal copy was spawned (its _Head spawns 1 m above this)
     int32_t raw;           // (ENEMYHP) its full life in the game's own units (the highest seen before scaling)
     uint32_t hp_pct;       // (ENEMYHP) the life percent this actor's life was raised to (0: not yet, a new actor)
     bool look_req;        // (ENEMYLOOK) follower: the owner's enemy looks at a player (request kept on)
@@ -189,11 +214,29 @@ static struct Enemy {
     float mtx_off[3];      // (MTXPOS) follower with a body: its body position minus its matrix position
     char own_log_as[24];   // (issue #5) a Stal body/head we run: its last AS written to the log
     uint64_t stalhit_ns;   // (issue #5, STALHIT) a following Stal body got the partner's hit: its own AI runs a while
+    uint64_t apart_ns;     // (STALAPART) a following Stal body was knocked apart here with the runner's: own AI meanwhile
+                           // (a head: thrown here by its body's real collapse then; left to the game for a moment)
+    bool apart_pending;    // (STALAPART) the knock-apart hit waits for the copy's hit receiver (made once its AI runs)
+    char apart_as[24];     // (STALAPART, log) our own AS while apart
+    uint64_t apart_skip_ns;  // (STALAPART) the knock did not take here then: no new try for a while
+    bool apart_took;       // (STALAPART) our own AS went to the falling-apart ones after the hit
+    bool skull_off;        // (STALSKULL) this head copy was unlinked from its body here (link saved in skull_link)
+    uint8_t skull_link[16];
+    uint64_t skull_body;   // (STALSKULL) the body actor it was unlinked from
+    uint64_t skull_seen_ns;  // (STALSKULL) when the other side last sent its loose skull
+    uint8_t keep_link[16];   // (STALAPART) a head: the link its following body here last held it by (weak copy)
+    uint64_t keep_body, keep_ns;  // (STALAPART) ... that body's actor, and when it last held it
+    uint64_t skulldie_ns;  // (STALSKULLDIE) the other player broke this loose skull we run: life 0 written then
+    uint64_t skullbroke_ns;  // (STALSKULLHIT) a head: when it was broken here or on the other side (its body stays down)
+    uint64_t stalgone_ns;  // (STALSKULLDIE) a body copy with no skull: the runner's died for good then (removed 2.5 s on)
+    uint64_t wake_buried;  // (STALWAKE) the buried map actor left asleep under an awake replacement
     uint64_t gone_ns;      // (STALRESET) when our copy went while alive, the other side's up (0: not like that)
     float gone_pos[3];     // (STALRESET) where it went
     uint64_t stalreset_ns; // (STALRESET) when our copy came back reset (buried) that way: flag sent a while
     uint64_t stalkill_ns;  // (STALRESET/STALNIGHT) when ours was last killed for the other side's reset / Die
     uint64_t stal_keep_last_ns;  // (STALNIGHT) last frame STALFATE kept life > 0 on a following copy (anti-loop)
+    uint64_t hitfx_ns;     // (HITFX) last partner-hit XLink spark/sound trigger (rate-limited)
+    uint32_t hitfx_remote; // (HITFX) remote damage total last shown with sparks/sound (prevents repeat loops)
     char name[48];
 } enemies[ENEMY_TABLE];
 static int enemy_count;
@@ -288,6 +331,11 @@ static void spawned_seen(uint64_t a, const char *name, int32_t life) {
     if (!strncmp(name, "Animal_", 7) && !(spawnanimals_on() && animal_name(name))) return;  // (each game's own)
     for (int i = 0; i < enemy_count; i++)
         if (enemies[i].actor == a) return;  // (known: one of ours, or a copy we made)
+    // (RTIDSEED, 2026-12-03 play session: the host restarted its game and numbered its run-time enemies from 1 again;
+    // the guest still held its earlier c0000005 as dead, so the host's new skeleton c0000005 was never copied there)
+    // Each launch starts at its own random-ish point of the 26-bit counter, so ids of two launches don't meet.
+    if (!spawn_counter && look_on("SAVAGEWIND_COOP_RTIDSEED"))
+        spawn_counter = ((uint32_t)time(NULL) * 2654435761u ^ (uint32_t)plat_now_ns()) & 0x03ffff00u;
     uint32_t id = 0x80000000u | coop_net_id_tag() | (++spawn_counter & 0x03ffffffu);
     int k = enemy_slot(id, name);
     if (k < 0) return;
@@ -310,6 +358,9 @@ static void spawned_seen(uint64_t a, const char *name, int32_t life) {
 #define STALHEAD_R 3.0f
 static bool env_on(const char *name, int *cache);
 static bool enemy_alive(const struct Enemy *e);
+static uint64_t enemy_body(uint64_t a);
+static void enemy_ai(struct Enemy *e, bool on);
+static void stal_head_settle(Cpu *c, struct Enemy *e, const char *why);  // (enemies_frame.inc, STALHEADFALL)
 static bool stalhead_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_STALHEAD", &c);
@@ -317,62 +368,376 @@ static bool stalhead_on(void) {
 // (2026-11-28, STALNIGHT) Run-time night Stalkoblins: share heads for run-time bodies too, despawn a run-time copy
 // when the owner's dies for good (and rate-limit STALFATE life=0), stop the per-frame own-damage loop on following
 // copies, and suppress guest ambient night-spawn Stal packs when near the host. SAVAGEWIND_COOP_STALNIGHT=0: off.
-#define STAL_HOST_R 60.0f
+#define STAL_HOST_R 100.0f  // (108) was 60: between 60 and 100 m both games copied their own night packs
 static bool stalnight_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_STALNIGHT", &c);
 }
+// (2026-11-29, CHUCHU) Chuchus (Enemy_Chuchu_*): map-placed ambush Chuchus load dormant/underground (IsNearCreate:
+// life 1, no AS, no physics body) until a player walks within 15 m, and ambient packs spawn at run time per game
+// (AutoPlacementNear_Enemy_Chuchu). Wake a dormant copy when the other side's is up, allow buried handoff when the
+// guest triggers an ambush first, and suppress duplicate guest ambient packs near the host. SAVAGEWIND_COOP_CHUCHU=0: off.
+#define CHUCHU_HOST_R 100.0f  // (108) was 60: the copy radius is SPAWN_NEAR (100 m)
+static bool chuchu_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_CHUCHU", &c);
+}
+static bool chuchu_name(const char *n) {
+    return !strncmp(n, "Enemy_Chuchu", 12);
+}
+// (108, BUG #6) A map-placed buried Chuchu that was killed here kept loading dormant again and re-triggering
+// chuchu_rise. HashIds of Chuchus killed for good are remembered (ring; cleared on an area change or a blood moon),
+// so their dormant map actor is removed instead of being woken.
+static uint32_t chuchu_dead_hashes[64];
+static int chuchu_dead_n;
+static bool chuchu_dead(uint32_t hash) {
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_CHUCHUDEAD", &on)) return false;
+    for (int i = 0; i < chuchu_dead_n; i++)
+        if (chuchu_dead_hashes[i] == hash) return true;
+    return false;
+}
+static void chuchu_mark_dead(uint32_t hash) {
+    static int on = -1;
+    if (!hash || !env_on("SAVAGEWIND_COOP_CHUCHUDEAD", &on) || chuchu_dead(hash)) return;
+    if (chuchu_dead_n == 64) {  // ring: drop the oldest
+        memmove(chuchu_dead_hashes, chuchu_dead_hashes + 1, sizeof chuchu_dead_hashes - sizeof chuchu_dead_hashes[0]);
+        chuchu_dead_n--;
+    }
+    chuchu_dead_hashes[chuchu_dead_n++] = hash;
+    LOG("[coop] enemy %u: Chuchu dead for good: its dormant map copy will not wake again\n", hash);
+}
+static void chuchu_dead_clear(void) { chuchu_dead_n = 0; }
+static bool stalsync2_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALSYNC2", &c);
+}
+static bool yigasync_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_YIGASYNC", &c);
+}
+static bool hitfx_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_HITFX", &c);
+}
+static bool yiga_name(const char *n) {
+    return !strncmp(n, "Enemy_Assassin_", 15);
+}
+static bool stal_giant_name(const char *n) {
+    return !strncmp(n, "Enemy_Giant_Bone", 16);
+}
 static bool stal_head_name(const char *n) {
-    size_t l = strlen(n);
-    return l > 5 && !strcmp(n + l - 5, "_Head") && strstr(n, "_Bone");
+    return !stal_giant_name(n) && strstr(n, "_Bone") != NULL && strstr(n, "_Head") != NULL;
+}
+static bool stal_body_name(const char *n) {
+    return !stal_giant_name(n) && strstr(n, "_Bone") != NULL && strstr(n, "_Head") == NULL;
+}
+// (STALPAD, 2026-12-03, probe_stalhead_twice: the host's sword hit both Stal bodies it only followed: "kept at life 1",
+// yet the game deleted both ~1 s later ("gone"), made them again as new buried copies and saved them dead; the split
+// players saw the skeleton vanish and pop up again) A Stal body has life 1, so any hit of ours on a copy that only
+// follows takes it to 0, and writing the life back afterwards is too late: the game has already started its death. A
+// following Stal body now holds STAL_PAD + its life (enemies_frame main loop), so our hit never reaches 0; every read
+// takes the real life back (stal_unpad), our hit still counts (sent: the runner's game knocks it apart, STALKNOCK).
+// The real life goes back as soon as the copy is ours or stops following. SAVAGEWIND_COOP_STALPAD=0: off.
+#define STAL_PAD 1000000
+static bool stalpad_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALPAD", &c);
+}
+static int32_t stal_unpad(int32_t life) {
+    if (life <= STAL_PAD / 2) return life;
+    return life - STAL_PAD > 0 ? life - STAL_PAD : 0;
+}
+static bool stal_body_detached_as(const char *as) {
+    if (!as || !as[0]) return true;
+    return strstr(as, "BlownOff") != NULL || strstr(as, "NoHead") != NULL || strstr(as, "Search") != NULL ||
+           strstr(as, "PreUnite") != NULL || strstr(as, "Unite") != NULL || strstr(as, "CatchHead") != NULL ||
+           strstr(as, "Dead") != NULL || !strcmp(as, "Die");
+}
+static bool stal_busy_as(const char *as) {
+    if (!as || !as[0]) return false;
+    return !strncmp(as, "Appear", 6) || !strncmp(as, "UnderGroundAppear", 17) ||
+           !strncmp(as, "BlownOff", 8) || !strncmp(as, "CatchArm", 8) ||
+           !strncmp(as, "CatchHead", 9) || !strncmp(as, "PreUnite", 8) ||
+           !strncmp(as, "Unite", 5) || strstr(as, "NoHead") != NULL ||
+           !strncmp(as, "Down", 4) || !strncmp(as, "Die", 3) || !strncmp(as, "Dead", 4);
+}
+static uint32_t stal_head_id(uint32_t body_hash);
+static struct Enemy *stal_head_body(uint32_t head_hash) {
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *b = &enemies[i];
+        if (b->actor && stal_body_name(b->name) && stal_head_id(b->hash) == head_hash && enemy_alive(b))
+            return b;
+    }
+    return NULL;
 }
 static uint32_t stal_head_id(uint32_t body_hash) {
     uint32_t id = (body_hash * 0x9e3779b1u) & 0x7fffffffu;  // (bit 31 clear: not a run-time spawn id)
     return id ? id : 1;
 }
+// (108, BUG #3b) Cross-head Unite: a body that re-united with a different skeleton's skull. The skull keeps the id of
+// its original body, so its ownership would follow the wrong skeleton; the nearest loaded Stal body that actually
+// carries it (the head plays AS Carried on its neck) wins instead.
+// (STALCARRY, 2026-12-03 split-screen test: three Stalkoblins kept picking up each other's skulls; the distance guess
+// named the wrong body) The body whose StalHead link holds the skull is its carrier; the guess below only when no
+// body here holds it. SAVAGEWIND_COOP_STALCARRY=0: off (also the follower's carrier choice in stal_skull).
+static struct Enemy *stal_head_holder(Cpu *c, uint64_t head);
+static bool stalcarry_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALCARRY", &c);
+}
+// (STALAPART v2, 2026-12-03; enemies_frame.inc) A following Stal body falls apart for real here when the runner's does:
+// its AI comes on and it gets the real knock-apart hit, so the game collapses it and throws its skull here too.
+// On by default from 2026-12-03 (for the user's split test; probe_stalapart: the copy collapsed, its skull came off,
+// it got up with the runner's); SAVAGEWIND_COOP_STALAPART=0: off (the copy only plays BlownOff, as before).
+static bool stalapart_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALAPART", &c);
+}
+static struct Enemy *stal_head_carrier(Cpu *c, struct Enemy *head, uint64_t now) {
+    if (!head->actor || !in_guest(head->actor)) return NULL;
+    if (stalcarry_on()) {
+        struct Enemy *h = stal_head_holder(c, head->actor);
+        if (h) {
+            if (h == stal_head_body(head->hash)) return NULL;  // its own body carries it
+            static uint64_t said_link_ns;
+            if (now - said_link_ns > 2000000000ull) {
+                said_link_ns = now;
+                LOG("[coop] enemy %s %u: held by %s %u (cross-head Unite, its link): its owner follows that body\n",
+                    head->name, head->hash, h->name, h->hash);
+            }
+            return h;
+        }
+    }
+    char has[64] = "";
+    player_as_name(c, head->actor, has, sizeof has);
+    if (strcmp(has, "Carried")) return NULL;  // (a loose skull in the air: its own id is right)
+    float zero[3] = {0, 0, 0}, hp[3];
+    actor_dist(head->actor, zero, hp);
+    struct Enemy *best = NULL;
+    float bd = 2.5f;
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *o = &enemies[i];
+        if (o == head || !o->actor || !stal_body_name(o->name) || !enemy_alive(o)) continue;
+        float q[3];
+        float d = actor_dist(o->actor, hp, q);
+        if (d < bd) bd = d, best = o;
+    }
+    if (!best) return NULL;
+    struct Enemy *pair = stal_head_body(head->hash);
+    if (pair && pair->actor && enemy_alive(pair)) {
+        float q[3];
+        if (actor_dist(pair->actor, hp, q) <= 2.5f) return NULL;  // its own body carries it
+    }
+    static uint64_t said_ns;
+    if (now - said_ns > 2000000000ull) {
+        said_ns = now;
+        LOG("[coop] enemy %s %u: carried by %s %u (cross-head Unite): its owner follows that body\n", head->name,
+            head->hash, best->name, best->hash);
+    }
+    return best;
+}
+// (STALHEADKILL, 2026-12-03, test_stalnight_real) A skull killed by a shared kill is removed on both sides (a life write
+// does not run the game's head death), so a body still WEARING it was never told: it walked on headless (AS
+// GrabAndShoot) and the follower's game even grew it a new skull. Call before the head copy is removed: when its body
+// stands right under it (not fallen apart: then the game's own DeadCheckWait -> Die finishes it), that body goes too.
+// Run-time (night) bodies are removed on each side (a life write on them only "gets up again"); a placed body is killed
+// by the side that runs it, the game's way (AI on, life 0), and STALFATE takes the follower's copy along.
+// SAVAGEWIND_COOP_STALHEADKILL=0: off.
+static void stal_head_kill_body(Cpu *c, struct Enemy *head, uint64_t now) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_STALHEADKILL", &on_c) || !head->actor || !in_guest(head->actor)) return;
+    struct Enemy *b = stal_head_carrier(c, head, now);
+    if (!b) b = stal_head_body(head->hash);
+    if (!b || !b->actor || !in_guest(b->actor) || !enemy_alive(b)) {
+        LOG("[coop] enemy %s %u: its skull died: no live body found to take along\n", head->name, head->hash);
+        return;
+    }
+    float zero[3] = {0, 0, 0}, hp[3], bp[3];
+    actor_dist(head->actor, zero, hp);
+    float d = actor_dist(b->actor, hp, bp);
+    char bas[64] = "";
+    player_as_name(c, b->actor, bas, sizeof bas);
+    if (d > 2.5f || stal_body_detached_as(bas)) {  // (a loose skull, or a body already in pieces)
+        LOG("[coop] enemy %s %u: its skull died %.1f m away (AS %s): the body stays (%s)\n", b->name, b->hash, d, bas,
+            b->spawned ? "run-time" : b->mine ? "ours" : "followed");
+        return;
+    }
+    if (b->spawned) {
+        LOG("[coop] enemy %s %u: its skull died on it (AS %s, %.1f m): run-time body removed too\n", b->name, b->hash,
+            bas, d);
+        enemy_ai(b, true);
+        despawn_now(c, b->actor, ACTOR_DELETE_REASON);
+        b->actor = 0, b->following = false, b->last = 0, b->dead = true;
+    } else if (b->mine) {
+        LOG("[coop] enemy %s %u: its skull died on it (AS %s, %.1f m): the body dies too\n", b->name, b->hash, bas, d);
+        enemy_ai(b, true);
+        b->stalkill_ns = now;
+        ST32(b->actor + ENEMY_LIFE, 0);
+        b->last = 0;
+    }
+}
 // The head's id (0: no free body of its kind within STALHEAD_R of it now)
-static uint32_t stal_head_pair(uint64_t a, const char *name) {
-    size_t bl = strlen(name) - 5;
+// (STALPAIRLINK, 2026-12-03 split-screen test: two night Stalkoblins rose 1.7 m apart and the host paired each skull
+// with the other's body by distance, the guest (one copy at a time) the right way: a body falling apart on one screen
+// took the skull off the other skeleton on the other.) The body whose StalHead link holds this skull is its body; a
+// body that holds another skull is never a candidate; distance only for a skull no body holds.
+// SAVAGEWIND_COOP_STALPAIRLINK=0: off (distance only, as before).
+static uint64_t stal_linked_head(Cpu *c, uint64_t body);
+static uint32_t stal_head_pair(Cpu *c, uint64_t a, const char *name) {
+    static int link_c = -1;
+    bool by_link = env_on("SAVAGEWIND_COOP_STALPAIRLINK", &link_c);
+    const char *hp_s = strstr(name, "_Head");
+    size_t bl = hp_s ? (size_t)(hp_s - name) : strlen(name);
     float zero[3] = {0, 0, 0}, hp[3], q[3];
     actor_dist(a, zero, hp);
     int best = -1;
     float bd = STALHEAD_R;
+    bool linked = false;
     for (int i = 0; i < enemy_count; i++) {
         struct Enemy *b = &enemies[i];
-        if ((!stalnight_on() && b->spawned) || !b->actor || strncmp(b->name, name, bl) || b->name[bl] || !enemy_alive(b)) continue;
+        if ((!stalnight_on() && b->spawned) || !b->actor || strncmp(b->name, name, bl) ||
+            (b->name[bl] && strcmp(b->name + bl, hp_s + 5)) || !enemy_alive(b))
+            continue;
         uint32_t id = stal_head_id(b->hash);
         bool taken = false;
         for (int k = 0; k < enemy_count && !taken; k++)
             taken = enemies[k].hash == id && enemies[k].actor && enemies[k].actor != a && enemy_alive(&enemies[k]);
+        if (by_link && !taken && in_guest(b->actor)) {
+            uint64_t held = stal_linked_head(c, b->actor);
+            if (held == a) {
+                best = i, bd = actor_dist(b->actor, hp, q), linked = true;
+                break;
+            }
+            if (held) continue;  // (this body holds another skull)
+        }
         float d = taken ? STALHEAD_R : actor_dist(b->actor, hp, q);
+        if (!taken && stalnight_on() && b->spawned && (b->born_pos[0] || b->born_pos[1] || b->born_pos[2])) {
+            float dx = b->born_pos[0] - hp[0], dy = b->born_pos[1] - hp[1], dz = b->born_pos[2] - hp[2];
+            float db = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (db < d) d = db;
+        }
         if (d < bd) bd = d, best = i;
     }
     if (best < 0) return 0;
-    LOG("[coop] enemy %s: the head of %s %u (%.1f m), shared as %u\n", name, enemies[best].name, enemies[best].hash,
-        bd, stal_head_id(enemies[best].hash));
+    LOG("[coop] enemy %s: the head of %s %u (%.1f m, %s), shared as %u\n", name, enemies[best].name,
+        enemies[best].hash, bd, linked ? "its link" : "nearest", stal_head_id(enemies[best].hash));
     return stal_head_id(enemies[best].hash);
 }
 
+// (2026-12-02, LYNELTWIN, GitHub #23: "Zora's Domain mountain Lynel, each player got their own") Ploymus Mountain has
+// two Enemy_Lynel_Junior_Mountain placements 20 m apart (TitleBG.pack I-4_Static: 2291678401 at 3845 591 -601 and
+// 1396251553 at 3864 592 -603, both SyncLink'ed to LinkTagNone 3506628690, each with its own AlarmLynelTag), and a game
+// sets up only one of them: the other stays a dormant actor (life 1, no body). The issue's host log had 2291678401 set
+// up (2000/2000, fought and killed) and 1396251553 at life 1/1 the whole fight, so the other game had set up the other
+// one: each player fought their own. Twins share one co-op id (the first of the pair), and each game's set-up twin is the
+// one attached to it, so the set-up Lynels pair across games whichever twin each game picked.
+// SAVAGEWIND_COOP_LYNELTWIN=0: off.
+static const uint32_t enemy_twins[][2] = {{2291678401u, 1396251553u}};
+static bool lyneltwin_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_LYNELTWIN", &c);
+}
+static uint32_t twin_id(uint32_t h, bool *twin) {
+    *twin = false;
+    if (!lyneltwin_on()) return h;
+    for (size_t i = 0; i < sizeof enemy_twins / sizeof *enemy_twins; i++)
+        if (h == enemy_twins[i][0] || h == enemy_twins[i][1]) return *twin = true, enemy_twins[i][0];
+    return h;
+}
+static bool enemy_set_up(uint64_t a) {  // (LYNELTWIN) past the game's dormant first step (life 1, no body)
+    int32_t l = (int32_t)LD32(a + ENEMY_LIFE);
+    return l > 1 || enemy_body(a) != 0;
+}
+
+static void enemy_death_share(Cpu *c, struct Enemy *e);  // (DEADSAVE: enemies_frame.inc)
+static int gdt_get_bool(const char *name);
 static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)ctx;
     float p[3];
     if (actor_dist(a, (const float *)(uintptr_t)(player_info_ptr() + 0x88), p) > castle_enemy_radius(name, ENEMY_RADIUS)) return;
     int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
+    if (stal_body_name(name)) life = stal_unpad(life);  // (STALPAD)
     if (life <= 0 || life > 100000) return;
     uint32_t hash = actor_hash(c, a);
+    // (108, BUG #2) Guest: a run-time Stal body of ours that is still underground is removed on sight while the host
+    // is near, before its own AI can rise and throw rocks.
+    // (2026-12-02, STALCOPY; a player's guest log: "copy created" then "ours, still underground ... removed" then the copy
+    // "gone", over and over: the host's skeletons kept vanishing and respawning) Our own copy of the host's run-time
+    // Stal also has no HashId and starts underground: it is not "ours", never remove it here.
+    bool known = false;
+    if (!hash && stal_body_name(name))
+        for (int i = 0; i < enemy_count && !known; i++) known = enemies[i].actor == a;
+    if (!hash && !known && stalnight_on() && !coop_net_is_host() && stal_body_name(name)) {
+        char as0[40] = "";
+        player_as_name(c, a, as0, sizeof as0);
+        if (!as0[0] || !strncmp(as0, "UnderGround", 11)) {
+            CoopState prs;
+            double page = 99;
+            if (coop_net_get_remote(&prs, &page) && page < 1.0 && (prs.flags & COOP_FLAG_IN_WORLD) &&
+                prs.area == enemy_area) {
+                float dx = prs.pos[0] - p[0], dy = prs.pos[1] - p[1], dz = prs.pos[2] - p[2];
+                if (dx * dx + dy * dy + dz * dz < STAL_HOST_R * STAL_HOST_R) {
+                    LOG("[coop] run-time enemy %s: ours, still underground (AS %s), the host is near: removed at once\n",
+                        name, as0[0] ? as0 : "-");
+                    despawn_now(c, a, ACTOR_DELETE_REASON);
+                    return;
+                }
+            }
+        }
+    }
     if (!hash && stal_head_name(name) && stalhead_on()) {  // (STALHEAD) by its body's id, or not yet
         for (int i = 0; i < enemy_count; i++)
             if (enemies[i].actor == a) return;  // (paired already)
-        if (!(hash = stal_head_pair(a, name))) return;
+        if (!(hash = stal_head_pair(c, a, name))) return;
     }
     if (!hash) { spawned_seen(a, name, life); return; }
+    bool twin = false;
+    uint32_t raw_hash = hash;
+    hash = twin_id(hash, &twin);  // (LYNELTWIN)
     int k = enemy_slot(hash, name);
     if (k < 0) return;
     struct Enemy *e = &enemies[k];
+    if (twin && e->actor && e->actor != a && enemy_alive(e)) {
+        // (LYNELTWIN) the other twin is attached: keep it unless it is dormant and this one is set up
+        if (enemy_set_up(e->actor) || !enemy_set_up(a)) return;
+        LOG("[coop] enemy %s %u: twin %u is the one set up here: it takes the shared id\n", name, hash, raw_hash);
+        if (e->following) enemy_ai(e, true);
+        e->following = false;
+    }
+    // (108, BUG #6) a map Chuchu killed for good: its dormant map actor must not rise again
+    if (chuchu_on() && chuchu_name(name) && chuchu_dead(hash) && !enemy_body(a)) {
+        LOG("[coop] enemy %s %u: dormant but already dead here: removed\n", name, hash);
+        despawn_now(c, a, ACTOR_DELETE_REASON);
+        return;
+    }
     if (e->actor == a) return;
+    // (CHUCHU) Never replace an awake Chuchu (woken by chuchu_rise) with a dormant buried map copy; if the map
+    // later creates an awake copy of the same HashId, despawn our synthetic wake copy first so it isn't orphaned.
+    // (STALWAKE) Same for a Stal body woken by stal_rise: its buried map actor is left where it is, asleep (AI off, so
+    // it never climbs out). Removing it made the game create it again about every second (frame hitches to 0.5 s).
+    static int swake_c = -1;
+    if (e->actor && enemy_alive(e) && stal_body_name(e->name) && !actor_hash(c, e->actor) &&
+        !enemy_body(a) && env_on("SAVAGEWIND_COOP_STALWAKE", &swake_c)) {
+        ST8(a + ENEMY_FLAGS, (uint8_t)(LD8(a + ENEMY_FLAGS) | ENEMY_SKIP_AI));
+        if (e->wake_buried != a)
+            LOG("[coop] enemy %s %u: its buried map copy stays asleep under the awake one\n", name, hash);
+        e->wake_buried = a;
+        return;
+    }
+    if (e->actor && enemy_alive(e) && chuchu_on() && chuchu_name(e->name) && enemy_body(e->actor)) {
+        if (!enemy_body(a)) return;
+        if (!actor_hash(c, e->actor)) {
+            if (e->following) enemy_ai(e, true);
+            despawn_now(c, e->actor, ACTOR_DELETE_REASON);
+            e->actor = 0, e->following = false;
+        }
+    }
     // (Re)attached: a new copy of this enemy (first sight, or loaded again). Its life now is not damage.
     e->actor = a, e->unit = LD64(a + PROC_UNIT), e->unit_id = LD32(a + PROC_ID);
     e->hp_pct = 0;  // (ENEMYHP) a new actor has the game's own life
+    e->skull_off = false, e->skull_body = 0, e->skulldie_ns = 0, e->stalgone_ns = 0;  // (STALSKULL: linked the game's way)
+    e->wake_buried = 0;
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -385,9 +750,10 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     uint32_t remote = coop_net_remote_damage(e->hash);
     uint64_t spent = (uint64_t)(e->own - e->own_base) + (remote >= e->remote_base ? remote - e->remote_base : 0);
     // (STALHEAD) also a paired Stal head: the next night's head of that body is a new one, not the one killed before
-    bool stal = strstr(e->name, "_Bone") && (!strstr(e->name, "_Head") || stalhead_on());
+    bool stal = stal_body_name(e->name) || (stal_head_name(e->name) && stalhead_on());
     if (e->base > 0 && spent >= (uint64_t)e->base && stal && env_on("SAVAGEWIND_COOP_REVIVE", &revive_c)) {
         e->own_base = e->own, e->remote_base = remote;
+        if (stalsync2_on() && stal_body_name(e->name)) e->applied_remote = remote;
         LOG("[coop] enemy %s %u got up again as a new copy: a new life\n", e->name, e->hash);
     }
     // (STALRESET) made again within 3 s of going while alive, over 6 m away: the game reset it here (buried at its
@@ -400,6 +766,18 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     }
     e->gone_ns = 0;
     LOG("[coop] enemy %s %u attached: life %d/%d, own damage %u\n", e->name, e->hash, life, e->base, e->own);
+    // (2026-12-03, DEADSAVE; split play: "when P2 teleported he saw enemies P1 didn't have") P1's save had 8 Bokoblins
+    // killed in an earlier session (MainField_<name>_<hash> = 1: the game keeps them dormant, life 1, no body); P2's
+    // save never killed them, so P2's game placed them alive. A placed enemy our save says is dead now goes out as a
+    // death (enemy_death_share: the partner sets the flag, its copy dies once set up; replayed to later joiners).
+    // SAVAGEWIND_COOP_DEADSAVE=0: off.
+    static int deadsave_c = -1;
+    char dsflag[96];
+    if (!e->spawned && !twin && !enemy_set_up(a) && env_on("SAVAGEWIND_COOP_DEADSAVE", &deadsave_c) &&
+        snprintf(dsflag, sizeof dsflag, "MainField_%s_%u", e->name, e->hash) > 0 && gdt_get_bool(dsflag) == 1) {
+        LOG("[coop] enemy %s %u: dead in our save (dormant here): told to the partners\n", e->name, e->hash);
+        enemy_death_share(c, e);
+    }
 }
 
 static bool enemy_alive(const struct Enemy *e) {
@@ -451,6 +829,137 @@ static uint64_t enemy_body_kept(const struct Enemy *e) {
     return b;
 }
 
+// (dev) `coop stalwatch <s>`: every Stal body/head we hold, 4x a second: our AS, place, physics body, who runs it,
+// and the other side's AS and place for it.
+static uint64_t stalwatch_until, stalwatch_next;
+static void stalwatch_frame(Cpu *c) {
+    uint64_t now = plat_now_ns();
+    if (now > stalwatch_until) { stalwatch_until = 0; return; }
+    if (now < stalwatch_next) return;
+    stalwatch_next = now + 250000000ull;
+    float zero[3] = {0, 0, 0};
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *e = &enemies[i];
+        if (!e->actor || !in_guest(e->actor) || !strstr(e->name, "_Bone")) continue;
+        char as[64] = "", ras[32] = "";
+        player_as_name(c, e->actor, as, sizeof as);
+        float p[3], rp[3] = {0, 0, 0}, rrot[4];
+        actor_dist(e->actor, zero, p);
+        double age = 99;
+        bool rf = coop_net_remote_enemy_pos(e->hash, rp, rrot, &age, ras, sizeof ras);
+        float dx = p[0] - rp[0], dy = p[1] - rp[1], dz = p[2] - rp[2];
+        // (STALCARRY, dev) a body: whose skull its link holds here; a head: taken off here (STALSKULL)
+        char ln[48] = "";
+        if (stal_body_name(e->name)) {
+            uint64_t held = stal_linked_head(c, e->actor);
+            uint32_t hh = 0;
+            for (int j = 0; held && j < enemy_count; j++)
+                if (enemies[j].actor == held) hh = enemies[j].hash;
+            snprintf(ln, sizeof ln, " link %s%u", held ? (hh ? "" : "?") : "none ", hh);
+        } else {
+            snprintf(ln, sizeof ln, "%s", e->skull_off ? " off" : "");
+        }
+        LOG("[coop] stalwatch %s %u: AS %s at %.1f %.1f %.1f body %s %s%s%s%s | theirs %s at %.1f %.1f %.1f (%.1f m off, %.1f s old)\n",
+            strstr(e->name, "_Head") ? "HEAD" : "body", e->hash, as[0] ? as : "-", p[0], p[1], p[2],
+            enemy_body(e->actor) ? "yes" : "no", e->mine ? "mine" : "", e->following ? " following" : "",
+            e->spawned ? " run-time" : "", ln, rf ? (ras[0] ? ras : "-") : "none", rp[0], rp[1], rp[2],
+            rf ? sqrtf(dx * dx + dy * dy + dz * dz) : -1.0f, age);
+    }
+}
+
+// (STALPART, 2026-12-03 RE) How the game takes a skull off a Stal body and puts it back (1.9.0, runtime addresses):
+// the body (cast 0x7000bd03c0) keeps named actor links at +0x1128 ("StalHead", "StalLeftArm", ...). BlownOff
+// (0x700068076c) gets the head link (0x7000bd0790), throws the head's physics, tells the body's physics to stop
+// colliding with it (0x7000bdfb80), clears the link (0x7000bd08d0) and refreshes the body model (0x7000bd18f0(body, 0, 1):
+// Mt_Head hidden while no head is linked). Unite (0x7000a73e10) sets the link again (0x7000bd0870(body, link)).
+#define A_STAL_HEADLINK 0x7000bd0790ull
+#define A_STAL_NOCOLLIDE 0x7000bdfb80ull
+#define A_STAL_UNLINK 0x7000bd08d0ull
+#define A_STAL_LINK 0x7000bd0870ull
+#define A_STAL_REFRESH 0x7000bd18f0ull
+#define A_LINK_HAS 0x7001517e0cull
+static uint64_t stalpart_mem;  // guest scratch: a saved head link (16 bytes) per call
+static uint64_t stal_call(Cpu *c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
+    Cpu saved = *c;
+    c->x[0] = a0; c->x[1] = a1; c->x[2] = a2;
+    guest_call(c, fn);
+    uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+// The actor the body's "StalHead" link holds (0: none)
+static uint64_t stal_linked_head(Cpu *c, uint64_t body) {
+    uint64_t link = stal_call(c, A_STAL_HEADLINK, body, 0, 0);
+    if (!in_guest(link) || !(stal_call(c, A_LINK_HAS, link, 0, 0) & 1)) return 0;
+    uint64_t base = LD64(link);
+    return in_guest(base) ? LD64(base + 0x48) : 0;
+}
+// (STALSKULL2) The loaded Stal body here whose StalHead link holds this skull (any body: cross-head Unite), or NULL
+static struct Enemy *stal_head_holder(Cpu *c, uint64_t head) {
+    if (!head || !in_guest(head)) return NULL;
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *b = &enemies[i];
+        if (b->actor && in_guest(b->actor) && stal_body_name(b->name) && enemy_alive(b) &&
+            stal_linked_head(c, b->actor) == head)
+            return b;
+    }
+    return NULL;
+}
+static bool stal_head_held(Cpu *c, uint64_t head) { return stal_head_holder(c, head) != NULL; }
+// Off: what BlownOff does to the body (without the throw); the link is saved into save[16]. On: link save[16] again.
+// (STALAPART) The body's StalHead link as stal_part saves it (a weak copy), while it holds a skull; else false
+static bool stal_link_copy(Cpu *c, uint64_t body, uint8_t save[16]) {
+    uint64_t link = stal_call(c, A_STAL_HEADLINK, body, 0, 0);
+    if (!in_guest(link) || !(stal_call(c, A_LINK_HAS, link, 0, 0) & 1)) return false;
+    memcpy(save, (void *)(uintptr_t)link, 16);
+    save[0xc] = 0;
+    return true;
+}
+static bool stal_part(Cpu *c, uint64_t body, bool off, uint8_t save[16]) {
+    uint64_t link = stal_call(c, A_STAL_HEADLINK, body, 0, 0);
+    if (!in_guest(link)) return false;
+    if (!stalpart_mem) stalpart_mem = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (off) {
+        if (!(stal_call(c, A_LINK_HAS, link, 0, 0) & 1)) return false;
+        memcpy(save, (void *)(uintptr_t)link, 16);
+        save[0xc] = 0;  // (a weak copy: no reference count of its own)
+        stal_call(c, A_STAL_NOCOLLIDE, body, link, 0);
+        stal_call(c, A_STAL_UNLINK, body, 0, 0);
+    } else {
+        uint64_t base;
+        memcpy(&base, save, 8);
+        if (!in_guest(base)) return false;
+        memcpy((void *)(uintptr_t)stalpart_mem, save, 16);
+        if (!(stal_call(c, A_LINK_HAS, stalpart_mem, 0, 0) & 1)) return false;  // (that skull is gone)
+        stal_call(c, A_STAL_LINK, body, stalpart_mem, 0);
+    }
+    stal_call(c, A_STAL_REFRESH, body, 0, 1);
+    return true;
+}
+static volatile uint32_t stalpart_hash;
+static volatile int stalpart_op;  // 1 off, 2 on, 3 info
+static void stalpart_frame(Cpu *c) {
+    uint32_t h = stalpart_hash;
+    int op = stalpart_op;
+    stalpart_op = 0;
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *e = &enemies[i];
+        if (e->hash != h || !e->actor || !in_guest(e->actor) || !stal_body_name(e->name)) continue;
+        uint64_t before = stal_linked_head(c, e->actor);
+        static uint8_t dev_save[16];
+        bool ok = op == 3 ? true : stal_part(c, e->actor, op == 1, dev_save);
+        uint64_t after = stal_linked_head(c, e->actor);
+        struct Enemy *hd = NULL;
+        for (int j = 0; j < enemy_count; j++)
+            if (enemies[j].hash == stal_head_id(h) && stal_head_name(enemies[j].name)) hd = &enemies[j];
+        LOG("[coop] stalpart %u %s: %s; linked head %llx -> %llx (our head copy %llx)\n", h,
+            op == 1 ? "off" : op == 2 ? "on" : "info", ok ? "done" : "FAILED", (unsigned long long)before,
+            (unsigned long long)after, hd ? (unsigned long long)hd->actor : 0ull);
+        return;
+    }
+    LOG("[coop] stalpart %u: no such Stal body here\n", h);
+}
+
 // (2026-11-16, worker world2; spawns report: squirrels whose body is not found had no position, so they were neither
 // copied nor deduped) A wild animal whose physics body enemy_body cannot find is shared by its actor matrix instead
 // (position + facing; flag COOP_ENEMY_MTXPOS): the owner sends the matrix, a follower with a body puts its body there
@@ -460,6 +969,10 @@ static bool mtxpos_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_MTXPOS");
     return on;
+}
+static bool keesepos_on(void) {  // (KEESEPOS, enemies_frame.inc enemy_entry)
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_KEESEPOS", &c);
 }
 static void mtx_quat(const float m[12], float q[4]) {  // rotation part of a row-major 3x4 -> quaternion x y z w
     float r00 = m[0], r01 = m[1], r02 = m[2], r10 = m[4], r11 = m[5], r12 = m[6], r20 = m[8], r21 = m[9], r22 = m[10];
@@ -499,6 +1012,18 @@ static bool stasisfoe_aim_actor(uint64_t actor) {
     return id && in_guest(actor) && id == 1ull + LD32(actor + PROC_ID);
 }
 static void enemy_ai(struct Enemy *e, bool on) {
+    // (STALPAD) a padded Stal body we take over gets its real life back before its AI runs (enemy_kick and
+    // enemy_wake read the life right after this; probe_stalpad: the padded life went into e->last there, and the next
+    // frame counted 1000000 as our own damage and sent it)
+    if (on && stal_body_name(e->name) && in_guest(e->actor)) {
+        int32_t raw = (int32_t)LD32(e->actor + ENEMY_LIFE);
+        if (raw > STAL_PAD / 2) {
+            int32_t real = stal_unpad(raw);
+            if (real <= 0) real = e->last > 0 && e->last <= 100000 ? e->last : 1;
+            ST32(e->actor + ENEMY_LIFE, (uint32_t)real);
+            LOG("[coop] enemy %s %u: back to its real life %d (its AI runs here now)\n", e->name, e->hash, real);
+        }
+    }
     if (stasisfoe_controls_actor(e->actor)) return;
     uint8_t f = LD8(e->actor + ENEMY_FLAGS);
     ST8(e->actor + ENEMY_FLAGS, on ? (uint8_t)(f & ~ENEMY_SKIP_AI) : (uint8_t)(f | ENEMY_SKIP_AI));
@@ -821,7 +1346,7 @@ static bool warm_on(void) {
 // player goes back underground and comes up elsewhere; it had made ours climb straight out again). Then it follows (or runs) once its body is there. SAVAGEWIND_COOP_STALRISE=0: off.
 static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     static int rise_c = -1;
-    if (!strstr(e->name, "_Bone") || strstr(e->name, "_Head") || !env_on("SAVAGEWIND_COOP_STALRISE", &rise_c)) return;
+    if (!stal_body_name(e->name) || !env_on("SAVAGEWIND_COOP_STALRISE", &rise_c)) return;
     if (enemy_body(e->actor)) {
         if (e->rise_n) LOG("[coop] enemy %s %u: up here now (after %d rise(s))\n", e->name, e->hash, e->rise_n);
         e->rise_n = 0;
@@ -831,7 +1356,16 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     // had ever run, and stood at its spawn spot in UnderGroundAppear for minutes.) STALWAIT: a new copy's own AI runs
     // first (3 s). SAVAGEWIND_COOP_STALWAIT=0: off.
     static int wait_c = -1;
-    if (now - e->born_ns < 3000000000ull && env_on("SAVAGEWIND_COOP_STALWAIT", &wait_c)) return;
+    // (STALBORN, 2026-12-03) born_ns is set after this frame's `now` was taken: on the attach frame now - born_ns
+    // wrapped around and the wait was skipped (every re-made copy was forced to "rise" at once and stayed buried).
+    if ((int64_t)(now - e->born_ns) < 3000000000ll && env_on("SAVAGEWIND_COOP_STALWAIT", &wait_c)) return;
+    // (STALSKULLHIT, probe_stalskull dev-1203-203054) Its skull was broken less than 8 s ago: the runner's body dies
+    // with it (STALSKULLDIE, then STALFATE here); an awake replacement now came with a new skull of its own.
+    uint32_t hid = stal_head_id(e->hash);
+    for (int h = 0; h < enemy_count; h++)
+        if (enemies[h].hash == hid && stal_head_name(enemies[h].name) && enemies[h].skullbroke_ns &&
+            now - enemies[h].skullbroke_ns < 8000000000ull)
+            return;
     float p[3], rot[4];
     double age = 99;
     char as[32];
@@ -852,33 +1386,307 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     static int unite_c = -1;
     bool unite = (!strcmp(as, "BlownOff") || !strcmp(as, "PreUnite") || !strcmp(as, "Unite")) &&
                  env_on("SAVAGEWIND_COOP_STALUNITE", &unite_c);
+    // (STALWAKE, 2026-12-03) The game sometimes deletes a followed copy and makes it again buried at its spawn spot
+    // (cause not found: not the life check of the thawed jobs, not a delete request seen by our hooks). That copy then
+    // stays in UnderGroundAppear: the animation alone does not run the game's appear action, and doing that action's
+    // first step by hand (hide bit off, physics up) left it pinned to its spawn spot (the action's leave step never
+    // ran). So, like a dormant Chuchu (chuchu_rise), it is replaced by an awake body made at the other side's place:
+    // the buried body is left asleep, its skull removed; the new body's own skull pairs again (STALHEAD, same shared id).
+    // SAVAGEWIND_COOP_STALWAKE=0: off (only the animation, as before).
+    // (STALWAKE2, 2026-12-03, probe_stalpad dev-1203-192001: our hit on a following copy lying in pieces made the game
+    // kill it (its own kill report ~1 s later; padded life, and a hit on the runner's pile only speeds up its Unite);
+    // the re-made buried copy played Unite, which does nothing on a buried body, and the next try waited 30 s: stuck
+    // at its spawn spot 18 m away. The awake replacement now also while the other side's is in pieces; it then plays
+    // their BlownOff/PreUnite/Unite and its skull comes off with theirs (STALSKULL). SAVAGEWIND_COOP_STALWAKE2=0: off.)
+    static int wake_c = -1, wake2_c = -1;
+    if ((!unite || env_on("SAVAGEWIND_COOP_STALWAKE2", &wake2_c)) && !e->spawned && !spawn_hold() &&
+        env_on("SAVAGEWIND_COOP_STALWAKE", &wake_c)) {
+        uint64_t a = spawn_now(c, e->name, p);
+        if (!a) {
+            LOG("[coop] enemy %s %u: buried copy, wake refused (try %d)\n", e->name, e->hash, e->rise_n);
+            return;
+        }
+        uint32_t hid = stal_head_id(e->hash);
+        for (int i = 0; i < enemy_count; i++) {
+            struct Enemy *h = &enemies[i];
+            if (h->hash != hid || !h->actor || !stal_head_name(h->name)) continue;
+            despawn_now(c, h->actor, ACTOR_DELETE_REASON);
+            h->actor = 0, h->following = false, h->skull_off = false, h->skull_body = 0;
+        }
+        // The buried body itself stays in its map slot, asleep (AI off, still hidden underground): removed, the game
+        // made it again about every second while a player was near (hitches up to 0.5 s). enemy_seen ignores it.
+        ST8(e->actor + ENEMY_FLAGS, (uint8_t)(LD8(e->actor + ENEMY_FLAGS) | ENEMY_SKIP_AI));
+        e->wake_buried = e->actor;
+        e->actor = a;
+        e->unit = LD64(a + PROC_UNIT);
+        e->unit_id = LD32(a + PROC_ID);
+        e->following = false, e->mtx_follow = false, e->body = 0;
+        e->playing[0] = 0;
+        e->born_ns = now - 20000000000ull;  // (follows at once: no AI warm-up / STALCLIMB, its own AI never runs)
+        int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
+        if (life > 0 && life <= 100000) e->last = life;
+        LOG("[coop] enemy %s %u: buried copy here while the other side's is up (AS %s): replaced by an awake one at "
+            "%.1f %.1f %.1f (try %d, %s)\n", e->name, e->hash, as, p[0], p[1], p[2], e->rise_n,
+            e->mine ? "we run it" : "the other side runs it");
+        return;
+    }
     play_anim(c, e->actor, unite ? "Unite" : "UnderGroundAppear", 0);
     if (e->rise_n <= 3 || e->rise_n % 15 == 0)
         LOG("[coop] enemy %s %u: still underground here (AS %s) while the other side's is up (AS %s): %s (try %d, "
             "%s)\n", e->name, e->hash, cur[0] ? cur : "-", as, unite ? "pulls itself together" : "rises", e->rise_n, e->mine ? "we run it" : "the other side runs it");
 }
 
+// (2026-11-29, CHUCHU) A map-placed ambush Chuchu (IsNearCreate: true) stays dormant/underground here (life 1, no AS,
+// no physics body) while our player is >15 m away even after the other player popped it up. Replace the dormant copy
+// with an awake actor of the same kind at the owner's position, keeping the same map HashId slot so it follows, shares
+// health/death, and can take over AI cleanly.
+static void chuchu_rise(Cpu *c, struct Enemy *e, uint64_t now) {
+    if (!chuchu_on() || !chuchu_name(e->name) || e->spawned || e->last <= 0) return;
+    if (chuchu_dead(e->hash)) {  // (108, BUG #6) killed here: never wake this dormant map actor again
+        if (e->actor && !enemy_body(e->actor)) {
+            LOG("[coop] enemy %s %u: dormant but dead here: removed instead of woken\n", e->name, e->hash);
+            despawn_now(c, e->actor, ACTOR_DELETE_REASON);
+            e->actor = 0, e->following = false;
+        }
+        return;
+    }
+    if (enemy_body(e->actor)) {
+        if (e->rise_n) {
+            LOG("[coop] enemy %s %u: Chuchu up here now (after %d wake(s))\n", e->name, e->hash, e->rise_n);
+            e->rise_n = 0;
+        }
+        return;
+    }
+    if ((int64_t)(now - e->born_ns) < 1000000000ll || now - e->rise_ns < 4000000000ull || !local_in_world() || spawn_hold())
+        return;
+    float p[3], rot[4];
+    double age = 99;
+    char as[32] = "";
+    if (!(coop_net_remote_enemy_pos(e->hash, p, rot, &age, as, sizeof as) && age < ENEMY_FOLLOW_MAX_AGE)) return;
+    if (!as[0] || !strcmp(as, "Die") || !strcmp(as, "Disappear")) return;
+    e->rise_ns = now;
+    e->rise_n++;
+    uint64_t a = spawn_now(c, e->name, p);
+    if (!a) {
+        LOG("[coop] enemy %s %u: dormant Chuchu wake refused (try %d)\n", e->name, e->hash, e->rise_n);
+        return;
+    }
+    despawn_now(c, e->actor, ACTOR_DELETE_REASON);
+    e->actor = a;
+    e->unit = LD64(a + PROC_UNIT);
+    e->unit_id = LD32(a + PROC_ID);
+    e->following = false;
+    e->playing[0] = 0;
+    e->born_ns = now;
+    e->hp_pct = 0;
+    int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
+    if (life > e->base && life <= 100000) e->base = life;
+    if (life > e->raw && life <= 100000) e->raw = life;
+    e->last = life;
+    LOG("[coop] enemy %s %u: still underground here while the other side's is up (AS %s): woke copy at %.1f %.1f %.1f "
+        "(life %d, try %d)\n", e->name, e->hash, as, p[0], p[1], p[2], life, e->rise_n);
+}
+
+// (SWAPHOLD, 2026-12-01, 3-player session) When an enemy changes hands, the new runner's first position can take more
+// than ENEMY_FOLLOW_MAX_AGE to arrive (the old runner's data already expired; relayed positions also live 1 s): every
+// copy that is not part of the swap dropped into its own AI for a moment ("own AI again (no position from the other
+// side)", then "follows" again: the enemy twitched/snapped). During a hand-over a follower keeps its last pose for up
+// to SWAP_HOLD_S instead. A hand-over is: on the host, it gave the enemy to a guest (or to another guest) less than
+// SWAP_HOLD_S ago; on a guest, the host's flags are fresh and still say "loaded, someone else runs it" while the
+// position (last one at most SWAP_HOLD_S old) is missing. Outside that, 1.0 s as before. SAVAGEWIND_COOP_SWAPHOLD=0: off.
+#define SWAP_HOLD_S 3.0
+static bool swap_hold(struct Enemy *e, double pos_age) {
+    static int c = -1;
+    // (not Stal parts or Chuchus: their bodies come and go with their own rules, STALSYNC2 / CHUCHU)
+    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal || strstr(e->name, "_Bone") ||
+        chuchu_name(e->name))
+        return false;
+    uint64_t now = plat_now_ns();
+    bool hold;
+    if (coop_net_is_host()) {
+        hold = e->guest_runs && now - e->owner_ns < (uint64_t)(SWAP_HOLD_S * 1e9);
+    } else {
+        uint32_t fl = 0;
+        double fage = 99;
+        hold = pos_age < SWAP_HOLD_S && coop_net_remote_enemy_flags(e->hash, &fl, &fage) && fage < ENEMY_FOLLOW_MAX_AGE &&
+               (fl & COOP_ENEMY_LOADED) && !(fl & COOP_ENEMY_GUEST_RUNS);
+    }
+    if (hold && now - e->swaphold_log_ns > 2000000000ull) {
+        e->swaphold_log_ns = now;
+        LOG("[coop] enemy %s %u: hand-over, no position yet (%.1f s): last pose kept\n", e->name, e->hash, pos_age);
+    }
+    return hold;
+}
+// (STALSKULL, 2026-12-03; play report: the skull falling off and being picked up was not shared) The skull is its own
+// actor that the body pins to its neck while its "StalHead" link holds it (RE above, STALPART). The owner sends its
+// skull's place only while it is loose (any AS but Carried). Then our copy is unlinked here the game's way (BlownOff's
+// own calls) and put where theirs is, by its matrix (no physics body here); when theirs is carried again (Unite) or no
+// longer sent, ours is linked back to its body. Returns true while it handled the skull. SAVAGEWIND_COOP_STALSKULL=0: off.
+static bool stal_skull(Cpu *c, struct Enemy *e, bool fresh, const float p[3], const float rot[4], const char *as,
+                       int32_t life) {
+    static int on_c = -1;
+    if (!stal_head_name(e->name) || !env_on("SAVAGEWIND_COOP_STALSKULL", &on_c) || !in_guest(e->actor)) return false;
+    struct Enemy *b = stal_head_body(e->hash);
+    bool loose = fresh && life > 0 && as[0] && strcmp(as, "Carried");
+    if (!e->skull_off) {
+        // (STALCARRY) the body here that holds ours: after a cross-head Unite that is not its own body
+        struct Enemy *hb = stalcarry_on() ? stal_head_holder(c, e->actor) : b;
+        if (hb && !hb->mine && hb->apart_ns && stalapart_on()) return false;  // (STALAPART: the game throws it here)
+        if (!loose || !hb || !in_guest(hb->actor) || stal_linked_head(c, hb->actor) != e->actor) return false;
+        if (!stal_part(c, hb->actor, true, e->skull_link)) return false;
+        e->skull_off = true, e->skull_body = hb->actor, e->skull_seen_ns = plat_now_ns();
+        enemy_ai(e, false);
+        const float *am = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+        for (int k = 0; k < 3; k++) e->shown[k] = am[3 + 4 * k];
+        e->following = true, e->mtx_follow = true, e->body = 0;
+        LOG("[coop] enemy %s %u: the other side's skull is off (AS %s): ours taken off body %u too\n", e->name, e->hash,
+            as, hb->hash);
+    }
+    uint64_t now = plat_now_ns();
+    if (loose) e->skull_seen_ns = now;
+    struct Enemy *to = NULL;  // (the body ours goes back on)
+    if (!loose && life > 0 && now - e->skull_seen_ns < 60000000000ull) {
+        // (STALCARRY) Theirs sits on a neck again (Carried): on the body here whose other-side copy stands under it -
+        // also another skeleton's body (cross-head Unite) - never one that wears another skull here.
+        if (stalcarry_on() && fresh && !strcmp(as, "Carried")) {
+            float bd = 2.0f;
+            for (int i = 0; i < enemy_count; i++) {
+                struct Enemy *o = &enemies[i];
+                if (!o->actor || !in_guest(o->actor) || !stal_body_name(o->name) || !enemy_alive(o)) continue;
+                uint64_t held = stal_linked_head(c, o->actor);
+                if (held && held != e->actor) continue;
+                float op[3], orot[4];
+                double oage = 99;
+                char oas[32] = "";
+                if (!coop_net_remote_enemy_pos(o->hash, op, orot, &oage, oas, sizeof oas) || oage >= ENEMY_FOLLOW_MAX_AGE)
+                    continue;
+                float dx = op[0] - p[0], dy = op[1] - p[1], dz = op[2] - p[2], d = sqrtf(dx * dx + dy * dy + dz * dz);
+                if (d < bd) bd = d, to = o;
+            }
+        }
+        // Theirs no longer sent (or no carrier found): carried again on its own body's neck (Unite) - or held by their
+        // player. Only the first puts ours back: their body must stand at our skull (else ours waits where it lay, up
+        // to 60 s).
+        if (!to && b) {
+            float bp[3], brot[4];
+            double bage = 99;
+            char bas[32] = "";
+            bool at = coop_net_remote_enemy_pos(b->hash, bp, brot, &bage, bas, sizeof bas) && bage < ENEMY_FOLLOW_MAX_AGE;
+            float dx = bp[0] - e->shown[0], dy = bp[1] - e->shown[1], dz = bp[2] - e->shown[2];
+            if (at && dx * dx + dy * dy + dz * dz <= 2.5f * 2.5f) to = b;
+        }
+        if (!to) {
+            enemy_put_mtx(e->actor, e->shown, e->rot);
+            return true;
+        }
+    } else if (!loose && b && b->actor == e->skull_body) {
+        to = b;
+    }
+    if (!loose) {
+        uint64_t held = to && in_guest(to->actor) ? stal_linked_head(c, to->actor) : 0;
+        bool back = life > 0 && to && in_guest(to->actor) && (!held || held == e->actor) &&
+                    stal_part(c, to->actor, false, e->skull_link);
+        e->skull_off = false, e->skull_body = 0, e->following = false, e->mtx_follow = false;
+        enemy_ai(e, true);
+        LOG("[coop] enemy %s %u: the other side's skull is %s: ours %s %u\n", e->name, e->hash,
+            fresh ? as : "no longer sent (carried)",
+            back ? (to == b ? "back on its body" : "put on another skeleton's body (cross-head)") :
+                   "left loose (body gone, dead or wearing another skull)",
+            to ? to->hash : 0);
+        return back;
+    }
+    float d2 = 0;
+    for (int k = 0; k < 3; k++) d2 += (p[k] - e->shown[k]) * (p[k] - e->shown[k]);
+    for (int k = 0; k < 3; k++) e->shown[k] = d2 > 64.0f ? p[k] : e->shown[k] + (p[k] - e->shown[k]) * 0.4f;
+    memcpy(e->rot, rot, sizeof e->rot);
+    if (!(LD8(e->actor + ENEMY_FLAGS) & ENEMY_SKIP_AI)) enemy_ai(e, false);
+    e->following = true, e->mtx_follow = true, e->body = 0;  // (again after a moment as ours)
+    enemy_put_mtx(e->actor, e->shown, rot);
+    return true;
+}
+
 static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     float p[3], rot[4];
-    double age;
+    double age = 99;
     char as[32];
     bool fresh = coop_net_remote_enemy_pos(e->hash, p, rot, &age, as, sizeof as) && age < ENEMY_FOLLOW_MAX_AGE;
+    if (!fresh) as[0] = 0;
+    if (stal_skull(c, e, fresh, p, rot, as, life)) return;
     if (!fresh && life > 0 && e->spawned) return;  // (a copy has no AI of its own: it waits, or spawned_frame removes it)
     if (e->stalhit_ns && plat_now_ns() - e->stalhit_ns < 4000000000ull) return;  // (STALHIT: the game breaks it here)
+    if (e->apart_ns && stal_head_name(e->name)) {  // (STALAPART: a skull its body's real collapse threw here)
+        if (plat_now_ns() - e->apart_ns < 2000000000ull) return;  // (the game's throw first, then it follows theirs)
+        e->apart_ns = 0;
+    }
+    if (e->apart_ns) return;  // (STALAPART: falling apart and getting up on its own AI here)
+    if (!fresh && life > 0 && e->following && swap_hold(e, age)) {
+        enemy_reapply(e->actor);  // (SWAPHOLD: keep the last pose; AI stays off)
+        return;
+    }
     if (!fresh || life <= 0) {  // (dead: the game's death may need the AI; let it run)
         if (e->following) {
+            if (life > 0) stal_head_settle(c, e, "no position from the other side");  // (STALHEADFALL)
             enemy_ai(e, true);
             e->following = false;
             LOG("[coop] enemy %s %u own AI again (%s)\n", e->name, e->hash, life <= 0 ? "dead" : "no position from the other side");
         }
         return;
     }
+    // (STALSYNC2) While a Stal _Head is Carried on its body's neck bone and the runner's head is still attached
+    // (Carried or within 1.8 m of a non-detached runner body), leave the follower's _Head on its own AI so BOTW keeps
+    // it attached to the body's neck instead of yanking it off with rigid-body follow.
+    if (stalsync2_on() && stal_head_name(e->name)) {
+        struct Enemy *b = stalcarry_on() ? stal_head_holder(c, e->actor) : NULL;  // (STALCARRY: the body wearing it)
+        if (!b) b = stal_head_body(e->hash);
+        if (b) {
+            char hcur[64];
+            player_as_name(c, e->actor, hcur, sizeof hcur);
+            if (!strcmp(hcur, "Carried")) {
+                float zero[3] = {0, 0, 0}, bpos[3], hpos[3];
+                actor_dist(b->actor, zero, bpos);
+                if (actor_dist(e->actor, bpos, hpos) < 2.5f) {
+                    bool runner_carried = !strcmp(as, "Carried");
+                    if (!runner_carried) {
+                        float bp[3], brot[4];
+                        double bage = 99;
+                        char bas[32] = "";
+                        if (coop_net_remote_enemy_pos(b->hash, bp, brot, &bage, bas, sizeof bas) &&
+                            bage < ENEMY_FOLLOW_MAX_AGE && !stal_body_detached_as(bas)) {
+                            float dx = p[0] - bp[0], dy = p[1] - bp[1], dz = p[2] - bp[2];
+                            if (dx * dx + dy * dy + dz * dz < 1.8f * 1.8f) runner_carried = true;
+                        }
+                    }
+                    if (runner_carried) {
+                        if (e->following) {
+                            enemy_ai(e, true);
+                            e->following = false;
+                            LOG("[coop] enemy %s %u: head stays Carried on body %u (own AI kept)\n", e->name, e->hash,
+                                b->hash);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
     // AI warm-up (2026-11-14): a copy frozen from its first frame has an AI that never ran; when it later became ours
     // (a hand-over) that AI stayed asleep in Hide and ignored real sword hits and injected ones (probe_aggro: guest
     // took over a sleeping Bokoblin, 8 s in Hide, 3 hits). The host's copy, whose AI had run before it was frozen,
     // woke at once on a hit after taking it back. So a fresh copy runs its own AI for WARM_NS before it follows.
     // SAVAGEWIND_COOP_ENEMY_WARM=0 turns this off.
-    if (!e->following && !e->spawned && warm_on() && plat_now_ns() - e->born_ns < WARM_NS) return;
+    if (!e->following && !e->spawned && !(chuchu_on() && chuchu_name(e->name) && e->rise_n) && warm_on() &&
+        plat_now_ns() - e->born_ns < WARM_NS)
+        return;
+    // (STALCLIMB, 2026-12-03) A Stal body still climbing out (its own AS UnderGroundAppear) is not frozen until the
+    // game's appear action has finished (up to 15 s): frozen mid-climb, it never left that action, and the game's
+    // own clean-up then deleted it. SAVAGEWIND_COOP_STALCLIMB=0: off.
+    static int climb_c = -1;
+    if (!e->following && stal_body_name(e->name) && plat_now_ns() - e->born_ns < 15000000000ull &&
+        env_on("SAVAGEWIND_COOP_STALCLIMB", &climb_c)) {
+        char own[64];
+        player_as_name(c, e->actor, own, sizeof own);
+        if (!strncmp(own, "UnderGround", 11)) return;
+    }
     uint64_t body = enemy_body_kept(e);
     uint32_t rfl = 0;
     double rfage = 99;
@@ -915,14 +1723,25 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     if (!(LD8(e->actor + ENEMY_FLAGS) & ENEMY_SKIP_AI)) enemy_ai(e, false);  // (something cleared it)
     float d2 = 0;
     for (int k = 0; k < 3; k++) d2 += (p[k] - e->shown[k]) * (p[k] - e->shown[k]);
-    for (int k = 0; k < 3; k++) e->shown[k] = d2 > 64.0f ? p[k] : e->shown[k] + (p[k] - e->shown[k]) * 0.3f;
+    // (YIGASYNC) Snap immediately on Yiga teleport arrival (Appear / AppearEnd / FallAttack) with no smoothing lag.
+    bool yiga_snap = yigasync_on() && yiga_name(e->name) && as[0] &&
+                     (!strncmp(as, "Appear", 6) || !strcmp(as, "FallAttack")) &&
+                     (strcmp(e->playing, as) || d2 > 4.0f);
+    for (int k = 0; k < 3; k++)
+        e->shown[k] = (d2 > 64.0f || yiga_snap) ? p[k] : e->shown[k] + (p[k] - e->shown[k]) * 0.3f;
     memcpy(e->rot, rot, sizeof e->rot);
     if (!body) {
         enemy_put_mtx(e->actor, e->shown, rot);  // (MTXPOS: no body here)
     } else {
         // Only the physics body: the game derives the actor matrices from it every frame. (Writing the host's matrix
         // position here, which is at the feet, put the body ~1 m into the ground and the copy lay flat.)
-        memcpy((void *)(uintptr_t)(body + 0x1a0), e->shown, 12);
+        if (yiga_snap) {
+            static const uint32_t pos_at[] = {0x1a0, 0x1b0, 0x1c0, 0x250};
+            for (int k = 0; k < 4; k++) memcpy((void *)(uintptr_t)(body + pos_at[k]), e->shown, 12);
+            enemy_put_mtx(e->actor, e->shown, rot);
+        } else {
+            memcpy((void *)(uintptr_t)(body + 0x1a0), e->shown, 12);
+        }
         memcpy((void *)(uintptr_t)(body + 0x1d0), rot, 16);
         memcpy((void *)(uintptr_t)(body + 0x1e0), rot, 16);
     }
@@ -1011,9 +1830,9 @@ static struct { uint64_t addr; volatile uint32_t len; volatile int fresh; int li
 // plateau Bokoblin's receiver *(actor+0x840) during a hit): +0x44/+0x48 damage, +0x50 0, +0x54 kind (15 there;
 // the AttackInfo of other hits had 2), +0x5c 2, +0x6c 0, +0x7c 2, +0x8c 0x10. The next frame the game resets them.
 #define ENEMY_RECEIVER 0x840
-static void enemy_inject(uint64_t actor, int damage, int kind) {
+static bool enemy_inject(uint64_t actor, int damage, int kind) {
     uint64_t r = LD64(actor + ENEMY_RECEIVER);
-    if (!in_guest(r)) return;
+    if (!in_guest(r)) return false;
     ST32(r + 0x44, (uint32_t)damage);
     ST32(r + 0x48, (uint32_t)damage);
     ST32(r + 0x50, 0);
@@ -1022,6 +1841,39 @@ static void enemy_inject(uint64_t actor, int damage, int kind) {
     ST32(r + 0x6c, 0);
     ST32(r + 0x7c, 2);
     ST32(r + 0x8c, 0x10);
+    return true;
+}
+// (STALKNOCK, 2026-12-03, probe_stalrecv: one real sword swing knocked a Stalkoblin body apart) The receiver held for
+// that one frame: +0x44 5, +0x48 5, +0x50 0, +0x54 0x16, +0x5c 2, +0x6c 0, +0x7c 5 (+0x8c untouched). The partner-hit
+// injection above (kind 15, damage 1, +0x7c 2, +0x8c 0x10) only made it flinch (SmallDamage). This one is that real
+// hit; its power is at least 5 (a Stal body has life 1, any hit is enough). The game keeps the body's life at 1 while
+// it falls apart. SAVAGEWIND_COOP_STALKNOCK=0: off (the flinch hit + life 0 as before).
+static bool stalknock_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_STALKNOCK", &c);
+}
+static bool enemy_inject_knock(uint64_t actor, int damage) {
+    uint64_t r = LD64(actor + ENEMY_RECEIVER);
+    if (!in_guest(r)) return false;
+    uint32_t d = damage < 5 ? 5u : (uint32_t)damage;
+    ST32(r + 0x44, d);
+    ST32(r + 0x48, d);
+    ST32(r + 0x50, 0);
+    ST32(r + 0x54, 0x16);
+    ST32(r + 0x5c, 2);
+    ST32(r + 0x6c, 0);
+    ST32(r + 0x7c, d);
+    return true;
+}
+// (2026-12-01) A hit the game can take through its damage receiver, or, when that receiver is not there (a Stal head
+// is its own actor class; a follower's receiver is not created while its AI is off), a plain life write: the game
+// still reacts to a life that reached 0 in its own update. Returns whether a receiver took it. The caller owns the
+// bookkeeping (e->last / inject_ns) as before.
+static bool enemy_hit(uint64_t actor, int damage) {
+    if (enemy_inject(actor, damage, 15)) return true;
+    int32_t life = (int32_t)LD32(actor + ENEMY_LIFE);
+    ST32(actor + ENEMY_LIFE, (uint32_t)(life > damage ? life - damage : 0));
+    return false;
 }
 // Take-over after our own hit (aggro, 2026-11-14): our player hit our following copy while its AI was off, so the
 // game never reacted to that hit here. When the enemy becomes ours because of it, replay it as a received hit (kind
@@ -1110,7 +1962,7 @@ static uint32_t enemy_hp_pct(void) {
 }
 // Set this actor's life to its share (life = the life read this frame; updated). Keeps the damage it has taken.
 static void enemy_hp_scale(struct Enemy *e, int32_t *life) {
-    if (*life <= 0 || e->animal || (strstr(e->name, "_Bone") && !strstr(e->name, "_Head"))) return;
+    if (*life <= 0 || e->animal || stal_body_name(e->name)) return;
     uint32_t pct = enemy_hp_pct();
     if (e->hp_pct == pct) return;
     if (!e->hp_pct && *life > e->raw) e->raw = *life;
@@ -1179,7 +2031,9 @@ static void enemy_wake_check(Cpu *c, struct Enemy *e, uint64_t now) {
     if (!e->wake_ns || now - e->wake_ns < WAKE_RETRY_NS) return;
     char cur[64];
     player_as_name(c, e->actor, cur, sizeof cur);
-    if (!asleep_as(cur) && !(e->wake_battle && !battle_as(cur))) {
+    // (108, BUG #4) a Stal body assembling / catching its arm is awake: replayed hits must not repeat
+    bool busy = stalsync2_on() && stal_body_name(e->name) && stal_busy_as(cur);
+    if ((!asleep_as(cur) && !(e->wake_battle && !battle_as(cur))) || busy) {
         LOG("[coop] enemy %s %u wake: awake (AS %s) after %d extra hit(s)\n", e->name, e->hash, cur, e->wake_tries);
         e->wake_ns = 0, e->wake_battle = false;
     } else if (e->wake_tries >= WAKE_TRIES) {
@@ -1376,6 +2230,23 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
         if (battle_as(as)) e->tgt_battle_ns = now;
         e->tgt_as_ns = now;
     }
+    // (2026-12-01, Reddit report: a Great Plateau Guardian kept targeting both players and never fired) A Guardian
+    // needs several seconds of steady aim before its beam; steering its AI between our Link and the partner's avatar
+    // every TGT_HOLD_NS restarts that lock-on forever. So a Guardian is never steered: the nearer player's game runs
+    // it (ownership) and it aims at that game's own Link. SAVAGEWIND_COOP_GUARDIANAIM=0: steered like every enemy.
+    {
+        static int guardianaim = -1;
+        if (guardianaim < 0) guardianaim = getenv("SAVAGEWIND_COOP_GUARDIANAIM") ? atoi(getenv("SAVAGEWIND_COOP_GUARDIANAIM")) : 1;
+        if (guardianaim && !strncmp(e->name, "Enemy_Guardian", 14)) {
+            if (e->tgt_partner || rav_has(enemy_target_actor(e->actor))) {
+                e->tgt_partner = false;
+                e->tgt_ns = now;
+                enemy_set_target(c, e->actor, 0);
+                LOG("[coop] enemy %s %u: Guardian not steered at the avatar (own Link only)\n", e->name, e->hash);
+            }
+            return;
+        }
+    }
     // (n4, 2026-11-17) The other player is the remote avatar nearest to it: the partner's, or with MULTITARGET an extra
     // player's (rav: multi.inc; the one it targets now counts TGT_AV_STICK m nearer, no ping-pong between two).
     // SAVAGEWIND_COOP_MULTITARGET=0: only the partner's avatar (as before n4).
@@ -1515,6 +2386,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
 }
 static struct { volatile uint64_t actor; int mode; } target_dev;  // `coop target` (dev): 0 show, 1 avatar, 2 player
 static struct { volatile uint64_t actor; int damage, kind; } inject_dev;
+static struct { volatile uint64_t actor; } kill_dev;  // `coop kill` (dev): life 0, no hit
 static volatile int equip_dev;  // `coop equip` (dev)
 static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it plays and its output signals, to the log
 
@@ -1530,6 +2402,7 @@ static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it pl
 #define AGGRO_NS 10000000000ull           // a hit counts this long ("it is angry at whoever hit it")
 #define AGGRO_RANGE 30.0f                 // ... while the hitter stays this close to it
 #define AGGRO_HOLD_NS 1200000000ull       // at most one switch per 1.2 s (both players hitting it in turn)
+#define STALWAIT_NS 1000000000ull         // (STALWAIT, below) a Stal body hit by the non-runner keeps its runner 1 s
 #define FIGHTSWAP_NEAR 5.0f               // (FIGHTSWAP, below) the other player this close to the enemy ...
 #define FIGHTSWAP_MARGIN 4.0f             // ... and this much nearer than the player whose game runs it ...
 #define FIGHTSWAP_NS 1500000000ull        // ... for this long
@@ -1553,11 +2426,23 @@ static bool handoff_on(void) {
 // one guest: the one running it (while it fights, or until another is OWNER_MARGIN m nearer, at most every
 // OWNER_HOLD_NS), else the nearest world guest that has it loaded. A switch between two guests happens here directly.
 // Returns that guest's id (-1: none has it loaded). With two players it is always the partner.
+// (HANDFAIL, 2026-12-01, 3-player session) A guest that was handed this enemy and sent no position for it (its copy
+// stayed dormant: life 1/1, never woken) is not handed it again for HANDFAIL_NS. Before, the host retried every ~30 s
+// and each try made the other copies drop the enemy for a moment. SAVAGEWIND_COOP_HANDFAIL=0: off.
+#define HANDFAIL_NS 120000000000ull
+static bool handfail_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_HANDFAIL", &c);
+}
+static bool hand_failed(const struct Enemy *e, int g, uint64_t now) {
+    return handfail_on() && g > 0 && e->fail_pid == g && now < e->fail_until;
+}
 static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int best = -1, cur = e->guest_runs ? e->owner_pid : e->cand_pid;
     float bd = 1e30f, cd = 1e30f;
     for (int g = 1; g < 8; g++) {
         if (!(worlds & (1u << g))) continue;
+        if (hand_failed(e, g, now) && !(e->guest_runs && g == e->owner_pid)) continue;
         uint32_t fl = 0;
         double fage = 99, rage = 99;
         if (!coop_net_enemy_flags_of(g, e->hash, &fl, &fage) || fage >= 3.0 || !(fl & COOP_ENEMY_LOADED)) continue;
@@ -1587,6 +2472,24 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     return want;
 }
 static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
+    // (108, BUG #3) A paired Stal head is run by whoever runs its body while that body is loaded here. Before, a loose
+    // skull used to be handed to the nearer player on its own and froze on the other side while its body tried to
+    // CatchHead/Unite with it.
+    if (stalsync2_on() && stal_head_name(e->name) && !e->spawned) {
+        struct Enemy *b = stal_head_carrier(c, e, now);  // (108) cross-head Unite: the body actually carrying it
+        if (!b) b = stal_head_body(e->hash);
+        if (b && b->actor && enemy_alive(b)) {
+            if (coop_net_is_host()) {
+                if (e->guest_runs != b->guest_runs) e->owner_ns = now;
+                e->guest_runs = b->guest_runs;
+                e->mine = !b->guest_runs;
+                if (b->guest_runs && b->owner_pid > 0) e->owner_pid = b->owner_pid;
+            } else {
+                e->mine = b->mine;
+            }
+            return;
+        }
+    }
     uint32_t flags = 0;
     double age = 99;
     // (58) the guest weighed against us: the partner, or with more world guests the one enemy_pick_guest names
@@ -1632,13 +2535,44 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     if (!handoff_on() || !got || rage > 1.0 || !(rs.flags & COOP_FLAG_IN_WORLD) ||
         !(heard_long && (flags & COOP_ENEMY_LOADED))) {
         e->guest_runs = false;  // (the guest is not there, or does not have it loaded)
+    } else if (hand_failed(e, gid, now) && !e->guest_runs) {
+        // (HANDFAIL: this guest's copy could not run it last time: the host keeps it)
     } else if (now >= e->no_handoff_until) {
         // (only enemies with a physics body: a dormant one - a Chuchu still underground: life 1, no AS, no body -
         // has no position to send, and changed hands every 3 s in a soak run)
         float dh = actor_dist(e->actor, me, p), dg = actor_dist(e->actor, rs.pos, p);
         bool body = enemy_body(e->actor) != 0;
+        // (STALSYNC2) Lock Stal body ownership during assembly/emergence/knockdown transitions (Appear*, BlownOff*,
+        // CatchArm*, CatchHead*, PreUnite*, Unite*, NoHead*, Down*, Die*) so ownership never flips mid-transition.
+        bool stal_lock = false;
+        if (stalsync2_on() && stal_body_name(e->name)) {
+            char las[64] = "", ras[32] = "";
+            float sq[3], sr[4];
+            double sqage = 99;
+            player_as_name(c, e->actor, las, sizeof las);
+            if (!(coop_net_remote_enemy_pos(e->hash, sq, sr, &sqage, ras, sizeof ras) && sqage < ENEMY_FOLLOW_MAX_AGE))
+                ras[0] = 0;
+            if (stal_busy_as(las) || stal_busy_as(ras)) stal_lock = true;
+            // (STALWAIT, 2026-12-03, probe_stalpad: the guest's hit on the host's skeleton moved it to the guest's game
+            // at once - aggro / FIGHTSWAP - before the host's game had knocked it apart; the guest's take-over only
+            // replayed a flinch (SmallDamage), so the hit never broke it: "p2 can't kill the skeletons") A hit by the
+            // player who does not run it holds its owner STALWAIT_NS, so the runner's game knocks it apart first (its
+            // BlownOff/Unite AS then keeps the lock until it is together again; after that aggro moves it as before).
+            // SAVAGEWIND_COOP_STALWAIT=0: off.
+            static int stalwait_c = -1;
+            uint64_t other_hit = e->guest_runs ? e->hurt_ns : e->peer_hit_ns;
+            if (stalknock_on() && other_hit && now - other_hit < STALWAIT_NS &&
+                env_on("SAVAGEWIND_COOP_STALWAIT", &stalwait_c)) {
+                if (!stal_lock && now - e->stalwait_said_ns > 3000000000ull) {
+                    e->stalwait_said_ns = now;
+                    LOG("[coop] enemy %s %u: hit by the player who does not run it: stays with the %s while that game "
+                        "knocks it apart\n", e->name, e->hash, e->guest_runs ? "guest" : "host");
+                }
+                stal_lock = true;
+            }
+        }
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
-        if (aggro_on()) {
+        if (!stal_lock && aggro_on()) {
             // Combat (2026-11-14): the enemy fights whoever hit it last (within AGGRO_NS, hitter within
             // AGGRO_RANGE); otherwise the distance rule. The game's enemy AI only knows its own game's Link, so
             // "who runs it" IS "whom it attacks": before this, a camp fought by both players was run by the host
@@ -1674,7 +2608,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // FIGHTSWAP_NS - at most once per FIGHTSWAP_HOLD_NS. Its own AI there then fights the nearest Link (the
         // take-over wakes it as for any hand-over). SAVAGEWIND_COOP_FIGHTSWAP=0: off (BATTLE_HOLD as before).
         static int fightswap_c = -1;
-        if (want < 0 && fighting && env_on("SAVAGEWIND_COOP_FIGHTSWAP", &fightswap_c)) {
+        if (!stal_lock && want < 0 && fighting && env_on("SAVAGEWIND_COOP_FIGHTSWAP", &fightswap_c)) {
             float own = e->guest_runs ? dg : dh, other = e->guest_runs ? dh : dg;
             if (!(other < FIGHTSWAP_NEAR && other + FIGHTSWAP_MARGIN < own) || (!e->guest_runs && !body)) {
                 e->swap_ns = 0;
@@ -1687,8 +2621,22 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                     e->name, e->hash, e->guest_runs ? "guest" : "host", other, own);
             }
         }
-        if (want < 0 && !fighting && now - e->owner_ns > OWNER_HOLD_NS) {
-            if (!e->guest_runs && dg + OWNER_MARGIN < dh && body) e->guest_runs = true, e->aggro_handoff = false;
+        if (!stal_lock && want < 0 && !fighting && now - e->owner_ns > OWNER_HOLD_NS) {
+            // (CHUCHU/STALNIGHT) If our copy is still underground while the guest walked into its trigger radius,
+            // hand it to the guest so the guest sends its awake position and chuchu_rise/stal_rise can wake ours.
+            bool chuchu_buried_guest = chuchu_on() && chuchu_name(e->name) && !body && dg < 16.0f;
+            bool stal_buried_guest = stalnight_on() && stal_body_name(e->name) && !body && dg < 20.0f;
+            // (DORMANTHAND, 2026-12-02, 3-player split playtest) A camp the host's game has not set up yet (life 1, no
+            // body: the host is far) while a guest stands at it: the host kept it, so the guest's set-up copy followed
+            // a host copy that sends no position (frozen, then its own AI: an enemy only that guest saw, and kills
+            // there did not reach the host's copy). The nearer guest runs it, so its game sends where it is.
+            // SAVAGEWIND_COOP_DORMANTHAND=0: off.
+            static int dhand_c = -1;
+            bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) && !strstr(e->name, "_Bone") &&
+                                 e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
+                                 env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
+            if (!e->guest_runs && dg + OWNER_MARGIN < dh && (body || chuchu_buried_guest || stal_buried_guest || dormant_guest))
+                e->guest_runs = true, e->aggro_handoff = false;
             else if (e->guest_runs && dh + OWNER_MARGIN < dg) e->guest_runs = false;
         }
     }
@@ -1698,8 +2646,14 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     double gage = 99;
     if (was && e->guest_runs && now - e->owner_ns > 2000000000ull &&  // (was: owner_ns is this hand-over's time)
         !(coop_net_remote_enemy_pos(e->hash, gp, gr, &gage, NULL, 0) && gage < ENEMY_FOLLOW_MAX_AGE)) {
+        int failed = multi ? e->owner_pid : gid;
         e->guest_runs = false;
         e->no_handoff_until = now + 30000000000ull;
+        if (handfail_on() && failed > 0) {
+            e->fail_pid = (int8_t)failed, e->fail_until = now + HANDFAIL_NS;
+            LOG("[coop] enemy %s %u: player %d sent no position after the hand-over: not handed to it again for %d s\n",
+                e->name, e->hash, failed, (int)(HANDFAIL_NS / 1000000000ull));
+        }
     }
     // Asleep after a hit (2026-11-14): the guest's copy of an enemy was frozen since it loaded; when a hit hands it
     // over, its own AI sometimes stays asleep (AS Hide) and ignores even further sword hits (2 of 4 runs of

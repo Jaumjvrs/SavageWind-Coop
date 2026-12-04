@@ -1,5 +1,254 @@
 # Savage Wind Co-op - changelog
 
+## 0.3.5 (2026-12-03)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.5** (co-op protocol 111; it does not connect to
+0.3.4). The first launch rebuilds the co-op files once (about 9 minutes).
+
+#### Fixed
+- **Split screen: one controller moved two players.** Apps like DSX or DS4Windows show a PlayStation controller a
+  second time as an Xbox controller; that copy is now ignored while the real one is connected. Each player needs their
+  own controller.
+- **Partners' tunic colour** shows again (online and split screen).
+- **Zelda's hair** sits on her head on other players' screens.
+- **Caps** (Hero's Cap, Cap of the Sky and other long caps) hang down on other players' screens instead of sticking up.
+- **3-player map:** names of players standing together no longer overlap.
+- **Lynels (GitHub #23):** the Ploymus Mountain and Coliseum Ruins Lynels are the same Lynel for everyone (at the
+  Coliseum, the host's Lynel is used).
+- **Two players opening the same chest at once** no longer freezes one of them.
+- **Leave co-op, then join again** works without restarting the game.
+- **Goddess Statue:** your partner's heart/stamina choice no longer picks one for you.
+- **Meeting Sidon and the Test of Strength intro** are each player's own, so nobody gets stuck waiting.
+- **Skeletons (Stalkoblins):** hitting one knocks it apart on both screens, its skull comes off and goes back on for
+  both players, either player can break a skull lying on the ground with a melee weapon, and a broken skull takes its
+  body with it everywhere. A partner's skeleton no longer stays stuck underground with only its skull showing.
+- **Chests:** opening a chest your partner already opened no longer gets you stuck in the chest scene.
+- **Sleeping with the rest vote:** when everyone agrees, the other players are teleported next to the one who slept;
+  when the vote fails, an inn stay's rupees are given back.
+- **Enemies missing after a partner restarted their game** (night skeletons, random spawns): fixed.
+
+#### New
+- **Options > Co-op "Shared cutscenes"** (host): On or Off.
+- **Options > Co-op "Player damage"** (host): turn friendly damage off.
+- **HUD size in the Co-op menu (GitHub #10):** Options > Co-op > Your player now has "HUD size" and a size for
+  each HUD part (hearts, stamina, minimap, d-pad & abilities, sensors & weather, action prompts). Each split-screen
+  player sets their own. The same settings are also under Options > Gameplay.
+
+#### Known problems
+- **Skeletons** are better but not perfect: in fast fights a hit or a skull can still be a moment out of step between
+  the two screens, and arrows or bombs on a skull lying on the ground only count for one of the players.
+
+## 0.3.4 (2026-12-02)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.4** (co-op protocol 110; it does not connect to
+0.3.3). The first launch rebuilds the co-op files once (about 9 minutes).
+
+#### Fixed
+- **Rupees running away to 999,999** with "Share rupees" on: each partner's change was counted again and sent back.
+- **A Korok found under a rock now appears for a partner who is close**, not only for the finder.
+- **Rest vote when the guest rests** (bed or campfire): the guest's clock is no longer pulled back during the rest.
+  Not tested yet with real players: if no vote shows, please send the guest's log.
+- **Partner hair:** a partner's hair now looks the same on your screen as on theirs (Link's looked dark blue-grey).
+- **Partner arrow:** a partner you can see gets the arrow over their head (with the distance when far); the edge arrow
+  is only for partners off screen.
+- **Minimap:** the partner's arrow sits next to yours instead of on top, and far partners stay inside the circle
+  without flickering.
+- **Small animals and birds** are left to each game (syncing them made them pop in and out). Bigger animals are still
+  shared, for hunting.
+- **Each character's hair and clothes** no longer swap between characters, and Zelda's paraglider shows on her figure.
+
+#### New
+- **Partner hit feedback:** when your partner hits an enemy you see the hit sparks and hear it.
+- **Idle animations:** your partner's figure plays the same idle movements they do.
+- **Options > Co-op "Apply look":** restarts the game in place with the new look; co-op partners reconnect by themselves.
+- **3+ players:** enemies changing hands between players no longer twitch.
+
+## 0.3.3 (2026-12-01)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.3** (co-op protocol 109; it does not connect to 0.3.2b).
+
+#### New
+- **Each player can be their own character.** With character mods installed (e.g. Linkle and Zelda's Ballad), Options >
+  Co-op > "Your look" picks one per player: one can be Linkle while the other is Zelda, online or in split screen. Each
+  look keeps its own model, palette, animations and voice, and the other players hear and see the right character.
+- **Teleport to your partner (#21):** a menu button and holding both stick clicks (L3+R3) for 1.5 s take you next to a
+  co-op partner. It refuses when you are already next to each other and during a short cooldown.
+- **Player outline (#19):** Options > Co-op > "Player outline" draws a coloured outline around the other players (off,
+  only when hidden, or always) with a thickness setting.
+- **More arrow and name options (#19):** partner arrow outline colour, how far the arrow sits from the screen centre, a
+  small arrow over a visible partner's head, and sizes for the nameplate and the arrow.
+
+#### Fixed
+- **Zelda crashing the game when wearing armor:** the character's armor model needs more room than the game reserved for
+  it; the co-op setup now grows those entries.
+- **Skeletons (Stalkoblins and night Stals):** a partner's hit on a loose head now lands, a head one player kills is
+  removed on the other's screen, and a dismantled skeleton's body reassembles correctly.
+- **Guardian near the plateau:** it no longer switches its aim between the two players while charging, so its beam can
+  fire.
+- **King Rhoam's quest talks are personal:** one player talking to him no longer starts the same conversation for the
+  other player at a different routine step. His appearance/paraglider moment stays shared.
+- **A chest raised with Cryonis no longer flies away** on the other player's screen (it is followed gently instead).
+
+
+## 0.3.2b (2026-11-30)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.2b** (co-op protocol 108; it does not connect to 0.3.2).
+
+#### Fixed
+- **Downed Link no longer floats:** when a partner is downed, their body now stays on the ground instead of freezing in the
+  air. Knockback deaths keep their physics ("ragdoll") pose, which follows slopes; other deaths are laid flat. The
+  partner's figure also drops down with the body pose (a clean flat pose on the partner's screen is still being polished).
+- **Revive countdown no longer covers the FPS counter:** the top-right downed timer moves below the performance overlay.
+- **Live pause inventory:** items, cooked dishes and rupees a partner sends now appear immediately in your open pause
+  inventory (grids, category tabs, page dots and item description), not only after you close it.
+- **Cooked dishes are shared** with Shared inventory: a meal you cook or eat now also appears/disappears in your partner's
+  pouch (and the "Give a dish" button still hands one over exactly once).
+- **New "Share rupees" option** (Options > Co-op, requires Shared inventory): rupees you pick up or spend are applied to
+  everyone; the rupee counter animates. The host decides.
+- **Thrown weapons and items tumble on both screens:** a thrown object's rotation and spin are now sent, so it no longer
+  glides stiffly for the partner. A weapon that shatters in flight disappears there much sooner.
+- **Shared inventory stability:** pausing for a while, loading a save or joining no longer re-sends the whole inventory and
+  no longer brings back items that were already used.
+- **Night skeletons (Stalkoblins):** the partner's night packs no longer double up between 60 and 100 m; a guest's still
+  buried Stal is removed before it rises and throws rocks; a detached skull is always run by whoever moves its body, so it
+  no longer freezes; dismantled followers come back in under a second (looking dismantled, not rising out of the ground
+  headless); and a hit no longer replays while a skeleton reassembles its arm.
+- **Chuchus:** a buried Chuchu killed for good no longer pops up again from its old spot.
+- **Shrine pit and reload while downed:** falling into a shrine's bottomless pit is no longer a revivable downed state;
+  loading a save while downed revives you properly; and a manual load no longer re-shares the save's old quest flags.
+
+## 0.3.2 (2026-11-30)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.2** (co-op protocol 107; it does not connect to 0.3.1).
+
+#### New
+- **Normalize quiet mics (on by default):** new **Normalize quiet mics** toggle under Options > Co-op > Voice chat applies
+  automatic gain control (AGC) and gentle compression to boost quiet microphones without amplifying background room noise.
+- **Host-controlled universal Voice range:** **Voice range** (15 m / 30 m / 60 m / Everywhere) is now set by the host and
+  synced to everyone in the room (guests see the host's setting read-only).
+- **Campfire / bed rest vote:** new host option under Options > Co-op > **Campfire / bed rest**:
+  - **Vote (all players)** (default): when a player sits at a campfire or rests at an inn, partners get a 15-second
+    **Hold D-Pad Down** prompt to agree before the clock advances together.
+  - **Host only**: only the host can advance time at campfires or beds.
+- **Shared inventory & Shared progression improvements:**
+  - **Initial reconciliation:** joining a room or turning Shared inventory / Shared progression on now merges existing
+    items, Korok Seeds, Spirit Orbs, Heart Containers, Stamina Vessels, shrines and towers to the higher count across
+    players (never lowering anyone's pouch or progress).
+  - **Live stackable updates while paused:** stackable items shared by a partner now update live even while your pause
+    menu is open, and new pickups no longer bounce back to 0.
+  - **Pickup popup:** items received through Shared inventory now show the game's right-side pickup toast notification
+    (without spamming during initial bulk sync).
+
+- **Click-to-copy Room code (GitHub #12):** both host and guest can now click (or press A on) **Room code** or the
+  lobby status row in Options > Co-op and Settings > Co-op to copy the room code to the clipboard.
+- **SWMM+ seamless mod integration (GitHub #15):** co-op automatically detects mods deployed by **SWMM+**
+  (`Revivedx/SWMMPlus`) alongside Savage Wind's own Mods tab, lists them under **Settings > Mods > From SWMM+**
+  with a **Load SWMM+'s mods** toggle, hides the raw `SAVAGEWIND_ROMFS_OVERLAY Active` banner for the co-op overlay,
+  and accepts direct launches from SWMM+ on both Windows and Linux.
+- **Linux full feature parity (UPnP, LAN address, split-screen shader cache & resources):**
+  - Automatic router port forwarding (**UPnP**), public IP copy, CGNAT warning, and **Same Wi-Fi address** copy now
+    work on Linux as well as Windows (`SAVAGEWIND_COOP_LINUX_UPNP=0` off switch).
+  - Split-screen Players 2–4 now seed their Vulkan shader cache from Player 1's `cache/` on first boot on both Windows
+    and Linux (`SAVAGEWIND_COOP_SPLITCACHE=0` off switch).
+  - Linux resource lookup and `play_coop.sh` now find fonts, colour LUTs, `vk_pipelines.seed` and UI art across
+    source, `.tar.gz`, and AppImage layouts.
+
+#### Fixed
+- **Non-AVX2 CPU startup check (`gamelib-compat.id`):** Windows launchers now accept Savage Wind 0.7.0's compatibility
+  game library (`a93ac3586d17e1bf`, built on CPUs without AVX2/FMA/BMI2) in addition to the standard AVX2 library.
+- **Setup crash on `oead.U32` (`astree_tables.py`):** fixed `TypeError: unhashable type: 'oead.U32'` during first-time
+  co-op overlay setup on some game dumps / mods.
+- **Linux & SteamOS split-screen black screen (GitHub #14):** split-screen guests on Linux now show the boot splash
+  immediately in a properly sized pane instead of a black screen while loading, and forward `STEAM_GAME` /
+  `_STEAM_GAME` onto the split container window for Gamescope.
+- **Cooking pot ingredient duplication (GitHub #13):** holding and dropping ingredients into a cooking pot no longer
+  duplicates them on your partner's screen.
+- **Mixed `Mod look` + `Link` skin, animation, hair cloth & unarmed draw (GitHub #16):** isolated per-look textures,
+  `Player_Animation` resources, and hair cloth so one player using a character mod (e.g. Linkle) and another using
+  vanilla Link no longer cross-contaminate skin/hair/animations, and fixed unarmed weapon-draw arm pose.
+- **Night skeletons & Stalnox parts:** fixed Stalnox and Stal skeleton head/part pairing and cleanup so detached heads
+  and parts stay in step on both screens.
+- **Yiga ambush sync & teleport snap:** Yiga ambushes no longer spawn duplicates across players, and teleporting Yiga
+  enemies snap cleanly to their arrival spot instead of sliding across the ground.
+- **Partner enemy hit feedback:** hits landed by your partner on enemies now play hit sparks and impact sound on your
+  screen too.
+- **Thrown weapons:** smoother thrown-weapon flight on the partner's screen, and normal melee swings no longer trigger
+  false dropped-weapon copies.
+- **Bombable rocks, cracked walls & wooden crates:** bombable rock walls and smashable wooden crates now break reliably
+  in sync on both screens.
+- **Shrine moving hazards & rolling Korok rocks:** shrine moving hazards (spikes, pendulums, platforms) no longer
+  ping-pong between host and guest, and rolling Korok boulders stay calm and synced.
+- **Shrine exit cutscene:** leaving a shrine no longer replays the shrine entrance/exit cutscene unnecessarily.
+- **Enemy camp chests:** extended enemy camp skull/camp chest (`TBox_Field_Enemy`) sharing range to 120 m, and far camp
+  chests no longer stay locked for a partner after the camp is cleared.
+- **Downed & revive animations:** downed players now lie in a proper collapsed pose and stand up smoothly when revived.
+- **Safe partner respawn:** respawning at a partner's location now uses physics raycasts to pick clear ground so you no
+  longer spawn clipped inside rocks or walls.
+- **Undyeable armor tunic tint:** co-op tunic colour on undyeable outfits (such as the Tunic of the Wild / Hero sets)
+  now applies a subtle cloth-only tint without tinting skin or faces.
+- **Butterfly & insect flight:** synced butterflies and insects now glide smoothly instead of jittering.
+
+#### Added but not tested much (feedback welcome)
+- **Normalize quiet mics:** tested with synthetic quiet/loud audio in two-instance runs on one PC; real-world
+  microphones and noisy rooms over the internet have not been play-tested yet.
+- **Campfire / bed rest vote:** tested with campfires on one PC; inns, 3+ player votes, and cancelling mid-fade have not
+  been heavily play-tested.
+- **Shared inventory reconciliation & live pause updates:** tested in two-player runs on one PC; long multi-hour sessions
+  with full weapon pouches or 3+ players have not been play-tested yet.
+- **Linux:** verified in Linux containers (full build, unit tests, UPnP/LAN mock router test, split-screen boot splash);
+  real Linux desktop / Steam Deck hardware / Gamescope remain untested.
+
+## 0.3.1 (2026-11-29)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.1** (co-op protocol 106; it does not connect to 0.3.0).
+
+#### New
+- **Revive window (solo) & revive HUD polish:**
+  - Fourth host choice under Options > Co-op > **When a player dies**: **Revive window (solo)** — 30 s revive window, and
+    if time runs out or the death can't be revived, **only that player gets Game Over** while everyone else keeps playing.
+  - Overhead **`[A] Revive`** badge with a green circular progress ring while holding A to revive a downed partner.
+  - Optional corner countdown HUD (**Revive countdown**: Top right [default] / Top left / Off) showing remaining revive time.
+  - Optional off-screen directional indicator (**Partner arrow**: Off [default] / When downed / Always) pointing toward
+    your partner when they are off screen.
+- **Respawn after Game Over (GitHub #8):** new host choice under Options > Co-op > **Respawn after Game Over**
+  (**Partner's location** [default] / **Death location** / **Last save point**).
+- **Optional Shared progression & Shared inventory (GitHub #9, both Off by default):**
+  - **Shared progression** (host's choice): shares Heart Container and Stamina Vessel upgrades (including Spirit Orb use)
+    and lets shrine, tower and Divine Beast progress sync across the whole map, not only when nearby.
+  - **Shared inventory** (host's choice): when one player picks up or uses materials, roasted/frozen food, arrows, Spirit
+    Orbs, Korok Seeds, weapons, shields, bows or armor, everyone gets the same change. Cooked meals still use **Give a
+    dish**; weapon durability and items already in your pouch before joining are not merged.
+- **HUD Size up to 200% & per-element HUD scaling (GitHub #10):** overall **HUD Size** in Options > Graphics now goes up
+  to **200%**, and you can scale **Hearts**, **Stamina**, **Minimap**, **D-pad**, **Sensors** and **Prompts**
+  individually from **50% to 200%** (per-player in split screen).
+
+#### Fixed
+- **DLSS, Frame Generation, XeSS, FSR 3.1 & OptiScaler (GitHub #11):** Co-op now automatically finds NVIDIA DLSS Super
+  Resolution & Frame Generation (`nvngx_dlss.dll`, `nvngx_dlssg.dll`), AMD FSR 3.1/4, Intel XeSS (`libxess.dll`), and
+  OptiScaler from your main `Savage Wind` folder (instead of greying them out because Co-op runs from `Co-op\`).
+- **Sheikah Tower activation crash:** fixed the host crash during long Sheikah Tower scenes (`Demo025_*`) when a partner
+  was nearby, and fixed a thread-safety lock around voice microphone settings.
+- **Chuchus synced:** all 12 Chuchu types now stay in step between players — buried ambush Chuchus rise together on both
+  screens, guest-triggered ambushes hand over cleanly, and duplicate ambient Chuchus no longer spawn near the host.
+- **Night skeletons (Stalkoblins/Stalmoblins/Stalizalfos):** runtime night skeleton packs now spawn properly on the
+  guest, keep their heads paired with their bodies, sync head damage both ways, and clean up cleanly when defeated.
+- **Putting away a Remote Bomb (GitHub #3):** cancelling/putting away a bomb (`L` then `B`) no longer triggers a fake
+  explosion on your partner's screen.
+- **Items & Koroks shared while in a menu (GitHub #2):** items or Korok Seeds picked up by a nearby partner while your
+  inventory or pause menu is open are now queued and granted as soon as you close the menu.
+- **Thrown weapons:** thrown weapons now fly much closer to where they really land on the other screen (about 1 m typical
+  offset before settling to the exact spot).
+- **Game Over Continue reload & past-save desync:** clicking Continue after a Game Over now waits until Link is alive
+  before reuniting you with your partner (so you no longer get stuck or miss a second revive), and if reloading an older
+  save rolls back shrines, towers or Koroks earned in the current session, co-op automatically restores them.
+
+#### Added but not tested much (feedback welcome)
+- **Shared progression & Shared inventory:** tested in two-player runs on one PC; long real sessions with full pouches or
+  3+ players have not been play-tested yet.
+- **Revive window (solo) & Respawn after Game Over:** tested with enemy deaths and Continue reloads on one PC; drowning,
+  lava and abyss deaths in solo mode were code-reviewed rather than played live.
+- **Voice chat, Mods & Linux:** same notes as 0.3.0 (Linux package not yet rebuilt for 0.3.1).
+
 ## 0.3.0 (2026-11-29)
 
 **Needs Savage Wind 0.7.0-beta.1.** Update Savage Wind first: this version does not start on 0.6.0, and 0.2.0 does

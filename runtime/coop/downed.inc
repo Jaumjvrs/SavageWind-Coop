@@ -38,10 +38,15 @@ static struct {
     bool forced;      // a partner's DIE killed us: no window, no DIE back
     bool revived;     // a REVIVE for us came in
     bool fall_played; // (REVIVE_COMBAT) played "Dead" once if hit-reaction AS left Link upright
-    struct { bool on; uint64_t until_ns, hold_ns; } other[COOP_MAX_PLAYERS];  // downed partners (their DOWNED)
+    uint64_t dead_anim_ns;  // (2026-11-30, DOWNED_ANIM) last time we enforced Dead AS while downed
+    uint64_t standup_until_ns;  // (DOWNED_ANIM) when DamageLStand finishes and we switch PlayerRoot to Wait
+    bool standup_pending;       // (DOWNED_ANIM) waiting for standup_until_ns before A_ROOT_CHANGE_CHILD(Wait)
+    bool standup_logged;
+    struct { bool on, near; uint64_t until_ns, hold_ns, on_ns; } other[COOP_MAX_PLAYERS];  // downed partners (their DOWNED)
     int dev_mode;     // `coop downed mode <n>` (dev): -1 none
+    int dev_respawn;  // `coop downed respawn <n>` (dev): -1 none
     int logs;
-} dn = {.dev_mode = -1};
+} dn = {.dev_mode = -1, .dev_respawn = -1};
 
 static bool downed_on(void) {
     static int on = -1;
@@ -56,25 +61,72 @@ static bool revive_combat_on(void) {
     if (on < 0) on = look_on("SAVAGEWIND_COOP_REVIVE_COMBAT");
     return on;
 }
+// (2026-11-30, DOWNED_ANIM) Clean grounded collapse (Dead + FaceDead without 350 ms Fall/Damage hang, re-asserted if
+// AS drifts) and stand-up animation (DamageLStand + FaceDamageLStand -> CoopStandup on partner) on revive.
+// SAVAGEWIND_COOP_DOWNED_ANIM=0: off (old 350 ms Dead fallback + instant Wait pop on revive).
+static bool downed_anim_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_DOWNED_ANIM", &on);
+}
 static bool dn_unrevivable_as(const char *as) {
     if (!revive_combat_on()) return !starts(as, "Dead");
     return strstr(as, "SwimDead") || strstr(as, "MasterSword") || strstr(as, "Lava") || strstr(as, "Magma") ||
            strstr(as, "Abyss") || strstr(as, "Bottomless");
 }
+static int respawn_mode(void) {
+    if (dn.dev_respawn >= 0 && dn.dev_respawn < COOP_RESPAWN_MODES)
+        g_settings.coop_respawn = dn.dev_respawn, dn.dev_respawn = -1;
+    coop_net_set_respawn(g_settings.coop_respawn);
+    if (!coop_net_on()) return COOP_RESPAWN_PARTNER;
+    int m = coop_net_respawn();
+    return m >= 0 && m < COOP_RESPAWN_MODES ? m : COOP_RESPAWN_PARTNER;
+}
 static int downed_mode(void) {
     if (dn.dev_mode >= 0 && dn.dev_mode < COOP_REVIVE_MODES) g_settings.coop_revive = dn.dev_mode, dn.dev_mode = -1;
     coop_net_set_revive(g_settings.coop_revive);  // (what we send when hosting)
+    respawn_mode();  // (keep host's coop_respawn synced to guests every frame)
     if (!downed_on() || !coop_net_on()) return COOP_REVIVE_OFF;
     int m = coop_net_revive();
     return m > 0 && m < COOP_REVIVE_MODES ? m : COOP_REVIVE_OFF;
 }
 // (avatar.inc) while we lie downed the world stays ours: no "dead, hide the avatar" and no move to the partner
 static bool downed_active(void) { return dn.phase == DN_DOWN || dn.phase == DN_UP; }
+static bool downed_is_alive(void) { return dn.phase == DN_ALIVE; }
+// (ragdoll.inc) our Link lies in the revive window: its Havok ragdoll (when it has one) keeps being streamed
+static bool downed_is_down(void) { return dn.phase == DN_DOWN; }
+static bool dn_solo_mode(int mode) { return mode == COOP_REVIVE_WINDOW_SOLO; }
 // (looks.inc) seconds left to revive player pid (0: not downed)
-static int downed_tag_secs(int pid) {
-    if (pid < 0 || pid >= COOP_MAX_PLAYERS || !dn.other[pid].on) return 0;
+static float downed_partner_secs(int pid) {
+    if (pid < 0 || pid >= COOP_MAX_PLAYERS || !dn.other[pid].on) return 0.0f;
     uint64_t now = plat_now_ns();
-    return now < dn.other[pid].until_ns ? (int)((dn.other[pid].until_ns - now) / 1000000000ull) + 1 : 0;
+    if (now >= dn.other[pid].until_ns) return 0.0f;
+    return (float)(dn.other[pid].until_ns - now) / 1000000000.0f;
+}
+static int downed_tag_secs(int pid) {
+    float s = downed_partner_secs(pid);
+    return s > 0.0f ? (int)ceilf(s) : 0;
+}
+static bool downed_partner_near(int pid) {
+    return pid >= 0 && pid < COOP_MAX_PLAYERS && dn.other[pid].on && dn.other[pid].near;
+}
+// (108) partner pid is down (and we know since when): avatar.inc holds its lying pose after the first 0.85 s
+static bool downed_partner_down_ns(int pid, uint64_t *since) {
+    if (pid < 0 || pid >= COOP_MAX_PLAYERS || !dn.other[pid].on || !dn.other[pid].on_ns) return false;
+    if (since) *since = dn.other[pid].on_ns;
+    return true;
+}
+static float downed_partner_progress(int pid) {
+    if (pid < 0 || pid >= COOP_MAX_PLAYERS || !dn.other[pid].on || !dn.other[pid].hold_ns) return 0.0f;
+    uint64_t now = plat_now_ns();
+    if (now <= dn.other[pid].hold_ns) return 0.0f;
+    float p = (float)(now - dn.other[pid].hold_ns) / (float)REVIVE_HOLD_NS;
+    return p > 1.0f ? 1.0f : p;
+}
+static float downed_self_secs(void) {
+    if (dn.phase != DN_DOWN) return 0.0f;
+    uint64_t now = plat_now_ns(), end = dn.down_ns + (uint64_t)DOWNED_SECONDS * 1000000000ull;
+    if (now >= end) return 0.0f;
+    return (float)(end - now) / 1000000000.0f;
 }
 
 static uint64_t dn_pa(void) {
@@ -109,6 +161,21 @@ static void dn_send(uint8_t what, uint8_t target, uint8_t seconds) {
     bool ok = coop_net_send_event(COOP_EV_REVIVE, &e, sizeof e);
     static const char *const k[] = {"", "downed", "up", "revive", "die"};
     LOG("[coop] downed: sent %s%s\n", k[what <= 4 ? what : 0], ok ? "" : " (no partner to send it to)");
+}
+// (2026-11-30, DOWNED_GROUND) A downed Link can end up frozen ~0.5 m above the ground on the final frame of the
+// death clip (Nml_Die) or of a knockback pose. A Havok ragdoll (SlippingDown*, DeadRagdoll) must be left alone: its
+// bones are streamed and it lies on the slope. Everything else is replaced after the fall by DamageLStand, whose
+// frame 0 is Link lying flat face-down; the frame is held at 0 until the revive releases it. SAVAGEWIND_COOP_DOWNED_GROUND=0.
+static bool downed_ground_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_DOWNED_GROUND", &on);
+}
+static bool dn_ragdoll_as(const char *as) { return !strcmp(as, "DeadRagdoll") || starts(as, "SlippingDown"); }
+static void dn_hold_lying(Cpu *c, uint64_t actor) {
+    uint64_t rec = as_layer_rec(actor, 0, 0), tm = rec ? as_layer_time(c, rec) : 0;
+    if (!tm) return;
+    STF(tm + 4, 0.0f);
+    STF(tm + 8, 0.0f);
 }
 
 // The AI that holds PlayerDead (PlayerRoot): PlayerDead (owner +8 == the player, a vtable slot == its enter_) from a walk
@@ -188,18 +255,37 @@ static void dn_game_over(Cpu *c, uint64_t pa, uint64_t mgr, const char *why) {
     ST8(mgr + 0x1d12b, 0);
     dn_call(c, A_REQ_GAMEOVER, pa, 0, 0);
     dn.phase = DN_DEAD;
+    revive_died(plat_now_ns());  // arm post-reload teleport back to partner (resets since_ns)
     LOG("[coop] downed: Game Over (%s)\n", why);
 }
 static void dn_stand_up(Cpu *c, uint64_t pa, uint64_t mgr) {
     uint64_t root = dn_find_root(pa);
-    if (!root) { dn_send(COOP_REVIVE_EV_DIE, 0, 0); dn_game_over(c, pa, mgr, "could not get Link up"); return; }
+    if (!root) {
+        dn_send(dn_solo_mode(downed_mode()) ? COOP_REVIVE_EV_UP : COOP_REVIVE_EV_DIE, 0, 0);
+        dn_game_over(c, pa, mgr, "could not get Link up");
+        return;
+    }
     dn_call(c, A_SET_LIFE, player_info_ptr(), REVIVE_LIFE, 0);
     dn_call(c, A_HUD_HEARTS_FX, 0, 0, 0);
-    dn_call(c, A_ROOT_CHANGE_CHILD, root, STR_WAIT_JP, 0);
-    dn.phase = DN_UP, dn.up_until_ns = plat_now_ns() + STANDUP_GUARD_NS;
+    uint64_t now = plat_now_ns();
+    if (downed_anim_on()) {
+        // Play DamageLStand while still in PlayerDead so PlayerWait does not overwrite slot 0 on frame 1;
+        // switch PlayerRoot to Wait once the stand-up clip finishes (~0.85 s).
+        play_anim(c, pa, "DamageLStand", 0);
+        play_anim(c, pa, "FaceDamageLStand", 3);
+        dn.standup_until_ns = now + 850000000ull;
+        dn.standup_pending = true;
+        dn.standup_logged = false;
+    } else {
+        dn_call(c, A_ROOT_CHANGE_CHILD, root, STR_WAIT_JP, 0);
+        dn.standup_until_ns = 0;
+        dn.standup_pending = false;
+    }
+    dn.phase = DN_UP, dn.up_until_ns = now + STANDUP_GUARD_NS;
     revive.pending = false;  // (avatar.inc: no move to the partner, we never reloaded)
     dn_send(COOP_REVIVE_EV_UP, 0, 0);
-    LOG("[coop] downed: revived, life %d\n", (int)LD32(pa + 0x848));
+    LOG("[coop] downed: revived, life %d%s\n", (int)LD32(pa + 0x848),
+        downed_anim_on() ? " (playing DamageLStand)" : "");
 }
 
 // (gate.inc world_event_from) COOP_EV_REVIVE from player `origin`
@@ -210,19 +296,29 @@ static void downed_ev(const uint8_t *data, int len, int origin) {
     if (!coop_revive_ok(&e)) { LOG("[coop] downed: a bad revive event dropped\n"); return; }
     uint64_t now = plat_now_ns();
     if (e.what == COOP_REVIVE_EV_DOWNED) {
-        dn.other[origin].on = true, dn.other[origin].until_ns = now + e.seconds * 1000000000ull, dn.other[origin].hold_ns = 0;
+        dn.other[origin].on = true, dn.other[origin].near = false;
+        dn.other[origin].until_ns = now + e.seconds * 1000000000ull, dn.other[origin].hold_ns = 0;
+        dn.other[origin].on_ns = now;
         LOG("[coop] downed: player %d is down at %.1f %.1f %.1f (%d s to revive them: stand next to them, hold A)\n",
             origin, e.pos[0], e.pos[1], e.pos[2], e.seconds);
     } else if (e.what == COOP_REVIVE_EV_UP) {
-        dn.other[origin].on = false;
+        dn.other[origin].on = false, dn.other[origin].near = false, dn.other[origin].hold_ns = 0;
         LOG("[coop] downed: player %d is up again\n", origin);
     } else if (e.what == COOP_REVIVE_EV_REVIVE) {
         if (e.target != coop_net_my_id()) return;
         LOG("[coop] downed: player %d revives us%s\n", origin, dn.phase == DN_DOWN ? "" : " (we are not down: ignored)");
         if (dn.phase == DN_DOWN) dn.revived = true;
     } else if (e.what == COOP_REVIVE_EV_DIE) {
-        dn.other[origin].on = false;
-        if (downed_mode() == COOP_REVIVE_OFF) { LOG("[coop] downed: player %d died (no shared death here)\n", origin); return; }
+        if (!dn.other[origin].on) {  // (108) a DIE from a partner we do not know as down is stale (they reloaded)
+            LOG("[coop] downed: player %d's die is stale (not down here): ignored\n", origin);
+            return;
+        }
+        dn.other[origin].on = false, dn.other[origin].near = false, dn.other[origin].hold_ns = 0;
+        int m = downed_mode();
+        if (m == COOP_REVIVE_OFF || dn_solo_mode(m)) {
+            LOG("[coop] downed: player %d died (no shared death here)\n", origin);
+            return;
+        }
         LOG("[coop] downed: player %d died: we die too\n", origin);
         dn.die_pending_ns = now + 20000000000ull;
     }
@@ -232,13 +328,31 @@ static void downed_ev(const uint8_t *data, int len, int origin) {
 static void downed_frame(Cpu *c) {
     uint64_t now = plat_now_ns(), pa = dn_pa(), mgr = dn_mgr();
     int mode = downed_mode();
-    for (int p = 0; p < COOP_MAX_PLAYERS; p++)  // (a DOWNED whose time ran out long ago: forgotten)
-        if (dn.other[p].on && now > dn.other[p].until_ns + 10000000000ull) dn.other[p].on = false;
+    for (int p = 0; p < COOP_MAX_PLAYERS; p++) {  // (a DOWNED whose time ran out long ago: forgotten)
+        if (dn.other[p].on && now > dn.other[p].until_ns + 10000000000ull)
+            dn.other[p].on = false, dn.other[p].near = false, dn.other[p].hold_ns = 0;
+        if (dn.phase != DN_ALIVE) dn.other[p].near = false, dn.other[p].hold_ns = 0;
+    }
     if (!pa || !mgr) return;
     int life = (int)LD32(pa + 0x848);
     char as[64];
     as_name_slot(c, pa, 0, as, sizeof as);
     bool dead = life <= 0 && (strstr(as, "Dead") || starts(as, "Die") || !strcmp(dn_ev(mgr, NULL), "Demo006_0"));
+    bool pit = !strcmp(dn_ev(mgr, NULL), "Demo048_0");  // (108) a shrine's bottomless pit: no body to revive
+    {  // (2026-12-01, Reddit report: a Game Over whose Continue could not be pressed) diagnostic only: the Game Over
+       // screen (Demo006) has been up a long time: log the co-op death state once a minute so a player's log shows it
+        static uint64_t go_since_ns, go_logged_ns;
+        if (!strncmp(dn_ev(mgr, NULL), "Demo006_", 8)) {
+            if (!go_since_ns) go_since_ns = now, go_logged_ns = now;
+            if (now - go_since_ns > 60000000000ull && now - go_logged_ns >= 60000000000ull) {
+                go_logged_ns = now;
+                LOG("[coop] gameover: screen up %d s, life %d, mgr+0x1d12b=%d, dn.phase=%d, revive.pending=%d, mode %d, event %s\n",
+                    (int)((now - go_since_ns) / 1000000000ull), life, (int)LD8(mgr + 0x1d12b), (int)dn.phase, (int)revive.pending,
+                    mode, dn_ev(mgr, NULL));
+            }
+        } else
+            go_since_ns = 0;
+    }
     switch (dn.phase) {
     case DN_ALIVE:
         if (!dead) {
@@ -255,17 +369,19 @@ static void downed_frame(Cpu *c) {
             uint64_t pi = player_info_ptr();
             const float *me = (const float *)(uintptr_t)(pi + 0x88);
             bool a = (input_buttons_now() & 1ull) && local_in_world() && !framepace_in_event() && life > 0;
+            for (int p = 0; p < COOP_MAX_PLAYERS; p++) dn.other[p].near = false;
             for (int i = 0; i < rav_n; i++) {
                 const struct RemoteAv *ra = &rav[i];
                 int p = ra->pid;
                 if (p < 0 || p >= COOP_MAX_PLAYERS || !dn.other[p].on) continue;
                 float dx = ra->rs.pos[0] - me[0], dy = ra->rs.pos[1] - me[1], dz = ra->rs.pos[2] - me[2];
                 bool near = ra->fresh && dx * dx + dy * dy + dz * dz < REVIVE_REACH_M * REVIVE_REACH_M;
+                dn.other[p].near = near && now <= dn.other[p].until_ns;
                 if (!near || !a || now > dn.other[p].until_ns) { dn.other[p].hold_ns = 0; continue; }
                 if (!dn.other[p].hold_ns) dn.other[p].hold_ns = now, LOG("[coop] downed: reviving player %d (hold A)\n", p);
                 if (now - dn.other[p].hold_ns >= REVIVE_HOLD_NS) {
                     dn_send(COOP_REVIVE_EV_REVIVE, (uint8_t)p, 0);
-                    dn.other[p].on = false;
+                    dn.other[p].on = false, dn.other[p].near = false, dn.other[p].hold_ns = 0;
                 }
             }
             break;
@@ -275,27 +391,81 @@ static void downed_frame(Cpu *c) {
         if (dn.forced || mode == COOP_REVIVE_OFF) {
             if (dn.forced) LOG("[coop] downed: our Link died with the other player\n");
             dn.phase = DN_DEAD;
+            revive_died(now);
         } else if (mode == COOP_REVIVE_SHARED) {
             dn_send(COOP_REVIVE_EV_DIE, 0, 0);
             dn.phase = DN_DEAD;
-        } else if (dn_unrevivable_as(as)) {  // (drowned, lava, abyss, Master Sword: no body to revive)
-            LOG("[coop] downed: died (AS %s): can't be revived, everyone dies\n", as);
-            dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+            revive_died(now);
+        } else if (pit || dn_unrevivable_as(as)) {  // (drowned, lava, abyss/pit, Master Sword: no body to revive)
+            if (pit) LOG("[coop] downed: fell into the abyss (Demo048_0): can't be revived\n");
+            if (dn_solo_mode(mode)) {
+                LOG("[coop] downed: died (AS %s): can't be revived, solo Game Over\n", as);
+            } else {
+                LOG("[coop] downed: died (AS %s): can't be revived, everyone dies\n", as);
+                dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+            }
             dn.phase = DN_DEAD;
+            revive_died(now);
         } else if (!dn_partner_can_help()) {
-            LOG("[coop] downed: died with no partner near to help, everyone dies\n");
-            dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+            if (dn_solo_mode(mode)) {
+                LOG("[coop] downed: died with no partner near to help, solo Game Over\n");
+            } else {
+                LOG("[coop] downed: died with no partner near to help, everyone dies\n");
+                dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+            }
             dn.phase = DN_DEAD;
+            revive_died(now);
         } else {
             dn_hold(c, mgr);
             dn.phase = DN_DOWN, dn.down_ns = now, dn.alone_ns = 0, dn.revived = false, dn.fall_played = false;
+            dn.dead_anim_ns = 0;
+            if (downed_ground_on()) {
+                // (a Havok ragdoll is left alone; an upright death or hit pose gets the game's fall animation)
+                if (!dn_ragdoll_as(as) && !strstr(as, "Damage") && !starts(as, "Dead") && !starts(as, "Die")) {
+                    play_anim(c, pa, "LandDamage", 0);
+                    play_anim(c, pa, "FaceDead", 3);
+                    dn.dead_anim_ns = now;
+                    LOG("[coop] downed: playing LandDamage so Link falls (was AS %s)\n", as);
+                }
+            } else if (downed_anim_on() && !strstr(as, "Dead") && !starts(as, "Die") && !strstr(as, "Damage")) {
+                play_anim(c, pa, "Dead", 0);
+                play_anim(c, pa, "FaceDead", 3);
+                dn.fall_played = true, dn.dead_anim_ns = now;
+                LOG("[coop] downed: playing Dead immediately so Link collapses (was AS %s)\n", as);
+            }
             dn_send(COOP_REVIVE_EV_DOWNED, 0, DOWNED_SECONDS);
-            LOG("[coop] downed: our Link is down (AS %s): %d s for a partner to revive us\n", as, DOWNED_SECONDS);
+            LOG("[coop] downed: our Link is down (AS %s, mode %d): %d s for a partner to revive us\n", as, mode, DOWNED_SECONDS);
         }
         break;
     case DN_DOWN:
+        if (life > 0) {  // (108) a manual System > Load restored Link while we were down: no late Game Over
+            ST8(mgr + 0x1d12b, 0);
+            dn.phase = DN_ALIVE, dn.standup_pending = false, dn.revived = false, dn.die_pending_ns = 0;
+            dn_send(COOP_REVIVE_EV_UP, 0, 0);
+            LOG("[coop] downed: life %d again while downed (reloaded?): up\n", life);
+            break;
+        }
         dn_hold(c, mgr);
-        if (revive_combat_on() && !dn.fall_played && now - dn.down_ns > 350000000ull) {
+        if (downed_ground_on()) {
+            // ragdoll deaths (SlippingDown*, DeadRagdoll) keep their Havok pose; every other one lies flat
+            if (!dn_ragdoll_as(as) && now - dn.down_ns >= 950000000ull) {
+                if (strcmp(as, "DamageLStand")) {
+                    play_anim(c, pa, "DamageLStand", 0);
+                    play_anim(c, pa, "FaceDead", 3);
+                    LOG("[coop] downed: lying pose on the ground (was AS %s)\n", as);
+                }
+                dn_hold_lying(c, pa);
+            }
+        } else if (downed_anim_on()) {
+            bool is_dead_as = strstr(as, "Dead") != NULL || starts(as, "Die");
+            uint64_t wait_ns = dn.fall_played ? 500000000ull : 120000000ull;
+            if (!is_dead_as && now - dn.down_ns >= wait_ns && (!dn.dead_anim_ns || now - dn.dead_anim_ns >= 500000000ull)) {
+                play_anim(c, pa, "Dead", 0);
+                play_anim(c, pa, "FaceDead", 3);
+                dn.fall_played = true, dn.dead_anim_ns = now;
+                LOG("[coop] downed: playing Dead so Link stays collapsed (was AS %s)\n", as);
+            }
+        } else if (revive_combat_on() && !dn.fall_played && now - dn.down_ns > 350000000ull) {
             dn.fall_played = true;
             if (!strstr(as, "Dead")) {
                 play_anim(c, pa, "Dead", 0);
@@ -309,18 +479,40 @@ static void downed_frame(Cpu *c) {
             break;
         }
         if (now - dn.down_ns > DOWNED_SECONDS * 1000000000ull) {
-            dn_send(COOP_REVIVE_EV_DIE, 0, 0);
-            dn_game_over(c, pa, mgr, "nobody revived us in time");
+            if (dn_solo_mode(mode)) {
+                dn_send(COOP_REVIVE_EV_UP, 0, 0);
+                dn_game_over(c, pa, mgr, "nobody revived us in time (solo)");
+            } else {
+                dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+                dn_game_over(c, pa, mgr, "nobody revived us in time");
+            }
             break;
         }
         if (dn_partner_can_help()) dn.alone_ns = 0;
         else if (!dn.alone_ns) dn.alone_ns = now;
         else if (now - dn.alone_ns > DOWNED_ALONE_NS) {
-            dn_send(COOP_REVIVE_EV_DIE, 0, 0);
-            dn_game_over(c, pa, mgr, "no partner left to revive us");
+            if (dn_solo_mode(mode)) {
+                dn_send(COOP_REVIVE_EV_UP, 0, 0);
+                dn_game_over(c, pa, mgr, "no partner left to revive us (solo)");
+            } else {
+                dn_send(COOP_REVIVE_EV_DIE, 0, 0);
+                dn_game_over(c, pa, mgr, "no partner left to revive us");
+            }
         }
         break;
     case DN_UP:
+        if (dn.standup_pending) {
+            if (!dn.standup_logged && now >= dn.standup_until_ns - 700000000ull) {
+                dn.standup_logged = true;
+                LOG("[coop] downed: stand-up AS after 150 ms: %s\n", as[0] ? as : "-");
+            }
+            if (now >= dn.standup_until_ns) {
+                dn.standup_pending = false;
+                uint64_t root = dn_find_root(pa);
+                if (root) dn_call(c, A_ROOT_CHANGE_CHILD, root, STR_WAIT_JP, 0);
+                LOG("[coop] downed: stand-up finished, switched to Wait (root %s)\n", root ? "ok" : "missing");
+            }
+        }
         if (now < dn.up_until_ns) {  // (a Game Over asked for late: refused)
             if (LD32(mgr + 0xe0)) dn_call(c, A_EV_CLEAR_REQUESTS, mgr, 0, 0), LOG("[coop] downed: a late event request cleared\n");
             ST8(mgr + 0x1d12b, 1);
@@ -331,7 +523,12 @@ static void downed_frame(Cpu *c) {
         }
         break;
     case DN_DEAD:
-        if (life > 0 && !dead) dn.phase = DN_ALIVE;  // (after the reload)
+        if (life > 0 && !dead) {
+            ST8(mgr + 0x1d12b, 0);
+            dn_send(COOP_REVIVE_EV_UP, 0, 0);
+            dn.phase = DN_ALIVE;  // (after the reload; (108) tell the partner we are alive again)
+            LOG("[coop] downed: reloaded alive (life %d, AS %s)\n", life, as);
+        }
         break;
     }
 }

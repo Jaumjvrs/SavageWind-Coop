@@ -31,11 +31,18 @@ int ui_layout_map_mode(uint64_t screen) {
     return frame == 0 ? 1 : frame == end ? 0 : -1;
 }
 
-static _Thread_local unsigned pane_draw_depth, layout_kind;  // (the scope of the layout being drawn, and its screen:)
+static _Thread_local unsigned pane_draw_depth, layout_kind, layout_scope_flags;  // (the scope of the layout being drawn, and its screen:)
 static _Thread_local uint64_t layout_screen;
 static _Thread_local bool layout_is_minimap;
 RT_ON_RESET(ui_layout_reset) {
-    pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_screen = 0; layout_is_minimap = false;
+    pane_draw_depth = 0; layout_kind = UI_LAYOUT_NONE; layout_scope_flags = 0; layout_screen = 0; layout_is_minimap = false;
+}
+
+static bool any_hud_elem_scaled(void) {
+    if (!hud_elem_enabled()) return false;
+    return g_settings.hud_size_hearts != 100 || g_settings.hud_size_stamina != 100 ||
+           g_settings.hud_size_minimap != 100 || g_settings.hud_size_dpad != 100 ||
+           g_settings.hud_size_sensors != 100 || g_settings.hud_size_prompts != 100;
 }
 
 static bool any_hud_hidden(void) {
@@ -88,17 +95,23 @@ static bool ui_dpad_guide(const char *name) {
            layout_screen == *(uint64_t *)(uintptr_t)(screens + 8 * 0x2d);
 }
 
-// A HUD part whose panes all take one anchor (hud_group_kind, #913)
-static bool ui_pane_group(Cpu *c, void (*native)(Cpu *), int ax, int ay) {
+// A HUD part whose panes all take one scope/anchor (hud_group_kind, #913; per-element scale)
+static bool ui_pane_scope(Cpu *c, void (*native)(Cpu *), unsigned scope) {
     uint64_t wrapper = c->x[2];
     if (!ui_range(wrapper, 0xb8)) return false;
     uint64_t commands = *(uint64_t *)(uintptr_t)(wrapper + 0xb0);
-    if (!nvn_ui_scope(commands, hud_group_kind(UI_LAYOUT_HUD, ax, ay))) return false;
+    if (!nvn_ui_scope(commands, scope)) return false;
     pane_draw_depth++;
     native(c);  // (as below: the entry gate re-enters once, then draws the part's subtree normally)
     pane_draw_depth--;
     nvn_ui_scope(commands, UI_LAYOUT_NONE);
     return true;
+}
+
+static bool ui_sensor_pane(const char *name) {
+    return ui_pane_is(name, "Pa_Sensor_00") || ui_pane_is(name, "Pa_SoundGauge_00") ||
+           ui_pane_is(name, "Pa_TempMeter_00") || ui_pane_is(name, "Pa_Weather_00") ||
+           ui_pane_is(name, "Pa_Time_00");
 }
 
 // The scope's frame (#1189): MainScreen_00's walls above and below it (P_WallU_00, P_WallD_00, drawn only while the
@@ -118,15 +131,26 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     if (output_window_shape() < 0.995f && ui_range(pane, 0xf8) && !strcmp(g_game_version, "1.9.0") &&
         !memcmp((const void *)(uintptr_t)(pane + 0xb8), "P_WallU_00", sizeof "P_WallU_00"))
         atomic_store_explicit(&scope_wall_ns, plat_now_ns(), memory_order_relaxed);
-    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud ||
+    bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud || any_hud_elem_scaled() ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if (pane_draw_depth || !native || (!scope_needed && !any_hud_hidden()) ||
         strcmp(g_game_version, "1.9.0") || !g_site.screen_mgr || !ui_range(pane, 0xf8)) return false;
     const char *name = (const char *)(uintptr_t)(pane + 0xb8);
     if (layout_kind == UI_LAYOUT_HUD && hud_pane_hidden(name)) return true;
     if (!scope_needed) return false;
+    bool elem_on = hud_elem_enabled();
     if ((layout_kind == UI_LAYOUT_HUD && ui_champion_row(name)) || (layout_kind == UI_LAYOUT_DIALOGUE && ui_dpad_guide(name)))
-        return ui_pane_group(c, native, -1, 1);  // (both under the hearts, in their corner)
+        return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, -1, 1) | (elem_on ? hud_elem_tag(HUD_ELEM_DPAD) : 0));  // (both under the hearts, in their corner)
+    if (layout_kind == UI_LAYOUT_HUD && elem_on) {
+        if (ui_pane_is(name, "Pa_HeartGauge_00") && (g_settings.hud_size_hearts != 100 || g_settings.hud_size != 100))
+            return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, -1, 1) | hud_elem_tag(HUD_ELEM_HEARTS));
+        if ((ui_pane_is(name, "Pa_Ganbari_00") || ui_pane_is(name, "Pa_GanbariEx_00")) && g_settings.hud_size_stamina != 100)
+            return ui_pane_scope(c, native, UI_LAYOUT_HUD | layout_scope_flags | hud_elem_tag(HUD_ELEM_STAMINA));
+        if (ui_sensor_pane(name) && g_settings.hud_size_sensors != 100)
+            return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, 1, -1) | hud_elem_tag(HUD_ELEM_SENSORS));
+        if (ui_pane_is(name, "Pa_Rupee_00") && g_settings.hud_size_sensors != 100)
+            return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, 1, 1) | hud_elem_tag(HUD_ELEM_SENSORS));
+    }
     if (memcmp((const void *)(uintptr_t)(pane + 0xb8), "Pa_QuestName_00", sizeof "Pa_QuestName_00")) return false;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
     if (!ui_range(manager, 0x38)) return false;
@@ -171,6 +195,7 @@ uint64_t ui_layout_begin(Cpu *c) {
     return 0;
 #else
     bool scope_needed = g_settings.hud_edges || g_settings.hud_size != 100 || g_settings.dynamic_hud || g_settings.wide_view ||
+                        any_hud_elem_scaled() ||
                         (g_settings.text_size >= 85 && g_settings.text_size <= 150 && g_settings.text_size != 100);
     if ((!scope_needed && !any_hud_hidden()) || !g_site.screen_mgr || strcmp(g_game_version, "1.9.0")) return 0;
     uint64_t manager = *(uint64_t *)(uintptr_t)g_site.screen_mgr;
@@ -205,11 +230,19 @@ uint64_t ui_layout_begin(Cpu *c) {
     // Layout/pane draw receives nn::gfx's wrapper at +8; its NVN object is the pointer at wrapper+0xb0.
     commands = *(uint64_t *)(uintptr_t)(commands + 0xb8);
     if (!ui_range(commands, 8)) return 0;
-    unsigned scope = kind;
-    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00"))
+    unsigned scope = kind, flags = 0;
+    if (kind == UI_LAYOUT_HUD && g_settings.wide_view && screen_is_named(screen, "MainScreen3D_00")) {
         scope |= HUD_WORLD_3D;
+        flags |= HUD_WORLD_3D;
+    }
+    if (hud_elem_enabled()) {
+        if (is_minimap && (g_settings.hud_size_minimap != 100 || g_settings.hud_size != 100))
+            scope = hud_group_kind(UI_LAYOUT_HUD, 1, -1) | hud_elem_tag(HUD_ELEM_MINIMAP);
+        else if (kind == UI_LAYOUT_CONTEXT && g_settings.hud_size_prompts != 100)
+            scope |= hud_elem_tag(HUD_ELEM_PROMPTS);
+    }
     if (!nvn_ui_scope(commands, scope)) return 0;
-    layout_kind = kind; layout_screen = screen; layout_is_minimap = is_minimap;
+    layout_kind = kind; layout_scope_flags = flags; layout_screen = screen; layout_is_minimap = is_minimap;
     return commands;
 #endif
 }
@@ -220,13 +253,13 @@ void ui_layout_end(Cpu *c, uint64_t commands) {
 }
 
 void rt_ui_layout_draw(Cpu *c, void (*native)(Cpu *)) {
-    unsigned outer = layout_kind;
+    unsigned outer = layout_kind, outer_flags = layout_scope_flags;
     uint64_t outer_screen = layout_screen;
     bool outer_minimap = layout_is_minimap;
     uint64_t commands = ui_layout_begin(c);
     if (!hud_screen_hidden()) native(c);
     ui_layout_end(c, commands);
-    layout_kind = outer; layout_screen = outer_screen; layout_is_minimap = outer_minimap;
+    layout_kind = outer; layout_scope_flags = outer_flags; layout_screen = outer_screen; layout_is_minimap = outer_minimap;
 }
 
 // The layout draw thunk is also the quick replacement's (runtime/quick_replace.c rt_quick_replace_ui_draw, the same

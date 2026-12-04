@@ -349,6 +349,7 @@ static void bloodmoon_enemy_generation(uint16_t serial) {
         e->remote_known = false;
         e->inject_ns = e->hurt_ns = e->peer_hit_ns = 0;
         int32_t life = enemy_alive(e) ? (int32_t)LD32(e->actor + ENEMY_LIFE) : 0;
+        if (stal_body_name(e->name)) life = stal_unpad(life);  // (STALPAD)
         e->base = e->last = life > 0 ? life : 0;
     }
 }
@@ -419,6 +420,7 @@ static void bloodmoon_frame(Cpu *c) {
     bool host = coop_net_is_host();
     bool active = !strcmp(framepace_event_name(), "Demo011_0");
     if (active && !bloodmoon.active) {
+        sk_clear("blood moon cutscene");  // (SESSIONKILLS, gate.inc: the game clears the enemy flags now)
         if (host && on) {
             ++bloodmoon_serial;
             bloodmoon_enemy_generation(bloodmoon_serial);
@@ -448,6 +450,7 @@ static void bloodmoon_frame(Cpu *c) {
             uint16_t delta = state.bloodmoon - bloodmoon.serial;
             if (delta && delta < 0x8000) {
                 bloodmoon.serial = state.bloodmoon;
+                sk_clear("host's blood moon");
                 // A single revival covers missed moons while away. Keep an extra request if one is already loading.
                 if (on) {
                     bloodmoon.pending = bloodmoon.requested_ns ? 2 : 1;

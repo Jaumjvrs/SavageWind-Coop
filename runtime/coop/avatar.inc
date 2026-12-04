@@ -26,36 +26,45 @@ static const char *avatar_actor_base(void) {
     }
     return name;
 }
-// (2026-11-28, protocol 104 LOOK) A player with the mods' look (SWMM, e.g. Linkle) gets the _M copy of the avatar
-// actor (Co-op/build_overlay.py: the mods' models as CoopM_<folder>) when this PC's overlay has one; else Link's.
-// The armor puppets follow it on their own (Dm_CoopM_<armor>, when the mods change that armor): a mod may change
-// only armor models (Linkle 1.0.1), and then there is no _M avatar.
-extern bool fs_coop_look_available(void);
-static bool partner_look_mod(void) {
+// (2026-11-28, protocol 104 LOOK; 109 LOOKS) A player with a look (the overlay's mod character, e.g. Linkle or
+// Zelda's Ballad) gets that look's copy of the avatar actor (Co-op/build_overlay.py: look 1 as CoopM_<folder> /
+// Dm_CoopLinkS_M, look <n> as Coop<n>_<folder> / Dm_CoopLinkS_M<n>) when this PC's overlay has one; else Link's.
+// The armor puppets follow it on their own (Dm_CoopM<look>_<armor>): a look may change only armor models, and then
+// there is no _M avatar.
+extern int fs_coop_look_count(void);
+static int partner_look(void) {  // the look the partner says they have, when this overlay has that look (0: Link)
     int pid = multi_in_pid();
-    if (pid < 0 || coop_net_player_look(pid) != 1) return false;
-    static int logged;
-    if (!logged) {
-        logged = 1;
-        LOG("[coop] look: a partner with the mods' look; this PC %s\n",
-            fs_coop_look_available() ? "draws it" : "has no mod look (drawn as Link)");
+    if (pid < 0) return 0;
+    int look = coop_net_player_look(pid);
+    if (look <= 0 || look > fs_coop_look_count()) return 0;
+    static int8_t logged[16];  // (per player: one shared flag flipped every call with two partners of other looks)
+    if (logged[pid & 15] != look) {
+        logged[pid & 15] = (int8_t)look;
+        LOG("[coop] look: player %d has look %d; this PC %s\n", pid, look,
+            fs_coop_look_count() >= look ? "draws it" : "has no such look (drawn as Link)");
     }
-    return fs_coop_look_available();
+    return look;
 }
-static bool avatar_look_mod(void) {
-    if (!partner_look_mod()) return false;
-    static int have = -1;
-    if (have < 0) {
-        char m[40];
-        snprintf(m, sizeof m, "%s_M", avatar_actor_base());
-        have = pack_exists(m);
-    }
-    return have;
+static void look_actor_name(char *out, size_t cap, int look) {
+    if (look <= 0) snprintf(out, cap, "%s", avatar_actor_base());
+    else if (look == 1) snprintf(out, cap, "%s_M", avatar_actor_base());
+    else  // (2026-12-01) a short letter name: Dm_CoopLnkSA (13 bytes; the 15/16-byte names failed)
+        snprintf(out, cap, "Dm_CoopLnk%c%c", avatar_actor_base()[11], 'A' + look - 2);
+}
+static int avatar_look(void) {  // the partner's look this overlay has a figure for (0: Link's figure)
+    int look = partner_look();
+    if (!look) return 0;
+    static signed char have[16];  // 0 unknown, 1 yes, -1 no
+    if (look < 16 && have[look]) return have[look] > 0 ? look : 0;
+    char m[40];
+    look_actor_name(m, sizeof m, look);
+    bool ok = pack_exists(m);
+    if (look < 16) have[look] = ok ? 1 : -1;
+    return ok ? look : 0;
 }
 static const char *avatar_actor_name(void) {
     static char m[40];
-    if (!avatar_look_mod()) return avatar_actor_base();
-    snprintf(m, sizeof m, "%s_M", avatar_actor_base());
+    look_actor_name(m, sizeof m, avatar_look());
     return m;
 }
 #define AVATAR_ACTOR avatar_actor_name()
@@ -65,7 +74,7 @@ static struct {
     uint64_t retry_ns;   // no new attempt before this
     float pos[3], yaw;   // drawn (smoothed toward the received state)
     int anim;            // COOP_ANIM_* playing, -1: none yet
-    bool look_mod;       // (104) created for a partner with the mods' look (Dm_CoopLinkS_M / Dm_CoopM_ puppets)
+    int look;            // (104; 109) the partner's look this figure was made for (0: Link's figure)
     uint32_t area;       // the area it was created in (a stage load deletes it)
     uint64_t unit;       // its proc unit and id when created (avatar_alive: the game's handle test)
     uint32_t unit_id;
@@ -152,6 +161,9 @@ static bool starts(const char *s, const char *p) { return !strncmp(s, p, strlen(
 // SAVAGEWIND_COOP_REVIVE=0 turns it off.
 #define REVIVE_MIN_M 25.0f
 static bool downed_active(void);  // (downed.inc)
+static bool downed_ground_on(void);  // (downed.inc; (108) the partner's grounded lying pose)
+static bool downed_partner_down_ns(int pid, uint64_t *since);  // (downed.inc) that partner is down, since when
+static bool rag_active_pose(void);   // (ragdoll.inc; (108) a fresh ragdoll pose drives the avatar's bones)
 static struct { bool pending; uint64_t died_ns, since_ns; } revive;
 static bool revive_on(void) {
     static int on = -1;
@@ -624,6 +636,16 @@ static uint64_t arrows_bow_ns;  // (arrows.inc) when our Link last had the bow o
 static uint64_t arrow_on_string(void);  // (arrows.inc) our arrow on the bow string, or 0
 static uint64_t astree_pad_until_ns;    // (astree.inc astree_settle) the paused-idle Slate pose is being sent
 static uint64_t local_chest_open_ns;    // when our Link last played the chest-opening AS (GetTreasurebox_Unlock)
+// (2026-12-02, GitHub #22 "both opened the same chest at once") Our chest event begins a few frames BEFORE our
+// opening AS is published (local_chest_open_ns), and in that window a partner's lock / share hit our chest under our
+// own running event. So "we are opening a chest" also counts while our game plays any event (the callers add the
+// 4 m distance rule). SAVAGEWIND_COOP_CHESTEVENT=0: the AS time only (as before).
+static bool local_chest_opening(uint64_t window_ns) {
+    static int ev_on = -1;
+    if (ev_on < 0) ev_on = !(getenv("SAVAGEWIND_COOP_CHESTEVENT") && !strcmp(getenv("SAVAGEWIND_COOP_CHESTEVENT"), "0"));
+    if (local_chest_open_ns && plat_now_ns() - local_chest_open_ns < window_ns) return true;
+    return ev_on && framepace_in_event();
+}
 static int local_anim_now = -1;         // our Link's anim as last sent (gate.inc: the get-item window waits for calm)
 static void magbeam_publish(CoopState *s);
 static void stasisfx_publish(Cpu *c, CoopState *s);
@@ -796,9 +818,11 @@ static bool av_ptr_alive(uint64_t a, uint64_t u, uint32_t id) {
     if (!in_guest(a) || !in_guest(u)) return false;
     if (LD32(u + UNIT_ID) != id || LD64(u + UNIT_ACTOR) != a) return false;
     if (LD8(a + PROC_STATE) == 3) return false;
-    const char *n = (const char *)(uintptr_t)(a + 0x1c), *base = avatar_actor_base();
-    size_t k = strlen(base);
-    return !strncmp(n, base, k) && (!n[k] || !strcmp(n + k, "_M"));  // (104: either look)
+    const char *n = (const char *)(uintptr_t)(a + 0x1c);
+    // (2026-12-01) the look figures' names: Dm_CoopLinkS (Link), Dm_CoopLinkS_M (look 1), Dm_CoopLinkS_M2/_MA
+    // (look 2+ before the short names) and the short form Dm_CoopLnkSA used now. The old check only accepted the
+    // base and "_M", so every look-2 figure was treated as deleted and a new one was made every 2 s (six alive).
+    return !strncmp(n, "Dm_CoopLnk", 10) || !strncmp(n, "Dm_CoopLink", 11);
 }
 static bool avatar_alive(void) {
     return av_ptr_alive(avatar.actor, avatar.unit, avatar.unit_id);
@@ -848,11 +872,31 @@ static bool pack_exists(const char *actor) {
     return true;
 }
 
+// (2026-12-01 hairglider) A look that brings its own paraglider (Zelda's Ballad) has its own glider puppet
+// Dm_CoopGlider<tag> (M for look 1, A for look 2, ...; build_overlay.py GLIDER_VARIANTS) with a renamed copy of the
+// look's model: before, every partner flew the glider of this PC's own look. Link's figure (and a look without its own
+// glider) keeps Dm_CoopGlider. SAVAGEWIND_COOP_LOOKGLIDER=0: Dm_CoopGlider for everyone.
+static bool look_on(const char *env);
+static const char *glider_actor(void) {
+    static int on = -1;
+    static signed char have[16];  // per look: 0 unknown, 1 the overlay has its puppet, -1 not
+    static char name[16][24];
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_LOOKGLIDER");
+    int look = avatar.look;
+    if (!on || look <= 0 || look >= 16) return GLIDER_ACTOR;
+    if (!have[look]) {
+        snprintf(name[look], sizeof name[look], "%s%c", GLIDER_ACTOR, look == 1 ? 'M' : 'A' + look - 2);
+        have[look] = pack_exists(name[look]) ? 1 : -1;
+        if (have[look] > 0) LOG("[coop] look: look %d flies its own paraglider (%s)\n", look, name[look]);
+    }
+    return have[look] > 0 ? name[look] : GLIDER_ACTOR;
+}
+
 // The puppet for a gear name: Dm_CoopW_<Sword_044> when the overlay has one (build_overlay.py makes them for every
 // Weapon_Sword/Lsword/Spear/Shield/Bow with a plain model list); melee weapons fall back to the Traveler's Sword.
 static void gear_puppet(int kind, const char *name, char out[48]) {
     out[0] = 0;
-    if (kind == COOP_GEAR_GLIDER) { snprintf(out, 48, "%s", GLIDER_ACTOR); return; }
+    if (kind == COOP_GEAR_GLIDER) { snprintf(out, 48, "%s", glider_actor()); return; }
     if (kind == COOP_GEAR_SLATE) {  // (49) the Sheikah Slate (model Item_Conductor)
         if (pack_exists("Dm_CoopW_Slate")) snprintf(out, 48, "Dm_CoopW_Slate");
         return;
@@ -1548,7 +1592,7 @@ static bool glider_wait_frame(Cpu *c, struct Pup *p, const char *want) {
     if (!(avatar.actor && avatar_alive() && avatar.frames >= 6)) return false;
     glider_tail_key(c, p, false);  // (a puppet that showed trails is replaced)
     bool had = p->actor != 0;
-    if (!pup_need(c, p, GLIDER_ACTOR)) return true;
+    if (!pup_need(c, p, glider_actor())) return true;
     if (!had) LOG("[coop] look: paraglider puppet ready (parked %.0f m under the avatar)\n", GLIDER_PARK_M);
     float m[12];
     memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
@@ -2111,14 +2155,187 @@ static void model_damage_color(Cpu *c, uint64_t actor, const float col[4], bool 
     guest_call(c, A_MODEL_DAMAGE_COLOR);
     *c = saved;
 }
+// (dev, 2026-12-02 coop-hair) `coop hairdump`: every material of the avatar body and its armor puppets with the
+// textures it names (nn::g3d ResMaterial: +0x38 names, +0x30 bound TextureView*, +0x98 descriptor slots, counts at
+// +0xa8/+0xa9) and what is really bound (the NVN texture behind the view and behind the descriptor slot). Read only.
+int nvn_texture_describe(uint64_t guest, char *out, size_t n);       // (nvn/objects.c)
+int nvn_texture_pool_describe(int id, char *out, size_t n);          // (nvn/objects.c)
+static unsigned hairdump_seq;
+static void hairdump_model(Cpu *c, uint64_t actor, const char *what) {
+    uint64_t model = in_guest(actor) ? LD64(actor + 0x4e0) : 0;
+    if (!in_guest(model) || !in_guest(LD64(model + 0x40))) { LOG("[coop] hairdump %s: no model\n", what); return; }
+    int nu = (int)LD32(model + 0x38);
+    uint64_t arr = LD64(model + 0x40);
+    for (int u = 0; u < nu && u < 8; u++) {
+        uint64_t p = LD64(arr + (uint64_t)u * 8), unit = in_guest(p) ? LD64(p) : 0;
+        uint64_t vt = in_guest(unit) ? LD64(unit) : 0;
+        if (!in_guest(vt) || !in_guest(LD64(vt + 0xb8))) continue;
+        Cpu saved = *c;
+        c->x[0] = unit;
+        guest_call(c, LD64(vt + 0xb8));
+        int n = (int)(uint32_t)c->x[0];
+        *c = saved;
+        uint64_t mats = LD64(unit + 0x128);
+        LOG("[coop] hairdump %s: actor %llx unit %d (%llx) %d materials\n", what, (unsigned long long)actor, u,
+            (unsigned long long)unit, n);
+        if (n <= 0 || n > 64 || !in_guest(mats)) continue;
+        for (int i = 0; i < n; i++) {
+            uint64_t obj = mats + (uint64_t)i * 0x80, res = LD64(obj), nm = in_guest(res) ? LD64(res + 0x10) : 0;
+            int len = in_guest(nm) ? LD16(nm) : 0;
+            if (len <= 0 || len >= 64) continue;
+            int na = LD8(res + 0xa8), nb = LD8(res + 0xa9), nt = na > nb ? na : nb;
+            uint64_t names = LD64(res + 0x38), views = LD64(res + 0x30), slots = LD64(res + 0x98);
+            char ob[16 * 18 + 1] = "";
+            for (int k = 0, o = 0; k < 16; k++)
+                o += snprintf(ob + o, sizeof ob - (size_t)o, " %llx", (unsigned long long)LD64(obj + (uint64_t)k * 8));
+            LOG("[coop] hairdump %s:   material %d %.*s (res %llx, counts %d/%d) obj:%s\n", what, i, len,
+                (const char *)(uintptr_t)(nm + 2), (unsigned long long)res, na, nb, ob);
+            for (int k = 0; k < nt && k < 16; k++) {
+                uint64_t tn = in_guest(names) ? LD64(names + (uint64_t)k * 8) : 0;
+                int tl = in_guest(tn) ? LD16(tn) : 0;
+                uint64_t view = in_guest(views) ? LD64(views + (uint64_t)k * 8) : 0;
+                uint64_t slot = in_guest(slots) ? LD64(slots + (uint64_t)k * 8) : 0;
+                char d1[200] = "", d2[400] = "";
+                int via = -1;
+                for (int q = 0; in_guest(view) && q < 8 && !d1[0]; q++)
+                    if (nvn_texture_describe(LD64(view + (uint64_t)q * 8), d1, sizeof d1)) via = q;
+                nvn_texture_pool_describe((int)(slot & 0xfffff), d2, sizeof d2);
+                LOG("[coop] hairdump %s:     tex %d %.*s view %llx (+%d) -> %s | slot %llx -> %s\n", what, k,
+                    tl > 0 && tl < 64 ? tl : 1, tl > 0 && tl < 64 ? (const char *)(uintptr_t)(tn + 2) : "?",
+                    (unsigned long long)view, via * 8, d1[0] ? d1 : "-", (unsigned long long)slot, d2[0] ? d2 : "-");
+            }
+            // The instance's own arrays (the res ones were unbound on the puppets): every pointer field of the
+            // material object read as nt entries, each tried as a TextureView (its NVNtexture at +8) and as a slot id.
+            for (int q = 1; q < 16; q++) {
+                uint64_t a = LD64(obj + (uint64_t)q * 8);
+                if (!in_guest(a)) continue;
+                for (int k = 0; k < nt && k < 8; k++) {
+                    uint64_t v = LD64(a + (uint64_t)k * 8);
+                    char d1[200] = "", d2[400] = "";
+                    if (in_guest(v)) nvn_texture_describe(LD64(v + 8), d1, sizeof d1);
+                    else if (v && v < 0x100000) nvn_texture_pool_describe((int)v, d2, sizeof d2);
+                    if (d1[0] || d2[0])
+                        LOG("[coop] hairdump %s:     obj+%x[%d] = %llx -> %s%s\n", what, q * 8, k,
+                            (unsigned long long)v, d1, d2);
+                }
+            }
+        }
+    }
+}
+static void hairdump_frame(Cpu *c) {
+    static unsigned done_seq[8];
+    int pid = multi_in_pid();
+    if (pid < 0 || pid >= 8 || done_seq[pid] == hairdump_seq || !avatar.actor || !avatar_alive()) return;
+    done_seq[pid] = hairdump_seq;
+    char what[80];
+    snprintf(what, sizeof what, "p%d look %d body", pid, avatar.look);
+    hairdump_model(c, avatar.actor, what);
+    for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
+        if (!armor_pup[i].actor || !pup_alive(&armor_pup[i])) continue;
+        snprintf(what, sizeof what, "p%d look %d %s", pid, avatar.look, armor_pup[i].name);
+        hairdump_model(c, armor_pup[i].actor, what);
+    }
+}
+// (2026-12-02 coop-hair) The hair puppet's textures. Armor_Default_Head (and its look copies) samples the hair
+// textures of the body's texture file (LnkV_Hair_* in Model/LnkV.Tex: Link_Hair_* in the game, whose Link.Tex is
+// loaded whole at boot). A model's own texture file loads only the textures its materials name, and no body material
+// names the hair, so on the partner figure the hair stayed on the game's 4x4 fallback texture (`coop hairdump`: view 0,
+// descriptor 0x112, on Link's and Linkle's figures; through the hair shader Link's looked dark teal). Now, once an
+// armor puppet's model is ready, every texture it names that is unbound and belongs to the body's file
+// (<body folder>_...) is loaded from that file into the puppet's texture holder (like the dye textures) and bound to
+// the material (instance +0x50 TextureView, +0x58 descriptor slot; the loaded texture +0x88 / +0x90).
+// SAVAGEWIND_COOP_HAIRTEX=0: off (the fallback texture, as before).
+static bool hair_tex_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIRTEX");
+    return on;
+}
+static uint64_t hair_tex_mem;  // archive 0x140, options 0x20, path 0x80, reserve scratch 0x60
+static void hair_tex_bind(Cpu *c, struct Pup *p) {
+    if (!hair_tex_on() || !avatar.actor || !p->actor) return;
+    uint64_t svt = LD64(A_SAFESTRING_VT_PTR);
+    if (!in_guest(svt)) return;
+    if (!hair_tex_mem) hair_tex_mem = (uint64_t)(uintptr_t)hle_alloc(0x300);
+    if (!hair_tex_mem) return;
+    uint64_t archive = hair_tex_mem, options = archive + 0x140, path = options + 0x20, scratch = path + 0x80;
+    uint64_t info = scratch + 0x60;  // (A_DYE_MODEL_FILES out, 0xa0 bytes)
+    if (info + 0xa0 > hair_tex_mem + 0x300) return;
+    uint64_t profile = LD64(avatar.actor + 0x570), model_list = in_guest(profile) ? LD64(profile + 0x90) : 0;
+    if (!in_guest(model_list)) return;
+    dye_call(c, A_DYE_MODEL_FILES, model_list, info, 0);
+    uint64_t folder = LD64(info + 0x88);
+    if (!in_guest(folder) || !LD8(folder)) return;
+    char pre[40];
+    int pl = snprintf(pre, sizeof pre, "%.30s_", (const char *)(uintptr_t)folder);
+    if (pl <= 1 || pl >= (int)sizeof pre) return;
+    uint64_t model = LD64(p->actor + 0x4e0);
+    if (!in_guest(model) || !in_guest(LD64(model + 0x40))) return;
+    int nu = (int)LD32(model + 0x38), bound = 0, failed = 0;
+    uint64_t arr = LD64(model + 0x40), holder = 0;
+    bool open = false;
+    for (int u = 0; u < nu && u < 8; u++) {
+        uint64_t up = LD64(arr + (uint64_t)u * 8), unit = in_guest(up) ? LD64(up) : 0;
+        uint64_t vt = in_guest(unit) ? LD64(unit) : 0;
+        if (!in_guest(vt) || !in_guest(LD64(vt + 0xb8))) continue;
+        Cpu saved = *c;
+        c->x[0] = unit;
+        guest_call(c, LD64(vt + 0xb8));
+        int n = (int)(uint32_t)c->x[0];
+        *c = saved;
+        uint64_t mats = LD64(unit + 0x128);
+        if (n <= 0 || n > 64 || !in_guest(mats)) continue;
+        for (int i = 0; i < n; i++) {
+            uint64_t obj = mats + (uint64_t)i * 0x80, res = LD64(obj);
+            if (!in_guest(res)) continue;
+            int na = LD8(res + 0xa8), nb = LD8(res + 0xa9), nt = na < nb ? na : nb;
+            uint64_t names = LD64(res + 0x38), views = LD64(obj + 0x50), slots = LD64(obj + 0x58);
+            if (!in_guest(names) || !in_guest(views) || !in_guest(slots)) continue;
+            for (int k = 0; k < nt && k < 32; k++) {
+                uint64_t tn = LD64(names + (uint64_t)k * 8);
+                int tl = in_guest(tn) ? LD16(tn) : 0;
+                if (tl <= pl || tl >= 64 || in_guest(LD64(views + (uint64_t)k * 8))) continue;
+                const char *name = (const char *)(uintptr_t)(tn + 2);
+                if (memcmp(name, pre, (size_t)pl) || name[tl]) continue;
+                if (!open) {  // (the body's texture file, opened once; the holder as for the dye textures)
+                    holder = puppet_dye_holder(c, p->actor);
+                    if (!in_guest(holder) || !dye_reserve_textures(c, holder, LD64(p->actor + 0x5b8), scratch, 8)) return;
+                    int len = snprintf((char *)(uintptr_t)path, 0x80, "Model/%.60s.Tex.bfres", (const char *)(uintptr_t)folder);
+                    if (len <= 0 || len >= 0x80) return;
+                    dye_call(c, A_DYE_ARCHIVE_CTOR, archive, 0, 0);
+                    ST64(options, 1);
+                    ST64(options + 8, svt + 0x10);
+                    ST64(options + 0x10, path);
+                    ST64(options + 0x18, 0);
+                    dye_call(c, A_DYE_ARCHIVE_SET, archive, options, 0);
+                    open = true;
+                }
+                if (LD32(holder + 0x10) >= LD32(holder + 0x14) &&
+                    !dye_reserve_textures(c, holder, LD64(p->actor + 0x5b8), scratch, 4)) { failed++; continue; }
+                ST64(options, svt + 0x10);
+                ST64(options + 8, tn + 2);
+                uint64_t tex = dye_call(c, A_DYE_TEX_LOAD, holder, options, archive);
+                if (!dye_texture_ready(tex) || !in_guest(LD64(tex + 0x88))) { failed++; continue; }
+                ST64(views + (uint64_t)k * 8, LD64(tex + 0x88));
+                ST64(slots + (uint64_t)k * 8, LD64(tex + 0x90));
+                bound++;
+            }
+        }
+    }
+    if (open) dye_call(c, A_DYE_ARCHIVE_DTOR, archive, 0, 0);
+    if (bound || failed)
+        LOG("[coop] look: %s: %d texture(s) of Model/%s.Tex bound%s\n", p->name, bound,
+            (const char *)(uintptr_t)folder, failed ? " (some failed to load)" : "");
+}
 // (coop-looks, coop/looks.inc) The player's tunic colour rides the same uniform: set between flashes, on the armor
 // puppets (the clothes) and on the body when no upper-body armor is worn; set again every TINT_REFRESH frames (new
 // puppets after an outfit change, a respawned avatar).
 static int looks_cur_tint(void);
 static int multi_in_pid(void);  // (coop/looks.inc: the player whose avatar is being updated)
 static bool looks_tint_color(int tint, float col[4]);
+static bool tintfix2_on(void);
 #define TINT_REFRESH 15
 static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
+    if (hairdump_seq) hairdump_frame(c);
     uint64_t now = plat_now_ns();
     bool hurt = hurt_flash_on() && have && (rs->flags & COOP_FLAG_HURT);
     if (hurt && !hurt_flash.was) {
@@ -2177,10 +2394,14 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
                 model_damage_color(c, ready_armors[i], col, tint != 0, armor_pup[i].name);
             }
         }
-        model_damage_color(c, avatar.actor, col, tint != 0, "body");
+        bool body_clothed = tintfix2_on() &&
+            ((ready_armors[1] && !strstr(armor_pup[1].name, "Armor_Default")) ||
+             (ready_armors[2] && !strstr(armor_pup[2].name, "Armor_Default")));
+        if (body_clothed) model_damage_color(c, avatar.actor, zero, false, "body");
+        else model_damage_color(c, avatar.actor, col, tint != 0, "body");
         if (tint != hurt_flash.tint || avatar.actor != hurt_flash.tint_actor || armor_changed)
-            LOG("[coop] looks: avatar of player %d in colour %d (stain %d: %d native-dyed + %d cloth-tinted, body)\n",
-                multi_in_pid(), tint, stain, native_n, worn - native_n);
+            LOG("[coop] looks: avatar of player %d in colour %d (stain %d: %d native-dyed + %d cloth-tinted%s)\n",
+                multi_in_pid(), tint, stain, native_n, worn - native_n, body_clothed ? "" : ", body");
     }
     hurt_flash.lit = on;
     hurt_flash.tint = on ? -1 : tint;  // (after a flash: the colour again at once)
@@ -2259,8 +2480,9 @@ static void armor_puppet(const char *armor, char out[48]) {
     out[0] = 0;
     if (strncmp(armor, "Armor_", 6)) return;
     char p[48];
-    if (partner_look_mod()) {  // (104) the mods' look: its copy when the mods change that armor (Dm_CoopM_<armor>)
-        snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
+    if (avatar.look > 0) {  // (104; 109) that look's copy when it changes this armor (Dm_CoopM_ / Dm_CoopM<n>_)
+        if (avatar.look == 1) snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
+        else snprintf(p, sizeof p, "Dm_CoopM%c_%.31s", 'A' + avatar.look - 2, armor);
         if (pack_exists(p)) { memcpy(out, p, 48); return; }
     }
     snprintf(p, sizeof p, "Dm_CoopA_%.31s", armor);
@@ -2356,6 +2578,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         }
         p->frames++;
         if (p->frames == 6) armor_resync = true, changed = true;  // (its AS and model are ready by then)
+        if (p->frames == 6) hair_tex_bind(c, p);  // (2026-12-02 coop-hair: the body's hair textures)
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
     }
@@ -2569,6 +2792,7 @@ static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
 #include "astree.inc"  // (protocol 29) the player's own AS trees on the avatar (tree mode)
 #include "avatarfx.inc"  // (2026-11-14, protocol 39) the player's effects (splashes, ripples, dust) on the avatar
 #include "avatarsnd.inc"  // (2026-11-14) the player's sounds (voice, footsteps, swings) and status effects on the avatar
+#include "voices.inc"     // (2026-12-01) per-look voices: the partner's own look bank for its figure's voice keys
 
 static void avatar_inputs_reset(void) {
     astree.have = 0;
@@ -2643,7 +2867,7 @@ static void avatar_frame(Cpu *c) {
         }
         return;
     }
-    if (avatar.actor && avatar.look_mod != partner_look_mod()) {  // (104) the partner changed look: a new figure
+    if (avatar.actor && avatar.look != avatar_look()) {  // (104; 109) the partner changed look: a new figure
         uint64_t a = avatar.actor;
         weapon_fx_kill(c);
         forget_actor(a);
@@ -2655,7 +2879,7 @@ static void avatar_frame(Cpu *c) {
     if (!avatar.actor) {
         if (now < avatar.retry_ns || spawn_hold()) return;  // (spawn hold: crash report 21)
         avatar.retry_ns = now + 2000000000ull;
-        avatar.look_mod = partner_look_mod();
+        avatar.look = avatar_look();
         avatar.actor = spawn_now(c, AVATAR_ACTOR, rs.pos);
         avatar_take_handle();
         avatar.frames = 0, avatar.anim = -1, avatar.anim_seq = 0;
@@ -2720,6 +2944,47 @@ static void avatar_frame(Cpu *c) {
             snprintf(avatar.as_face, sizeof avatar.as_face, "%s", fa);
         }
     }
+    // (108, DOWNED_GROUND) the partner lies in its revive window: a still death pose (Nml_Die's last frame) leaves the
+    // figure frozen in the air. Hold CoopStandup (Nml_Damage_L_F_Standup) at frame 0, which is Link lying flat on the
+    // ground, unless a fresh ragdoll pose drives the bones (that one conforms to the slope by itself).
+    static bool av_down_said;
+    if (downed_ground_on() && avatar.frames >= 6 && !tree) {
+        int dpid = coop_net_partner_id();
+        uint64_t down_ns = 0;
+        if (dpid >= 0 && dpid < COOP_MAX_PLAYERS && downed_partner_down_ns(dpid, &down_ns) &&
+            now - down_ns >= 850000000ull && !rag_active_pose()) {
+            if (strcmp(avatar.as, "CoopStandup") || strcmp(avatar.as_upper, "CoopStandup") || avatar.anim != COOP_ANIM_DIE) {
+                avatar_play_slot(c, "CoopStandup", 0);
+                avatar_play_slot(c, "CoopStandup", 1);  // (the upper body would otherwise keep its standing death pose)
+                avatar.anim = COOP_ANIM_DIE, avatar.anim_seq = rs.anim_seq;
+                avatar.anim_upper = rs.anim_upper, avatar.anim_upper_seq = rs.anim_upper_seq;
+                snprintf(avatar.as, sizeof avatar.as, "CoopStandup");
+                snprintf(avatar.as_upper, sizeof avatar.as_upper, "CoopStandup");
+                if (!av_down_said) {
+                    av_down_said = true;
+                    LOG("[coop] avatar: partner down and still (anim %d): lying pose on the ground\n", rs.anim);
+                }
+            }
+            uint64_t acts[1 + COOP_ARMOR_SLOTS] = {avatar.actor};
+            for (int s = 0; s < COOP_ARMOR_SLOTS; s++)
+                acts[1 + s] = armor_pup[s].actor && armor_pup[s].frames >= 6 && pup_alive(&armor_pup[s]) ? armor_pup[s].actor : 0;
+            for (int a = 0; a < 1 + COOP_ARMOR_SLOTS; a++) {
+                if (!acts[a]) continue;
+                for (int lay = 0; lay < 2; lay++) {
+                    uint64_t rec = as_layer_rec(acts[a], 0, lay), tm = rec ? as_layer_time(c, rec) : 0;
+                    if (tm) {
+                        float z = 0.0f;
+                        memcpy((void *)(uintptr_t)(tm + 4), &z, 4);
+                        memcpy((void *)(uintptr_t)(tm + 8), &z, 4);
+                    }
+                }
+            }
+            if (strcmp(avatar.as_face, "FaceDead")) {
+                play_anim(c, avatar.actor, avatar_as_alias("FaceDead"), 3);
+                snprintf(avatar.as_face, sizeof avatar.as_face, "FaceDead");
+            }
+        }
+    } else av_down_said = false;
     // Smooth toward the received state: packets come 20 times a second, frames 30-120.
     // (coop-multi: static uint64_t last_ns; -> per avatar, avl)
     double dt = avl.avatar_last_ns && now > avl.avatar_last_ns ? (now - avl.avatar_last_ns) / 1e9 : 1 / 60.0;

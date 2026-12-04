@@ -22,6 +22,7 @@ int coop_split_last_player(void);
 bool coop_split_pending(void);
 bool coop_split_failed(void);
 int coop_split_host_pad(void);  // -2: usual input settings, -1: keyboard only, 1..4: controller
+int coop_split_players(int *pads, int max, int *layout);  // (LOOKAPPLY) the started players' controllers, in slot order
 
 void coop_split_startup(void);
 void coop_split_game_path(const char *path);

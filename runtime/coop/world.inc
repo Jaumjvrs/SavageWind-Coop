@@ -7,6 +7,10 @@
 float test_warp_hour(bool *held);       // runtime/services/test_warp.c
 void test_warp_set_hour(float hour);
 #define TIME_DRIFT 0.25f
+// (2026-12-02, RESTFIX) rest.inc sets this while a rest scene (Demo007_*) runs here and a few seconds after: the
+// guest's clock is not pulled back to the host's then, so rest.inc sees the rest's clock jump and can open the vote
+// (a guest's own rest never opened one in the 12-01 session: the 2 s pull-back could undo the jump first).
+static uint64_t time_hold_until_ns;
 static void time_frame(void) {
     static uint64_t next_ns;
     static int on = -1;
@@ -14,7 +18,7 @@ static void time_frame(void) {
     float hour = test_warp_hour(NULL);
     coop_net_set_hour(local_in_world() ? hour : -1.0f);
     uint64_t now = plat_now_ns();
-    if (!on || coop_net_is_host() || now < next_ns || hour < 0 || !local_in_world()) return;
+    if (!on || coop_net_is_host() || now < next_ns || hour < 0 || !local_in_world() || now < time_hold_until_ns) return;
     next_ns = now + 2000000000ull;
     float theirs;
     double age;
@@ -114,6 +118,21 @@ static bool quests_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_QUESTS") && !strcmp(getenv("SAVAGEWIND_COOP_QUESTS"), "0"));
     return on;
+}
+
+static const char *const rune_flags[] = {  // (RUNESHARE; the -Unlock preset's rune flags, without the Lv2 upgrades)
+    "IsGet_Obj_RemoteBomb",      "IsGet_Obj_RemoteBombBall", "IsGet_Obj_RemoteBombBall2", "IsGet_Obj_RemoteBombCube",
+    "IsGet_Obj_RemoteBombCube2", "IsGet_Obj_Magnetglove",    "IsGet_Obj_StopTimer",       "IsGet_Obj_IceMaker"};
+static bool runeshare_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RUNESHARE") && !strcmp(getenv("SAVAGEWIND_COOP_RUNESHARE"), "0"));
+    return on;
+}
+static bool rune_flag(const char *f) {
+    if (!runeshare_on()) return false;
+    for (size_t i = 0; i < sizeof rune_flags / sizeof *rune_flags; i++)
+        if (!strcmp(f, rune_flags[i])) return true;
+    return false;
 }
 
 // The fixed progress flags: shrines, towers, Divine Beasts, and quests (seen_ns UINT64_MAX: never replaced).
@@ -255,6 +274,12 @@ static void named_story(void) {
             snprintf(s, sizeof s, "IsGet_App_%sRelic", beast_names[b]), named_add(s, 0, UINT64_MAX);
         }
     for (size_t i = 0; i < sizeof quest_deps / sizeof *quest_deps; i++) named_add(quest_deps[i], 0, UINT64_MAX);
+    // (2026-12-03, RUNESHARE; players asked: "if one of us does a Plateau shrine, does everyone get the rune?") The
+    // four Plateau runes were never shared (each player had to take each rune at its pedestal). Now like the camera
+    // and sensor flags above: for a partner near or in the same shrine, and at any distance with Shared progression
+    // (gate.inc world_event). SAVAGEWIND_COOP_RUNESHARE=0: off.
+    if (runeshare_on())
+        for (size_t i = 0; i < sizeof rune_flags / sizeof *rune_flags; i++) named_add(rune_flags[i], 0, UINT64_MAX);
     castle_named();  // (2026-11-14) the final boss's progress (castle.inc)
     memories_named();  // (2026-11-14) Captured Memories found (memories.inc)
     if (!quests_on()) return;

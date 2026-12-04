@@ -32,6 +32,16 @@ extern bool control_enabled(void);      // runtime/control.c
 #define VOICE_PTT_HANG_FRAMES 8    // 160 ms
 #define VOICE_OPEN_HANG_FRAMES 15  // 300 ms
 #define VOICE_PLC_MAX 3            // 60 ms max consecutive PLC
+// (107) Mic normalizer / compressor + soft-knee peak limiter
+#define VOICE_AGC_NOISE_FLOOR 0.004f  // ~-48 dBFS: below this, never boost background room hiss
+#define VOICE_AGC_TARGET_RMS  0.18f   // ~-15 dBFS speech target
+#define VOICE_AGC_MIN_GAIN    0.25f
+#define VOICE_AGC_MAX_GAIN    8.0f    // +18 dB max makeup gain
+#define VOICE_AGC_ATTACK      0.65f   // fast attack (~1 frame / 10-20 ms) when loud
+#define VOICE_AGC_RELEASE     0.12f   // smooth boost ramp (~160-300 ms) when quiet
+#define VOICE_AGC_DECAY       0.05f   // slow return toward 1.0x (~400 ms) during pauses
+#define VOICE_LIMIT_KNEE      0.75f
+#define VOICE_LIMIT_CEIL      0.92f   // ~30146 int16 brickwall ceiling
 
 typedef struct {
     bool valid;
@@ -66,9 +76,47 @@ static struct {
     float p_pos[COOP_MAX_PLAYERS][3];
 } v_spatial;
 
+static struct {
+    char mic[128];
+    int mode;
+    int range;
+    int volume;
+    bool agc;
+} v_cfg;
+
+bool coop_voice_agc_env_allowed(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_VOICE_AGC");
+        cached = !(e && !strcmp(e, "0"));
+    }
+    return cached != 0;
+}
+
+static int voice_effective_range(void) {
+    int r = g_settings.coop_voice_range;
+    if (coop_net_on() && !coop_net_is_host()) {
+        int hr = coop_net_voice_range();
+        if (hr >= 0 && hr < COOP_VOICE_RANGE_COUNT) r = hr;
+    }
+    return r >= 0 && r < COOP_VOICE_RANGE_COUNT ? r : COOP_VOICE_RANGE_30;
+}
+
+static void voice_sync_cfg_locked(void) {
+    // Bounded copy with forced NUL-terminator so concurrent UI edits to g_settings.coop_voice_mic
+    // never leave the voice thread reading an unterminated or unlocked string.
+    memcpy(v_cfg.mic, g_settings.coop_voice_mic, sizeof v_cfg.mic);
+    v_cfg.mic[sizeof v_cfg.mic - 1] = '\0';
+    v_cfg.mode = g_settings.coop_voice_mode;
+    v_cfg.range = voice_effective_range();
+    v_cfg.volume = g_settings.coop_voice_volume;
+    v_cfg.agc = g_settings.coop_voice_agc && coop_voice_agc_env_allowed();
+}
+
 static CoopVoiceStats v_stats;
 static int16_t *v_inj_buf;
 static int v_inj_len, v_inj_pos;
+static bool v_inj_agc;
 static FILE *v_rec_fp;
 static uint32_t v_rec_data_bytes;
 static bool v_logged_off;
@@ -210,17 +258,31 @@ static void *voice_thread_main(void *arg) {
     uint32_t tx_seq = 0;
     bool was_tx = false, gate_open = false;
     int hang_frames = 0;
+    float agc_gain = 1.0f;
+    int idle_frames = 0;
     uint64_t next_tick_ns = plat_now_ns();
 
     pthread_mutex_lock(&v_lock);
     v_stats.playback_open = play_stream != NULL;
     v_stats.capture_open = false;
+    v_stats.agc_gain = 1.0f;
     pthread_mutex_unlock(&v_lock);
 
     while (!atomic_load_explicit(&v_stop_req, memory_order_relaxed)) {
-        // Open or reopen capture device if mic setting changed
+        // Snapshot mic name and voice settings under v_lock (never read g_settings unlocked on voice thread)
         char want_mic[128];
-        snprintf(want_mic, sizeof want_mic, "%s", g_settings.coop_voice_mic);
+        int voice_mode, voice_range, voice_volume;
+        bool voice_agc;
+        pthread_mutex_lock(&v_lock);
+        memcpy(want_mic, v_cfg.mic, sizeof want_mic);
+        want_mic[sizeof want_mic - 1] = '\0';
+        voice_mode = v_cfg.mode;
+        voice_range = v_cfg.range;
+        voice_volume = v_cfg.volume;
+        voice_agc = v_cfg.agc;
+        pthread_mutex_unlock(&v_lock);
+
+        // Open or reopen capture device if mic setting changed
         if (sdl_ok && (!cap_tried || strcmp(want_mic, cur_mic) != 0)) {
             if (cap_stream) {
                 SDL_DestroyAudioStream(cap_stream);
@@ -244,19 +306,22 @@ static void *voice_thread_main(void *arg) {
 
         // ---- 1. Capture / dev-injection -> encode -> send
         int16_t cap_pcm[VOICE_FRAME];
-        bool have_pcm = false, from_inject = false;
+        bool have_pcm = false, from_inject = false, inj_agc = false;
 
         pthread_mutex_lock(&v_lock);
         if (v_inj_buf && v_inj_pos < v_inj_len) {
+            if (v_inj_pos == 0) agc_gain = 1.0f;  // fresh test injection starts at unity gain
             int avail = v_inj_len - v_inj_pos;
             int take = avail < VOICE_FRAME ? avail : VOICE_FRAME;
             memcpy(cap_pcm, v_inj_buf + v_inj_pos, (size_t)take * sizeof(int16_t));
             if (take < VOICE_FRAME) memset(cap_pcm + take, 0, (size_t)(VOICE_FRAME - take) * sizeof(int16_t));
             v_inj_pos += take;
+            inj_agc = v_inj_agc;
             if (v_inj_pos >= v_inj_len) {
                 free(v_inj_buf);
                 v_inj_buf = NULL;
                 v_inj_len = v_inj_pos = 0;
+                v_inj_agc = false;
             }
             have_pcm = true;
             from_inject = true;
@@ -283,7 +348,7 @@ static void *voice_thread_main(void *arg) {
         if (from_inject) {
             tx_now = true;
         } else if (have_pcm) {
-            if (g_settings.coop_voice_mode == COOP_VOICE_PTT) {
+            if (voice_mode == COOP_VOICE_PTT) {
                 if (input_coop_ptt_held()) {
                     tx_now = true;
                     hang_frames = VOICE_PTT_HANG_FRAMES;
@@ -307,7 +372,7 @@ static void *voice_thread_main(void *arg) {
                 }
                 tx_now = gate_open;
             }
-        } else if (was_tx && g_settings.coop_voice_mode == COOP_VOICE_PTT && !input_coop_ptt_held()) {
+        } else if (was_tx && voice_mode == COOP_VOICE_PTT && !input_coop_ptt_held()) {
             tx_now = false;
         } else if (was_tx && !cap_stream) {
             // Dev injection just finished and no capture stream
@@ -315,6 +380,54 @@ static void *voice_thread_main(void *arg) {
         }
 
         if (tx_now && have_pcm) {
+            idle_frames = 0;
+            double in_sum2 = 0.0;
+            for (int i = 0; i < VOICE_FRAME; i++) {
+                double s = cap_pcm[i] / 32768.0;
+                in_sum2 += s * s;
+            }
+            float rms_in = (float)sqrt(in_sum2 / VOICE_FRAME);
+            float rms_out = rms_in;
+            if (voice_agc && (!from_inject || inj_agc)) {
+                float prev_gain = agc_gain;
+                float desired = 1.0f;
+                float alpha = VOICE_AGC_DECAY;
+                if (rms_in > VOICE_AGC_NOISE_FLOOR) {
+                    desired = VOICE_AGC_TARGET_RMS / rms_in;
+                    if (desired < VOICE_AGC_MIN_GAIN) desired = VOICE_AGC_MIN_GAIN;
+                    if (desired > VOICE_AGC_MAX_GAIN) desired = VOICE_AGC_MAX_GAIN;
+                    alpha = desired < agc_gain ? VOICE_AGC_ATTACK : VOICE_AGC_RELEASE;
+                }
+                agc_gain += alpha * (desired - agc_gain);
+                double out_sum2 = 0.0;
+                const float knee_span = VOICE_LIMIT_CEIL - VOICE_LIMIT_KNEE;
+                for (int i = 0; i < VOICE_FRAME; i++) {
+                    float t = (float)(i + 1) / (float)VOICE_FRAME;
+                    float g = prev_gain + (agc_gain - prev_gain) * t;
+                    float x = (cap_pcm[i] / 32768.0f) * g;
+                    float ax = fabsf(x);
+                    if (ax > VOICE_LIMIT_KNEE) {
+                        float y = VOICE_LIMIT_KNEE + knee_span * tanhf((ax - VOICE_LIMIT_KNEE) / knee_span);
+                        if (y > VOICE_LIMIT_CEIL) y = VOICE_LIMIT_CEIL;
+                        x = x < 0.0f ? -y : y;
+                    }
+                    int32_t si = (int32_t)lrintf(x * 32767.0f);
+                    if (si > 30146) si = 30146;
+                    if (si < -30146) si = -30146;
+                    cap_pcm[i] = (int16_t)si;
+                    double so = cap_pcm[i] / 32768.0;
+                    out_sum2 += so * so;
+                }
+                rms_out = (float)sqrt(out_sum2 / VOICE_FRAME);
+            } else {
+                agc_gain = 1.0f;
+            }
+            pthread_mutex_lock(&v_lock);
+            v_stats.agc_gain = agc_gain;
+            v_stats.tx_rms_in = rms_in;
+            v_stats.tx_rms_out = rms_out;
+            pthread_mutex_unlock(&v_lock);
+
             uint8_t opus_out[COOP_VOICE_MAX_BYTES];
             opus_int32 nb = opus_encode(enc, cap_pcm, VOICE_FRAME, opus_out, COOP_VOICE_MAX_BYTES);
             if (nb > 0 && nb <= COOP_VOICE_MAX_BYTES) {
@@ -326,10 +439,13 @@ static void *voice_thread_main(void *arg) {
             }
             was_tx = true;
             atomic_store_explicit(&v_local_talking, true, memory_order_relaxed);
-        } else if (was_tx && (!tx_now || (!have_pcm && !cap_stream))) {
-            coop_net_send_voice(NULL, 0, ++tx_seq, COOP_VOICE_F_END);
-            was_tx = false;
-            atomic_store_explicit(&v_local_talking, false, memory_order_relaxed);
+        } else {
+            if (++idle_frames > 100) agc_gain = 1.0f;  // >2 s quiet: reset AGC toward unity
+            if (was_tx && (!tx_now || (!have_pcm && !cap_stream))) {
+                coop_net_send_voice(NULL, 0, ++tx_seq, COOP_VOICE_F_END);
+                was_tx = false;
+                atomic_store_explicit(&v_local_talking, false, memory_order_relaxed);
+            }
         }
 
         // ---- 2. Drain received voice packets into per-sender jitter buffers
@@ -371,8 +487,8 @@ static void *voice_thread_main(void *arg) {
         typeof(v_spatial) sp = v_spatial;
         pthread_mutex_unlock(&v_lock);
 
-        float max_dist = range_meters(g_settings.coop_voice_range);
-        float vol = (float)g_settings.coop_voice_volume / 100.0f;
+        float max_dist = range_meters(voice_range);
+        float vol = (float)voice_volume / 100.0f;
         if (vol < 0.0f) vol = 0.0f;
         if (vol > 2.0f) vol = 2.0f;
 
@@ -560,6 +676,9 @@ static void voice_start(void) {
     if (v_thread_on) return;
     static bool atexit_reg;
     if (!atexit_reg) { atexit_reg = true; atexit(coop_voice_shutdown); }
+    pthread_mutex_lock(&v_lock);
+    voice_sync_cfg_locked();
+    pthread_mutex_unlock(&v_lock);
     atomic_store_explicit(&v_stop_req, false, memory_order_relaxed);
     if (pthread_create(&v_tid, NULL, voice_thread_main, NULL) == 0) {
         v_thread_on = true;
@@ -585,6 +704,8 @@ void coop_voice_shutdown(void) {
 void coop_voice_update_spatial(bool in_world, uint32_t area, const float pos[3], const float cam_right[3],
                                const bool p_valid[COOP_MAX_PLAYERS], const uint32_t p_area[COOP_MAX_PLAYERS],
                                const float p_pos[COOP_MAX_PLAYERS][3]) {
+    // Always publish host's configured voice_range so guests stay in sync even if host's voice is off.
+    coop_net_set_voice_range(g_settings.coop_voice_range);
     if (!voice_should_run()) {
         if (v_thread_on) coop_voice_shutdown();
         if (coop_net_on()) {
@@ -599,6 +720,7 @@ void coop_voice_update_spatial(bool in_world, uint32_t area, const float pos[3],
     }
     v_logged_off = false;
     pthread_mutex_lock(&v_lock);
+    voice_sync_cfg_locked();
     v_spatial.in_world = in_world;
     v_spatial.area = area;
     memcpy(v_spatial.pos, pos, sizeof v_spatial.pos);
@@ -629,17 +751,19 @@ void coop_voice_get_stats(CoopVoiceStats *out) {
     out->enabled = voice_should_run();
     out->env_allowed = coop_voice_env_allowed();
     out->local_talking = coop_voice_local_talking();
+    out->agc_enabled = g_settings.coop_voice_agc && coop_voice_agc_env_allowed();
+    out->effective_range = voice_effective_range();
 }
 
-bool coop_voice_inject_tone(float hz, int ms) {
+bool coop_voice_inject_tone_amp(float hz, int ms, float amp, bool run_agc) {
     if (!voice_should_run()) return false;
-    if (hz < 50.0f || hz > 8000.0f || ms <= 0 || ms > 15000) return false;
+    if (hz < 50.0f || hz > 8000.0f || ms <= 0 || ms > 15000 || !isfinite(amp) || amp <= 0.0f || amp > 1.0f) return false;
     int n = (int)((int64_t)VOICE_RATE * ms / 1000);
     int16_t *buf = (int16_t *)malloc((size_t)n * sizeof(int16_t));
     if (!buf) return false;
     const double two_pi = 6.28318530717958647692;
     for (int i = 0; i < n; i++) {
-        double s = sin(two_pi * hz * i / VOICE_RATE) * 0.5;
+        double s = sin(two_pi * hz * i / VOICE_RATE) * (double)amp;
         buf[i] = (int16_t)(s * 32767.0);
     }
     pthread_mutex_lock(&v_lock);
@@ -647,9 +771,14 @@ bool coop_voice_inject_tone(float hz, int ms) {
     v_inj_buf = buf;
     v_inj_len = n;
     v_inj_pos = 0;
+    v_inj_agc = run_agc;
     pthread_mutex_unlock(&v_lock);
-    LOG("[coop] voice: dev inject tone %.1f Hz, %d ms (%d samples)\n", hz, ms, n);
+    LOG("[coop] voice: dev inject tone %.1f Hz, %d ms, amp=%.4f, agc=%d (%d samples)\n", hz, ms, amp, run_agc ? 1 : 0, n);
     return true;
+}
+
+bool coop_voice_inject_tone(float hz, int ms) {
+    return coop_voice_inject_tone_amp(hz, ms, 0.5f, false);
 }
 
 bool coop_voice_inject_wav(const char *path) {
