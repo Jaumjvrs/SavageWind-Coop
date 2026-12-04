@@ -866,7 +866,8 @@ static void enemies_frame(Cpu *c) {
             // (then base rises and the totals apply). SAVAGEWIND_COOP_DORMANT=0: off.
             static int dormant_c = -1;
             if (!settling && !e->spawned && !e->animal && e->base <= 1 && life <= 1 && !chuchu_name(e->name) &&
-                !strstr(e->name, "_Bone") && env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body(e->actor)) {
+                !stal_body_name(e->name) && !stal_head_name(e->name) &&
+                env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body(e->actor)) {
                 settling = true;
                 uint32_t rd = coop_net_remote_damage(e->hash);
                 // (DORMANTKILL, 2026-12-02, 3-player split playtest: player 3 killed a camp Bokoblin, 13 damage, that

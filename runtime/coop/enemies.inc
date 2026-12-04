@@ -1498,8 +1498,8 @@ static void chuchu_rise(Cpu *c, struct Enemy *e, uint64_t now) {
 static bool swap_hold(struct Enemy *e, double pos_age) {
     static int c = -1;
     // (not Stal parts or Chuchus: their bodies come and go with their own rules, STALSYNC2 / CHUCHU)
-    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal || strstr(e->name, "_Bone") ||
-        chuchu_name(e->name))
+    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal ||
+        stal_body_name(e->name) || stal_head_name(e->name) || chuchu_name(e->name))
         return false;
     uint64_t now = plat_now_ns();
     bool hold;
@@ -2632,7 +2632,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             // there did not reach the host's copy). The nearer guest runs it, so its game sends where it is.
             // SAVAGEWIND_COOP_DORMANTHAND=0: off.
             static int dhand_c = -1;
-            bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) && !strstr(e->name, "_Bone") &&
+            bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) &&
+                                 !stal_body_name(e->name) && !stal_head_name(e->name) &&
                                  e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
                                  env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
             if (!e->guest_runs && dg + OWNER_MARGIN < dh && (body || chuchu_buried_guest || stal_buried_guest || dormant_guest))
