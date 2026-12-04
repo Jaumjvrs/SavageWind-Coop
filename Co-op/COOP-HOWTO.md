@@ -167,6 +167,32 @@ tab (Savage Wind 0.7.0 and newer):
   Mods tab, or set `SAVAGEWIND_COOP_MODS=0`.
 - A Linkle-style mod without trousers: the other players now see her legs and shorts (before, the legs vanished).
 
+### Step-by-step: installing mods for Co-op
+
+#### Method A — Using SWMM+ (recommended for `.bnp` / GameBanana mods)
+1. Install **[7-Zip](https://www.7-zip.org/)** (required on Windows to unpack `.bnp`/`.7z` packages per character look;
+   Windows' built-in `tar.exe` does not support LZMA).
+2. In **SWMM+**, keep the game path pointed at your main `Savage Wind\savagewind.exe` (not inside `Co-op\`).
+3. Add your Switch BotW mods in SWMM+, tick any optional components you want (e.g. Linkle's Umbrella Glider), enable
+   them, and click **Deploy / Apply**.
+4. Place the `Co-op` folder inside your main `Savage Wind` folder (next to `savagewind.exe`) and launch
+   `Co-op\Savage Wind Co-op.exe`. A short setup window appears once while Co-op builds its overlay on top of your mods.
+5. In-game, open **Options > Co-op > Your look**, select your character (e.g. **Link**, **Linkle**, **Zelda**), and
+   choose **Apply look** (or restart).
+
+#### Method B — Using Savage Wind's built-in Mods tab (no mod manager)
+1. Extract each unpacked Switch mod into `Savage Wind\mods\<ModName>\` so its layout is either
+   `mods\<ModName>\romfs\Actor\...` (or `Model`, `Pack`, etc.) or `mods\<ModName>\Actor\...` directly.
+2. Open Savage Wind's **Settings > Mods**, enable the mods in the order you want, and close the menu.
+3. Launch `Co-op\Savage Wind Co-op.exe` — it detects enabled Mods-tab folders automatically and rebuilds the overlay.
+
+#### If your mods don't load in Co-op
+- **Check folder layout:** `Co-op\` must sit inside the main `Savage Wind\` folder (next to `savagewind.exe` and
+  `mods\`), not in a separate unrelated folder.
+- **Check Settings > Mods:** make sure **Load SWMM+'s mods** is turned on if you use SWMM+.
+- **Check the log (`Co-op\play\savagewind.log`):** look for lines starting with `mods:` — they report whether SWMM+ or
+  `mods.txt` was found, whether 7-Zip was missing, and which looks/world mods were built into the overlay.
+
 ## Off switches
 
 Every co-op feature can be turned off with an environment variable `SAVAGEWIND_COOP_<NAME>=0` set before the game
