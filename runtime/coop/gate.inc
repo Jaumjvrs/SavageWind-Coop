@@ -2036,6 +2036,15 @@ static bool revive_safe_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_SAFE_RESPAWN", &on);
 }
+static bool revive_floor_at(Cpu *c, const float ref[3], float out[3]) {
+    float dfrom[3] = {ref[0], ref[1] + 2.0f, ref[2]}, dto[3] = {ref[0], ref[1] - 2.0f, ref[2]};
+    float hp[3] = {0, 0, 0};
+    if (!looks_world_ray(c, dfrom, dto, hp) || fabsf(hp[1] - ref[1]) > 1.5f) return false;
+    float ufrom[3] = {ref[0], hp[1] + 0.35f, ref[2]}, uto[3] = {ref[0], hp[1] + 2.0f, ref[2]}, uhp[3] = {0, 0, 0};
+    if (looks_world_ray(c, ufrom, uto, uhp)) return false;
+    out[0] = ref[0], out[1] = hp[1] + 0.35f, out[2] = ref[2];
+    return true;
+}
 static bool revive_pick_safe_spot(Cpu *c, const float ref[3], float yaw_deg, float out[3]) {
     float yaw = yaw_deg * 3.14159265f / 180.0f;
     // Order: behind, left, right, behind-left, behind-right, front-left, front-right, front
@@ -2059,8 +2068,7 @@ static bool revive_pick_safe_spot(Cpu *c, const float ref[3], float yaw_deg, flo
         out[0] = cx, out[1] = hp[1] + 0.35f, out[2] = cz;
         return true;
     }
-    out[0] = ref[0], out[1] = ref[1] + 0.35f, out[2] = ref[2];
-    return false;
+    return revive_floor_at(c, ref, out);
 }
 
 // The death rule's second half (see revive_died): once back in the world after a death, restore rolled-back session
@@ -2094,6 +2102,8 @@ static void revive_frame(Cpu *c, uint64_t now) {
     int rmode = respawn_mode();
     char area[96];
     uint32_t here = local_area(area, sizeof area);
+    if (!strncmp(area, "CDungeon/", 9) && now - revive.since_ns < 400000000ull)
+        return;  // (issue #25: let shrine floor/platform collision settle after reload before raycasting/poking)
     if (rmode == COOP_RESPAWN_SAVE) {
         revive.pending = false;
         LOG("[coop] revive: staying at last save point (host respawn mode 2)\n");
@@ -2106,6 +2116,11 @@ static void revive_frame(Cpu *c, uint64_t now) {
             float dx = last_safe_pos[0] - me[0], dy = last_safe_pos[1] - me[1], dz = last_safe_pos[2] - me[2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
             float to[3] = {last_safe_pos[0], last_safe_pos[1] + 0.5f, last_safe_pos[2]};
+            if (revive_safe_on() && !revive_floor_at(c, last_safe_pos, to) && !revive_pick_safe_spot(c, last_safe_pos, 0.0f, to)) {
+                LOG("[coop] revive: staying at save point (no solid ground at death location %.1f %.1f %.1f)\n",
+                    last_safe_pos[0], last_safe_pos[1], last_safe_pos[2]);
+                return;
+            }
             uint64_t pa = control_cell_addr(&control_cell_player_pos);
             bool ok = pa && control_mem_poke(pa, to, sizeof to);
             LOG("[coop] revive: back at death location (%.0f m from the save point) at %.1f %.1f %.1f%s (we were at %.0f %.0f %.0f)\n",
@@ -2162,6 +2177,11 @@ static void revive_frame(Cpu *c, uint64_t now) {
     bool clear = false;
     if (safe_used) {
         clear = revive_pick_safe_spot(c, rs.pos, rs.yaw, to);
+        if (!clear) {
+            LOG("[coop] revive: staying at save point (no solid ground around partner at %.1f %.1f %.1f)\n",
+                rs.pos[0], rs.pos[1], rs.pos[2]);
+            return;
+        }
     } else {
         float yaw = rs.yaw * 3.14159265f / 180.0f;
         to[0] = rs.pos[0] - 1.5f * sinf(yaw);
