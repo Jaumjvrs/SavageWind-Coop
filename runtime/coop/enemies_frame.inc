@@ -100,13 +100,14 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
         if (native_pid <= 0 && e->owner_pid > 0) o->flags |= (uint32_t)(e->owner_pid & 7) << COOP_ENEMY_OWNER_SHIFT;
     }
     if (e->mine) {
-        uint64_t body = enemy_body(e->actor);
+        uint64_t body = enemy_body_for(e);
         if (body) {
             o->flags |= COOP_ENEMY_POS | enemy_look_flags(e->actor);
             memcpy(o->pos, (void *)(uintptr_t)(body + 0x1a0), 12);
             memcpy(o->rot, (void *)(uintptr_t)(body + 0x1d0), 16);
         } else if ((e->animal || (stalnight_on() && e->spawned && stal_body_name(e->name)) ||
-                    (keesepos_on() && !strncmp(e->name, "Enemy_Keese", 11))) &&
+                    (keesepos_on() && !strncmp(e->name, "Enemy_Keese", 11)) ||
+                    (enemy_set_up(e->actor) && !stal_body_name(e->name) && !chuchu_name(e->name))) &&
                    mtxpos_on()) {
             // (2026-12-02, KEESEPOS; "bats aren't synced", probe_keese: 3 host Keese, 0 guest copies in 30 s) a
             // flying Keese's body is not found by enemy_body: no position went out, so the guest never copied it
@@ -879,7 +880,7 @@ static void enemies_frame(Cpu *c) {
             static int dormant_c = -1;
             if (!settling && !e->spawned && !e->animal && e->base <= 1 && life <= 1 && !chuchu_name(e->name) &&
                 !stal_body_name(e->name) && !stal_head_name(e->name) &&
-                env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body(e->actor)) {
+                env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body_for(e)) {
                 settling = true;
                 uint32_t rd = coop_net_remote_damage(e->hash);
                 // (DORMANTKILL, 2026-12-02, 3-player split playtest: player 3 killed a camp Bokoblin, 13 damage, that

@@ -795,7 +795,9 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     // SAVAGEWIND_COOP_DEADSAVE=0: off.
     static int deadsave_c = -1;
     char dsflag[96];
-    if (!e->spawned && !twin && !enemy_set_up(a) && env_on("SAVAGEWIND_COOP_DEADSAVE", &deadsave_c) &&
+    // (issue #35) Host-only: a guest's solo save having killed a boss/enemy earlier must never wipe the host's world.
+    if (coop_net_is_host() && !e->spawned && !twin && !enemy_set_up(a) &&
+        env_on("SAVAGEWIND_COOP_DEADSAVE", &deadsave_c) &&
         snprintf(dsflag, sizeof dsflag, "MainField_%s_%u", e->name, e->hash) > 0 && gdt_get_bool(dsflag) == 1) {
         LOG("[coop] enemy %s %u: dead in our save (dormant here): told to the partners\n", e->name, e->hash);
         enemy_death_share(c, e);
@@ -813,23 +815,32 @@ static bool enemy_alive(const struct Enemy *e) {
 // pointer path). Accept a candidate only if it is a rigid body (vtable 0x7001b87b20, same on both) within 5 m of the
 // actor's matrix position.
 #define RIGID_BODY_VT 0x7001b87b20ull
-static bool body_ok(uint64_t a, uint64_t b) {
+static bool boss_enemy_name(const char *n) {
+    return !strncmp(n, "Enemy_Giant_", 12) || !strncmp(n, "Enemy_Golem_", 12) ||
+           !strncmp(n, "Enemy_Sandworm", 14) || !strncmp(n, "Enemy_SiteBoss_", 15);
+}
+static bool body_ok_r2(uint64_t a, uint64_t b, float max_d2) {
     if (!in_guest(b) || LD64(b) != RIGID_BODY_VT) return false;
     const float *bp = (const float *)(uintptr_t)(b + 0x1a0);
     const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
     float dx = bp[0] - m[3], dy = bp[1] - m[7], dz = bp[2] - m[11];
-    return dx * dx + dy * dy + dz * dz < 25.0f;
+    return dx * dx + dy * dy + dz * dz < max_d2;
 }
-static uint64_t enemy_body(uint64_t a) {
+static bool body_ok(uint64_t a, uint64_t b) { return body_ok_r2(a, b, 25.0f); }
+static uint64_t enemy_body_r2(uint64_t a, float max_d2) {
     uint64_t p = LD64(a + 0x578), q = in_guest(p) ? LD64(p + 0x80) : 0, b = in_guest(q) ? LD64(q + 0x410) : 0;
-    if (body_ok(a, b)) return b;
+    if (body_ok_r2(a, b, max_d2)) return b;
     p = LD64(a + 0x198);
     b = in_guest(p) ? LD64(p + 0x920) : 0;
-    if (body_ok(a, b)) return b;
+    if (body_ok_r2(a, b, max_d2)) return b;
     // (animals, 2026-11-16, not verified: the physics instance's main body, as objects.inc actor_rb's fast path)
     p = LD64(a + 0x190);
     b = in_guest(p) ? LD64(p + 0x78) : 0;
-    return body_ok(a, b) ? b : 0;
+    return body_ok_r2(a, b, max_d2) ? b : 0;
+}
+static uint64_t enemy_body(uint64_t a) { return enemy_body_r2(a, 25.0f); }
+static uint64_t enemy_body_for(const struct Enemy *e) {
+    return enemy_body_r2(e->actor, boss_enemy_name(e->name) ? 144.0f : 25.0f);
 }
 
 // A following copy keeps the body it had (2026-11-16, soak probe: a follower's actor matrix can stay where it was
@@ -846,7 +857,7 @@ static bool body_linked(uint64_t a, uint64_t b) {
     return in_guest(p) && LD64(p + 0x78) == b;
 }
 static uint64_t enemy_body_kept(const struct Enemy *e) {
-    uint64_t b = enemy_body(e->actor);
+    uint64_t b = enemy_body_for(e);
     if (!b && e->following && body_linked(e->actor, e->body)) b = e->body;
     return b;
 }
@@ -1714,7 +1725,9 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     double rfage = 99;
     coop_net_remote_enemy_flags(e->hash, &rfl, &rfage);
     bool their_mtx = (rfl & COOP_ENEMY_MTXPOS) != 0;
-    if (!body && !(e->animal && mtxpos_on())) return;  // (a buried Stal body: stal_rise)
+    bool allow_mtx = mtxpos_on() && (e->animal || (their_mtx && enemy_set_up(e->actor) && !stal_body_name(e->name) &&
+                                                   !chuchu_name(e->name)));
+    if (!body && !allow_mtx) return;  // (a buried Stal/Chuchu body: stal_rise / chuchu_rise)
     const float *am = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
     if (e->following && e->mtx_follow != !body) {  // (body found / lost while following: shown is in the other frame)
         e->following = false;
@@ -2563,7 +2576,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // (only enemies with a physics body: a dormant one - a Chuchu still underground: life 1, no AS, no body -
         // has no position to send, and changed hands every 3 s in a soak run)
         float dh = actor_dist(e->actor, me, p), dg = actor_dist(e->actor, rs.pos, p);
-        bool body = enemy_body(e->actor) != 0;
+        bool body = enemy_body_for(e) != 0;
         // (STALSYNC2) Lock Stal body ownership during assembly/emergence/knockdown transitions (Appear*, BlownOff*,
         // CatchArm*, CatchHead*, PreUnite*, Unite*, NoHead*, Down*, Die*) so ownership never flips mid-transition.
         bool stal_lock = false;
