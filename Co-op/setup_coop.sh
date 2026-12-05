@@ -317,6 +317,18 @@ permod_storage() {  # <merged overlay>
     return 1
 }
 permod_enabled_mods() {  # <profile.yml> -> lines "<id>\t<name>\t<opt|opt..>" of enabled mods (same rules as Windows)
+    # (#69) highest priority first: SWMM's "load_order:" ids, first = lowest (later mods override it); ties and mods not
+    # in it keep the profile's own order, after the listed ones
+    awk -F'\t' '
+        FNR == NR { sub(/\r$/, "")
+                    if ($0 ~ /^load_order:[ \t]*$/) { lo = 1; next }
+                    if (lo && $0 !~ /^[ \t]*-/) { lo = 0 }
+                    if (lo && match($0, /[0-9]+/)) pos[substr($0, RSTART, RLENGTH)] = ++n
+                    next }
+        { print (($1 in pos) ? pos[$1] : 0) "\t" FNR "\t" $0 }
+    ' "$1" <(permod_enabled_mods_raw "$1") | sort -t $'\t' -k1,1nr -k2,2n | cut -f3-
+}
+permod_enabled_mods_raw() {  # <profile.yml> -> the enabled mods in the profile's own order
     awk '
         { sub(/\r$/, "") }
         /^mods:[ \t]*$/ { inm = 1; next }
@@ -348,10 +360,44 @@ permod_is_look_dir() {  # same files as Test-CoopLookDir
     done
     return 1
 }
+# (#69) SWMM 0.2.6 "swmm-slim-1" zips: the game's paths at the top (Model/, UI/, Pack/...), the DLC's under Aoc/0010/,
+# SWMM's manifest.yml / meta.yml beside them. Laid out here as 01007EF00011E000/romfs/<path> (the DLC as romfs/aoc/0010,
+# where the overlay keeps add-on files); top-level files (the yml, odd names) are not game files. 0: done.
+permod_slim_tree() {  # <unpacked dir> <dest romfs>: moves its folders in (Aoc -> aoc)
+    local d n
+    mkdir -p "$2"
+    for d in "$1"/*/; do
+        [[ -d "$d" ]] || continue
+        n="$(basename "$d")"
+        case "$n" in
+            options|logs|[A-Za-z]:|[A-Za-z]_) ;;  # (a drive-path entry, "Q:...", unzip makes Q_)
+            [Aa][Oo][Cc]) [[ -e "$2/aoc" ]] || mv "$d" "$2/aoc" ;;
+            *) mv "$d" "$2/$n" ;;
+        esac
+    done
+}
+permod_slim() {  # <archive> <tmp> <tool> [<opt>...]
+    local arc="$1" tmp="$2" tool="$3" raw o
+    shift 3
+    raw="$tmp/.raw"
+    rm -rf "$raw"; mkdir -p "$raw"
+    case "$tool" in
+        unzip) unzip -qo "$arc" -d "$raw" >/dev/null 2>&1 || true ;;
+        bsdtar) bsdtar -xf "$arc" -C "$raw" >/dev/null 2>&1 || true ;;
+        *) "$tool" x -y -bd "-o$raw" "$arc" >/dev/null 2>&1 || true ;;
+    esac
+    if [[ ! -f "$raw/meta.yml" && ! -f "$raw/manifest.yml" ]]; then rm -rf "$raw"; return 1; fi
+    permod_slim_tree "$raw" "$tmp/01007EF00011E000/romfs"
+    for o in "$@"; do
+        [[ -d "$raw/options/$o" ]] && permod_slim_tree "$raw/options/$o" "$tmp/options/$o/01007EF00011E000/romfs"
+    done
+    rm -rf "$raw"
+    [[ -d "$tmp/01007EF00011E000/romfs" ]]
+}
 permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked romfs dir, then each option's, one per line
     local arc="$1" cache="$2" optstr="${3:-}" stamp romfs tmp tool="" o opts=()
     [[ -n "$optstr" ]] && IFS='|' read -r -a opts <<< "$optstr"
-    stamp="$(stat -c '%s|%Y' "$arc")|3|$optstr"
+    stamp="$(stat -c '%s|%Y' "$arc")|4|$optstr"
     romfs="$cache/01007EF00011E000/romfs"
     if [[ -f "$cache/.stamp" && "$(head -n 1 "$cache/.stamp")" == "$stamp" && -d "$romfs" ]]; then
         printf '%s\n' "$romfs"
@@ -380,6 +426,7 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
             "$tool" x -y -bd "-o$tmp" "$arc" "${incl[@]}" >/dev/null 2>&1 || true
         fi
         [[ -d "$tmp/01007EF00011E000/romfs" ]] && { ok=1; break; }
+        permod_slim "$arc" "$tmp" "$tool" "${opts[@]}" && { ok=1; break; }
         permod_log "$tool could not unpack $(basename "$arc")"
     done
     if (( ! ok )); then rm -rf "$tmp"; return 1; fi

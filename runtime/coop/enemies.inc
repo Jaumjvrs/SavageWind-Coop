@@ -150,6 +150,7 @@ static struct Enemy {
     float ice_frame;
     int32_t base;          // its full life (the highest seen)
     int32_t last;          // the life we last saw or wrote
+    bool life0_seen;       // (REVIVE) the game showed life 0 since its last life (so a full life is a new one)
     uint32_t own;          // damage our player dealt (running total, sent to the peer)
     uint32_t applied_remote;  // the peer's total last applied (for the log)
     uint64_t inject_ns;       // owner: when the peer's last damage was injected as a hit (0: none pending)
@@ -176,10 +177,20 @@ static struct Enemy {
     int wake_tries;        // (wake) extra hits injected because it still slept after the take-over
     bool wake_battle;      // (2026-11-14, softlock) taken over mid-fight: an idle AS counts as "asleep" in the check
     uint64_t follow_ns;    // (softlock) when this copy started following (own_as is only fresh just after that)
+    uint64_t noticed_ns;   // (NOTICE) when this following copy noticed our Link by itself (0: not)
+    uint64_t echo_log_ns;  // (ALERTSWAP) last "an echo" log line
+    char played_prev[32];  // (NOTICE) the AS we told it to play before `playing`
     uint64_t rise_ns;      // (STALRISE) when a buried Stal body here was last told to rise
     int rise_n;            // (STALRISE) rise tries since it was last up here
     uint64_t fight_ns;     // (softlock, host) when the side running it last showed a battle AS
+    uint64_t alert_ns;     // (ALERTSWAP, host) since when it shows only alert ASes (0: not alerted)
+    uint64_t alarm_ns;     // (LOOKOUT, host) a lookout: when the side running it last showed an alarm AS
+    uint64_t armor_log_ns; // (ARMORAIM) last log line
     bool tgt_partner;      // (2026-11-14, target) we run it and point it at the other player's avatar
+    uint64_t tgt_lost_ns;  // (LOSTAIM) since when, steered at the avatar, it shows only alert ASes (0: not)
+    uint64_t tgt_avoid_until;  // (LOSTAIM) until then it is not steered at the avatar again
+    float face_pre, face_job, face_jobs[6];  // (FACECHECK) largest facing error of the copy (deg) before job 0 / after a job / after job i
+    uint64_t face_log_ns;      // (FACECHECK) last check
     uint64_t tgt_av;       // (n4) which remote avatar (the partner's or, MULTITARGET, an extra player's)
     int tgt_pid;           // (n4) and that player's id
     uint64_t tgt_ns, tgt_log_ns;
@@ -1080,6 +1091,7 @@ static void stasisfoe_ai_job(Cpu *c) {
     }
 }
 static void enemy_reapply(uint64_t a);
+static void enemy_reapply_at(uint64_t a, int where);
 static void enemy_look_job(Cpu *c, uint64_t a, bool before);
 
 // (2026-11-18, events worker, dev `coop evanim`) calls of each wrapped job for one watched actor (the avatar)
@@ -1094,14 +1106,15 @@ static void thaw_call(Cpu *c, int i) {
         !stasisfoe_controls_actor(a) &&
         (LD8(a + ENEMY_FLAGS) & ENEMY_SKIP_AI)) {
         ST8(a + ENEMY_FLAGS, (uint8_t)(LD8(a + ENEMY_FLAGS) & ~ENEMY_SKIP_AI));
+        if (i == 0) enemy_reapply_at(a, 0);  // (FACEPRE / FACECHECK)
         if (i == 0) enemy_look_job(c, a, true);  // (ENEMYLOOK: the spine solver the frozen copy's model update skips)
         thaw_orig[i](c);
         if (i == 0) enemy_look_job(c, a, false);
         ST8(a + ENEMY_FLAGS, (uint8_t)(LD8(a + ENEMY_FLAGS) | ENEMY_SKIP_AI));
         // Thawed jobs also move the copy on their own (job 0x700151f090 dragged it 30-50 m off the host's position;
         // with the put-back after that job only, half the samples were still 11-28 m off): put it back where the host
-        // has it after every one.
-        enemy_reapply(a);
+        // has it after every one. (FACECHECK: 1 + i says which job, for the facing numbers.)
+        enemy_reapply_at(a, 1 + i);
     } else {
         thaw_orig[i](c);
     }
@@ -1633,6 +1646,60 @@ static bool stal_skull(Cpu *c, struct Enemy *e, bool fresh, const float p[3], co
     return true;
 }
 
+// ---- NOTICE (one world, split test 2026-12-02: "the enemies do not see the players"; the same with
+// SAVAGEWIND_COOP_ONEWORLD=0). The game's enemy AI only perceives its own game's Link. The game whose player is nearer
+// (OWNER_MARGIN) runs an enemy; in the other game it follows, and when that copy noticed its own Link (guest log:
+// "plays the host's Squat (was Notice)"), the next frame put the owner's idle AS back over it: the player it saw
+// was never attacked, and the owner's AI, idle, never saw that player either (it only steers a fighting enemy at the
+// avatar). Now a following copy whose game sets a Notice-type AS by itself (not one we played) while the owner's is
+// not a battle AS keeps it for NOTICE_NS, and the enemy changes hands to that side: the host decides (the guest sends
+// COOP_ENEMY_NOTICED). The take-over then finds a battle AS and kicks the AI awake at its own Link (WAKE_KICK).
+// SAVAGEWIND_COOP_NOTICE=0 turns it off.
+#define NOTICE_NS 2000000000ull
+static bool battle_as(const char *as);
+static bool alertswap_on(void);
+static bool alert_as(const char *as);
+// The owner's AS lets the other copy's notice take it: not fighting, and (ALERTSWAP, split test 5 2026-12-03) not on
+// alert either - hand-overs of an enemy already looking about (Doubt) restarted its Notice each time, and the copy
+// showed its own Notice over the owner's Doubt: both screens looped the alert animation.
+static bool campmates_on(void);
+static bool camp_has_mates(const struct Enemy *e);
+static bool stalewake_on(void);
+static bool notice_calm(const char *as) { return !battle_as(as) && !(alertswap_on() && alert_as(as)); }
+// (ALERTSWAP, split test 9 2026-12-03: player 1 walked up to 50 m, no sight of the camp; player 2 hid near it. The
+// copies in player 1's game played player 2's game's Notice, and their camp mates' own AI in player 1's game then
+// "noticed" too (Bokoblins alert each other): NOTICE handed them to player 1, its AI looked about, player 2's copies
+// echoed that back - the alert looped on both screens. Alone, at the same place, nothing.) A copy's own notice while a
+// copy within NOTICE_ECHO_M shows the other game's alert or fight is that echo, not our Link: no hand-over.
+#define NOTICE_ECHO_M 40.0f
+// (split test 10 2026-12-03: a copy in player 1's game showed Notice by itself with player 1 over 100 m away and no
+// mate on alert - not a sight of our Link. A copy's own notice counts only with our Link within NOTICE_NEAR_M.)
+#define NOTICE_NEAR_M 40.0f
+static bool notice_echo(const struct Enemy *e) {
+    if (!alertswap_on()) return false;
+    const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *o = &enemies[i];
+        if (o == e || !o->hash || !o->actor || !o->following || !o->playing[0]) continue;
+        if (!alert_as(o->playing) && !battle_as(o->playing)) continue;
+        const float *q = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+        float dx = q[3] - m[3], dy = q[7] - m[7], dz = q[11] - m[11];
+        if (dx * dx + dy * dy + dz * dz < NOTICE_ECHO_M * NOTICE_ECHO_M) return true;
+    }
+    return false;
+}
+static bool notice_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_NOTICE") && !strcmp(getenv("SAVAGEWIND_COOP_NOTICE"), "0"));
+    return on;
+}
+static bool notice_as(const char *as) {
+    return !strstr(as, "CareFree") && (strstr(as, "Notice") || strstr(as, "Find") || strstr(as, "Warn") ||
+                                       strstr(as, "Cry"));
+}
+static bool enemy_noticed(const struct Enemy *e, uint64_t now) {
+    return notice_on() && e->following && e->noticed_ns && now - e->noticed_ns < NOTICE_NS;
+}
 static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     float p[3], rot[4];
     double age = 99;
@@ -1730,6 +1797,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     e->body = body;
     if (!e->following) {
         e->playing[0] = 0;  // Only an animation applied during this follow period can be released on takeover.
+        e->played_prev[0] = 0, e->noticed_ns = 0;
         // (wake, 2026-11-14) The AS our own AI chose last: its current action waits on it (see enemy_wake).
         player_as_name(c, e->actor, e->own_as, sizeof e->own_as);
         enemy_ai(e, false);
@@ -1776,9 +1844,53 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     if (enemy_anim_on() && as[0] && !e->ice_held) {
         char cur[64];
         player_as_name(c, e->actor, cur, sizeof cur);
+        uint64_t now = plat_now_ns();
+        // (NOTICE) our game's own AS, not one we played: our Link was noticed. Kept while the hand-over comes.
+        bool own_notice = notice_on() && !e->animal && life > 0 && e->playing[0] && strcmp(cur, e->playing) &&
+                          strcmp(cur, e->played_prev) && strcmp(cur, as) && notice_as(cur) && notice_calm(as);
+        float me_d = -1;
+        if (own_notice && alertswap_on() && player_info_ptr()) {
+            float p[3];
+            me_d = actor_dist(e->actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), p);
+            if (me_d > NOTICE_NEAR_M) {
+                own_notice = false;
+                if (now - e->echo_log_ns > NOTICE_NS)
+                    LOG("[coop] enemy %s %u: own %s with our player %.0f m away: not ours\n", e->name, e->hash,
+                        cur, me_d);
+                e->echo_log_ns = now;
+            }
+        }
+        if (own_notice && campmates_on() && camp_has_mates(e)) {
+            // (CAMPMATES, split test 14 2026-12-03: copies of camp mates showed their own Notice with our Link 95 m
+            // away - their talk, not a sight - and at 30 m that moved two of the group to our game: split, the loop
+            // again. A group changes hands by its leader's distance, hits and fights; NOTICE is for lone enemies.)
+            own_notice = false;
+            if (now - e->echo_log_ns > NOTICE_NS)
+                LOG("[coop] enemy %s %u: own %s in a group: not a hand-over (CAMPMATES)\n", e->name, e->hash, cur);
+            e->echo_log_ns = now;
+        }
+        if (own_notice && notice_echo(e)) {
+            own_notice = false;
+            if (now - e->echo_log_ns > NOTICE_NS)
+                LOG("[coop] enemy %s %u: own %s while a mate shows the other game's alert: an echo\n", e->name,
+                    e->hash, cur);
+            e->echo_log_ns = now;
+        }
+        if (own_notice) {
+            if (!e->noticed_ns || now - e->noticed_ns > NOTICE_NS)
+                LOG("[coop] enemy %s %u noticed our player here (AS %s; the other side's is %s; %.0f m): asking for it\n",
+                    e->name, e->hash, cur, as, me_d);
+            e->noticed_ns = now, e->follow_ns = now;  // (enemy_wake: this AS is our AI's own now)
+            snprintf(e->own_as, sizeof e->own_as, "%s", cur);
+        }
+        if (enemy_noticed(e, now) && notice_calm(as)) return;
         if (strcmp(cur, as)) {
+            // (STALEWAKE) The first mirror of this follow period replaces what our AI asked for last: that request
+            // (often Notice, from the partner's avatar walking up) shows only now, one read after own_as was taken.
+            if (!e->playing[0] && cur[0] && stalewake_on()) snprintf(e->own_as, sizeof e->own_as, "%s", cur);
             play_anim(c, e->actor, as, 0);
             if (strcmp(e->playing, as)) {
+                snprintf(e->played_prev, sizeof e->played_prev, "%s", e->playing);
                 snprintf(e->playing, sizeof e->playing, "%s", as);
                 LOG("[coop] enemy %s %u plays the host's %s (was %s)\n", e->name, e->hash, as, cur);
             }
@@ -1797,11 +1909,74 @@ static bool enemy_thawed(uint64_t a) {
 }
 
 // After a thawed job moved a following copy: its body and both matrices back to the host's pose (e->shown, e->rot).
-static void enemy_reapply(uint64_t a) {
-    if (npc_thawed(a)) { npc_reapply(a); return; }
+// (FACECHECK, play-test 2026-12-05: a copy fighting the partner faced our Link instead) How far, in degrees, the
+// copy's matrix faces from the owner's rotation (e->rot), seen right before we put it back.
+static float face_err(uint64_t a, const float *q) {
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+    float x = q[0], y = q[1], z = q[2], w = q[3];
+    float fx = 2 * (x * z + y * w), fz = 1 - 2 * (x * x + y * y);
+    if (!isfinite(m[2] + m[10] + fx + fz)) return 0;
+    float d = atan2f(m[2], m[10]) - atan2f(fx, fz);
+    while (d > 3.14159265f) d -= 6.2831853f;
+    while (d < -3.14159265f) d += 6.2831853f;
+    return fabsf(d) * 57.29578f;
+}
+static void enemy_reapply_at(uint64_t a, int where);
+static void enemy_reapply(uint64_t a) { enemy_reapply_at(a, 1); }
+static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 (FACEPRE), 1 after a job
+    if (npc_thawed(a)) { if (where) npc_reapply(a); return; }
     for (int i = 0; i < enemy_count; i++) {
         struct Enemy *e = &enemies[i];
         if (!e->following || e->actor != a) continue;
+        {
+            float fe = face_err(a, e->rot);
+            if (where && fe > e->face_job) e->face_job = fe;
+            if (where >= 1 && where <= 6 && fe > e->face_jobs[where - 1]) e->face_jobs[where - 1] = fe;
+            static int facescan = -1;  // (dev) SAVAGEWIND_COOP_FACESCAN=1: where in the body a rotation like the job's is
+            if (facescan < 0) facescan = getenv("SAVAGEWIND_COOP_FACESCAN") && !strcmp(getenv("SAVAGEWIND_COOP_FACESCAN"), "1");
+            static uint64_t scan_ns[ENEMY_TABLE];
+            if (facescan && where == 4 && fe > 30 && in_guest(e->body) && i < ENEMY_TABLE &&
+                plat_now_ns() - scan_ns[i] > 700000000ull) {
+                scan_ns[i] = plat_now_ns();
+                const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+                float my = atan2f(m[2], m[10]) * 57.29578f;
+                char out[600];
+                int n = snprintf(out, sizeof out, "mtx yaw %.0f, rot yaw %.0f; unit quats in body:", my,
+                                 atan2f(2 * (e->rot[0] * e->rot[2] + e->rot[1] * e->rot[3]),
+                                        1 - 2 * (e->rot[0] * e->rot[0] + e->rot[1] * e->rot[1])) * 57.29578f);
+                for (uint32_t off = 0; off < 0x600 && n < (int)sizeof out - 40; off += 4) {
+                    const float *q = (const float *)(uintptr_t)(e->body + off);
+                    float nn = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+                    if (!(fabsf(nn - 1) < 0.01f) || fabsf(q[1]) < 0.05f) continue;
+                    float qy = atan2f(2 * (q[0] * q[2] + q[1] * q[3]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])) * 57.29578f;
+                    n += snprintf(out + n, sizeof out - n, " +%x:%.0f", off, qy);
+                }
+                LOG("[coop] facescan %s %u: %s\n", e->name, e->hash, out);
+                // the matrix's facing as an angle (rad) or a (sin, cos) / (x, z) direction, in the actor and body
+                float yr = atan2f(m[2], m[10]), sn = sinf(yr), cs = cosf(yr);
+                n = 0;
+                for (int which = 0; which < 2; which++) {
+                    uint64_t base = which ? e->body : a;
+                    uint32_t span = which ? 0x600 : 0x1400;
+                    for (uint32_t off = 0; off + 8 <= span && n < (int)sizeof out - 30; off += 4) {
+                        const float *f = (const float *)(uintptr_t)(base + off);
+                        bool ang = fabsf(f[0] - yr) < 0.02f && fabsf(yr) > 0.1f;
+                        bool dir = fabsf(f[0] - sn) < 0.02f && (fabsf(f[1] - cs) < 0.02f || fabsf(f[2] - cs) < 0.02f) &&
+                                   fabsf(sn) > 0.1f;
+                        if (ang || dir)
+                            n += snprintf(out + n, sizeof out - n, " %s+%x:%s", which ? "body" : "actor", off,
+                                          ang ? "rad" : fabsf(f[1] - cs) < 0.02f ? "sc" : "s_c");
+                    }
+                }
+                out[n] = 0;
+                LOG("[coop] facescan %s %u: stale facing %.0f found at%s\n", e->name, e->hash, my, n ? out : " (nothing)");
+            }
+            if (!where && fe > e->face_pre) e->face_pre = fe;
+        }
+        // (FACEPRE) the owner's pose also right before job 0 (the model update), not only after each job: a job that
+        // starts from the pose our physics left would pose the model facing that way. SAVAGEWIND_COOP_FACEPRE=0: off.
+        static int facepre_c = -1;
+        if (!where && !env_on("SAVAGEWIND_COOP_FACEPRE", &facepre_c)) return;
         uint64_t body = e->body;  // (not enemy_body: mid-snap the body and the matrix can be > 5 m apart)
         if (e->mtx_follow && !body) { enemy_put_mtx(a, e->shown, e->rot); return; }  // (MTXPOS)
         if (!in_guest(body)) return;
@@ -1811,6 +1986,18 @@ static void enemy_reapply(uint64_t a) {
         for (int k = 0; k < 4; k++) memcpy((void *)(uintptr_t)(body + pos_at[k]), e->shown, 12);
         memcpy((void *)(uintptr_t)(body + 0x1d0), e->rot, 16);
         memcpy((void *)(uintptr_t)(body + 0x1e0), e->rot, 16);
+        // (FACEDIR, play-test 2026-12-05: a copy fighting the partner faced our Link) The pose job 0x700151fe18 turns
+        // the body back to the facing direction kept at body +0x190 (x, y, z; probe_facing.sh FACESCAN: always that
+        // stale facing, 30-120 deg off the owner's, e.g. the way its AI faced before the other game took it). So that
+        // direction is the owner's too. SAVAGEWIND_COOP_FACEDIR=0: off.
+        static int facedir_c = -1;
+        if (env_on("SAVAGEWIND_COOP_FACEDIR", &facedir_c)) {
+            float q0 = e->rot[0], q1 = e->rot[1], q2 = e->rot[2], q3 = e->rot[3];
+            float fx = 2 * (q0 * q2 + q1 * q3), fz = 1 - 2 * (q0 * q0 + q1 * q1);
+            float *d = (float *)(uintptr_t)(body + 0x190);
+            float hl = sqrtf(d[0] * d[0] + d[2] * d[2]), fl = sqrtf(fx * fx + fz * fz);
+            if (isfinite(hl + fl) && hl > 0.5f && fl > 0.5f) d[0] = fx / fl * hl, d[2] = fz / fl * hl;
+        }
         float x = e->rot[0], y = e->rot[1], z = e->rot[2], w = e->rot[3];  // quaternion -> 3x4 row-major
         float m[12] = {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), e->shown[0],
                        2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), e->shown[1],
@@ -1819,6 +2006,24 @@ static void enemy_reapply(uint64_t a) {
         memcpy((void *)(uintptr_t)(a + ACTOR_MTX2), m, sizeof m);
         return;
     }
+}
+
+// (FACECHECK) once a second per following copy: a facing error over 30 degrees goes to the log.
+// SAVAGEWIND_COOP_FACECHECK=0: no lines.
+static void enemy_face_log(Cpu *c, struct Enemy *e, uint64_t now) {
+    static int fc_c = -1;
+    if (now - e->face_log_ns < 1000000000ull || !env_on("SAVAGEWIND_COOP_FACECHECK", &fc_c)) return;
+    e->face_log_ns = now;
+    float fr = in_guest(e->actor) ? face_err(e->actor, e->rot) : 0;
+    if (e->face_pre > 30 || e->face_job > 30 || fr > 30) {
+        char as[64];
+        player_as_name(c, e->actor, as, sizeof as);
+        LOG("[coop] facing: %s %u copy off by %.0f deg before job 0, %.0f after a job, %.0f now (AS %s; jobs %.0f %.0f %.0f %.0f %.0f %.0f)\n",
+            e->name, e->hash, e->face_pre, e->face_job, fr, as, e->face_jobs[0], e->face_jobs[1], e->face_jobs[2],
+            e->face_jobs[3], e->face_jobs[4], e->face_jobs[5]);
+    }
+    e->face_pre = e->face_job = 0;
+    memset(e->face_jobs, 0, sizeof e->face_jobs);
 }
 
 // ---- hit reaction (2026-11-08). Dev only now (`coop flinch`): 0x7000bdd410(actor, AttackInfo*) turned out to be
@@ -1858,6 +2063,7 @@ static struct { uint64_t addr; volatile uint32_t len; volatile int fresh; int li
 // plateau Bokoblin's receiver *(actor+0x840) during a hit): +0x44/+0x48 damage, +0x50 0, +0x54 kind (15 there;
 // the AttackInfo of other hits had 2), +0x5c 2, +0x6c 0, +0x7c 2, +0x8c 0x10. The next frame the game resets them.
 #define ENEMY_RECEIVER 0x840
+#define ENEMY_CONTACT 0x708  // (COPYBUMP, enemies_frame.inc) the contact damage record: +0 a link to the actor touching it
 static bool enemy_inject(uint64_t actor, int damage, int kind) {
     uint64_t r = LD64(actor + ENEMY_RECEIVER);
     if (!in_guest(r)) return false;
@@ -1927,6 +2133,7 @@ static void enemy_kick(struct Enemy *e, uint64_t now) {
     e->inject_ns = now;
 }
 // AS names of a sleeping / hidden enemy (Bokoblin camp: Hide).
+static uint64_t ew_weapon(uint64_t a, int k, char *name, size_t cap);  // (coop/enemyweapon.inc)
 static bool asleep_as(const char *as) { return !strcmp(as, "Hide") || strstr(as, "Sleep"); }
 // ---- softlock fixes (2026-11-14, play-test: enemy AI did not switch targets smoothly and often stayed
 // softlocked until hit). Seen in the play-test logs
@@ -1942,7 +2149,10 @@ static bool asleep_as(const char *as) { return !strcmp(as, "Hide") || strstr(as,
 // A battle AS (Bokoblin/Moblin/Lizalfos names seen in the logs and the AS lists).
 static bool battle_as(const char *as) {
     static const char *const sub[] = {"Battle", "Arrow", "Bow", "Attack", "Guard", "Grab", "Damage", "Throw",
-                                      "Search", "Notice", "Cry", "Rush", "Jump", "Dash", "Find", "Warn", "Noise"};
+                                      "Search", "Notice", "Cry", "Rush", "Jump", "Dash", "Find", "Warn", "Noise",
+                                      "Signal"};
+    // (Signal, split 2026-12-04 01:31: a camp lookout blowing its horn - the camp's alarm - counted as calm, so the
+    // calm-enemy rules (distance, CAMPMATES, a copy's own Notice) could move it mid-alarm; seen looping Signal.)
     if (!as[0] || strstr(as, "CareFree")) return false;  // (SearchCareFree: a calm look-around)
     if (!strcmp(as, "Run") || !strcmp(as, "Turn")) return true;
     for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++)
@@ -2034,6 +2244,15 @@ static bool target_calm_on(void) { return env_on("SAVAGEWIND_COOP_TARGET_CALM", 
 // (still asleep 1.5 s after an aggro hand-over -> back to the host) stays. SAVAGEWIND_COOP_ENEMY_WAKE=0 turns it off.
 #define WAKE_RETRY_NS 600000000ull
 #define WAKE_TRIES 2
+// (STALEWAKE, automatic split test 2026-12-03) A calm camp that changed hands after following for minutes stood in
+// Talk / ListenStart / Dance with the new side's Link 13 m away, deaf to everything but hits; the player saw "enemies
+// that see neither player". Each copy's AI had been frozen just as it asked for Notice (the partner's avatar walking
+// up) and the mirror replaced that Notice at once; WAKE_FRESH then kept the stale own AS on the take-over, so the
+// frozen action waited for a Notice that never came. Playing Notice on one by hand woke it (Run, Search). So an alert
+// the AI asked for is given back at any age, unless the copy shows a fight (the battle kick wakes those).
+// SAVAGEWIND_COOP_STALEWAKE=0: off (WAKE_FRESH alone, as before).
+static int stalewake_c = -1;
+static bool stalewake_on(void) { return env_on("SAVAGEWIND_COOP_STALEWAKE", &stalewake_c); }
 static bool wake_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMY_WAKE") && !strcmp(getenv("SAVAGEWIND_COOP_ENEMY_WAKE"), "0"));
@@ -2042,12 +2261,13 @@ static bool wake_on(void) {
 // Just after enemy_ai(e, true) on a take-over (game thread).
 static void enemy_wake(Cpu *c, struct Enemy *e) {
     if (!wake_on() || !e->own_as[0]) return;
-    if (wake_fresh_on()) {  // (softlock, 2026-11-14: "Hide given back (was showing Run)"; "Run given back (was Die)")
-        int32_t life = (int32_t)LD32(e->actor + ENEMY_LIFE);
-        if (life <= 0 || plat_now_ns() - e->follow_ns > WAKE_FRESH_NS) return;
-    }
     char cur[64];
     player_as_name(c, e->actor, cur, sizeof cur);
+    if (wake_fresh_on()) {  // (softlock, 2026-11-14: "Hide given back (was showing Run)"; "Run given back (was Die)")
+        int32_t life = (int32_t)LD32(e->actor + ENEMY_LIFE);
+        bool stale_alert = stalewake_on() && (alert_as(e->own_as) || notice_as(e->own_as)) && !battle_as(cur);
+        if (life <= 0 || (plat_now_ns() - e->follow_ns > WAKE_FRESH_NS && !stale_alert)) return;
+    }
     if (strcmp(cur, e->own_as)) {
         play_anim(c, e->actor, e->own_as, 0);
         LOG("[coop] enemy %s %u wake: its own AI's AS %s given back (was showing %s)\n", e->name, e->hash, e->own_as,
@@ -2097,6 +2317,8 @@ static void enemy_wake_check(Cpu *c, struct Enemy *e, uint64_t now) {
 #define TGT_RANGE 30.0f              // the partner must be this close to the enemy
 #define TGT_MARGIN 2.5f              // ... and this much nearer than our player (no recent hits)
 #define TGT_HOLD_NS 1500000000ull    // at most one change of target per 1.5 s
+#define LOSTAIM_NS 5000000000ull      // (LOSTAIM) only alert ASes this long at the avatar: given up
+#define LOSTAIM_AVOID_NS 12000000000ull  // (LOSTAIM) then not steered at the avatar for this long
 #define OCTO_MIN 20.0f               // (Octoroks: their AI shoots at 20..35 m)
 #define OCTO_MAX 35.0f
 #define OCTO_WAKE_NS 3000000000ull
@@ -2252,11 +2474,52 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     // (run-time enemies: the native side's own AI only, as before - unless SPAWNDEDUP: the host's random spawns are
     // the guest's too then, so they may go for the guest's avatar like placed enemies)
     if (!target_on() || (e->spawned && !(e->native && spawndedup_on()))) return;
+    // (ARMORAIM, split 2026-12-05: a lookout that saw both players never rang its bell - it looped BattleWait / Noise /
+    // Cry; sim bD1: 15 s of Warn, its target neither our Link nor the avatar; sim bC1 named it: Dm_CoopA_Armor_043_
+    // Upper.) The avatar's clothes are puppet actors (avatar.inc) the enemy AI can see and pick as its target, and a
+    // puppet is no player: the AI never goes on (bell, attack). So a target that is an avatar puppet becomes our Link;
+    // if the other player is the one it should chase, the usual rules move it (NOTICE in the other game, LOSTSWAP).
+    // SAVAGEWIND_COOP_ARMORAIM=0: off.
+    {
+        static int armoraim_c = -1;
+        uint64_t t = enemy_target_actor(e->actor);
+        const char *tn = t ? (const char *)(uintptr_t)(t + 0x1c) : "";
+        if (t && !strncmp(tn, "Dm_CoopA_", 9) && env_on("SAVAGEWIND_COOP_ARMORAIM", &armoraim_c)) {
+            enemy_set_target(c, e->actor, 0);
+            e->tgt_partner = false;
+            e->tgt_ns = now;
+            if (now - e->armor_log_ns > 5000000000ull)
+                LOG("[coop] enemy %s %u aimed at the avatar's %.40s: our player instead (ARMORAIM)\n", e->name,
+                    e->hash, tn);
+            e->armor_log_ns = now;
+        }
+    }
     if (now - e->tgt_as_ns > THREAT_AS_NS) {  // (threat: which enemies we run are fighting, for the group spread)
         char as[64];
         player_as_name(c, e->actor, as, sizeof as);
         if (battle_as(as)) e->tgt_battle_ns = now;
         e->tgt_as_ns = now;
+        // (LOSTAIM, split play-test 2026-12-05: the camp's last Bokoblin, steered at the partner's avatar, played
+        // only Turn - the "?" on both screens - for half a minute and attacked nobody; the game's enemy AI does not
+        // really perceive the avatar.) Steered at the avatar and showing only alert ASes (Turn, Notice, Search...) for
+        // LOSTAIM_NS: our Link is its target again (its AI sees that one and goes on), and it is not steered at the
+        // avatar for LOSTAIM_AVOID_NS. If the other player is the nearer one, LOSTSWAP moves it to their game.
+        // SAVAGEWIND_COOP_LOSTAIM=0: off.
+        static int lostaim_c = -1;
+        if (e->tgt_partner && alert_as(as) && env_on("SAVAGEWIND_COOP_LOSTAIM", &lostaim_c)) {
+            if (!e->tgt_lost_ns) e->tgt_lost_ns = now;
+            else if (now - e->tgt_lost_ns > LOSTAIM_NS) {
+                e->tgt_lost_ns = 0;
+                e->tgt_partner = false;
+                e->tgt_ns = now;
+                e->tgt_avoid_until = now + LOSTAIM_AVOID_NS;
+                enemy_set_target(c, e->actor, 0);
+                LOG("[coop] enemy %s %u: steered at the avatar but only %s for %.0f s: our player again (LOSTAIM)\n",
+                    e->name, e->hash, as, LOSTAIM_NS / 1e9);
+            }
+        } else {
+            e->tgt_lost_ns = 0;
+        }
     }
     // (2026-12-01, Reddit report: a Great Plateau Guardian kept targeting both players and never fired) A Guardian
     // needs several seconds of steady aim before its beam; steering its AI between our Link and the partner's avatar
@@ -2307,6 +2570,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
                 want = threat_pick(e, dm, dp, our_hit, their_hit, now);
             }
         }
+        if (now < e->tgt_avoid_until) want = false;  // (LOSTAIM, above)
     }
     bool old_ok = false;  // (n4) the avatar it is steered at is still here
     for (int t = 0; t < rav_n; t++) old_ok |= e->tgt_av && rav[t].actor == e->tgt_av;
@@ -2328,9 +2592,10 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     uint64_t tav = e->tgt_partner && e->tgt_av ? e->tgt_av : cav;  // (n4) the avatar it goes for
     static int tgttrace = -1;  // SAVAGEWIND_COOP_TGTTRACE=1 (dev): ~10 lines/s per steered-capable enemy
     if (tgttrace < 0) tgttrace = getenv("SAVAGEWIND_COOP_TGTTRACE") && !strcmp(getenv("SAVAGEWIND_COOP_TGTTRACE"), "1");
-    static uint64_t tt_ns;
-    if (tgttrace && av && now - tt_ns > 100000000ull) {
-        tt_ns = now;
+    static uint64_t tt_ns[ENEMY_TABLE];
+    int tti = (int)(e - enemies);
+    if (tgttrace && av && tti >= 0 && tti < ENEMY_TABLE && now - tt_ns[tti] > 100000000ull) {
+        tt_ns[tti] = now;
         uint64_t ta = enemy_target_actor(e->actor), pa = LD64(player_info_ptr() + 0x60);
         const float *em = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
         const float *am = (const float *)(uintptr_t)(tav + ACTOR_MTX), *pm = (const float *)(uintptr_t)(pa + ACTOR_MTX);
@@ -2393,11 +2658,28 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     char cur[64];
     player_as_name(c, e->actor, cur, sizeof cur);
     if (asleep_as(cur)) return;  // (asleep: leave it; it targets whoever wakes it)
+    // (FETCHAIM, split test 15 2026-12-03: Bokoblins running to a weapon stand were turned at the avatar every 0.5 s
+    // - "AS Run; the AI replaced it 5 times" - and never reached the weapon. Its Catch target, a link at +0xea8 like
+    // its weapon list, names the weapon it goes for (WEAPONPROBE): not steered then. SAVAGEWIND_COOP_FETCHAIM=0: off.)
+    static int fetchaim_c = -1;
+    if (env_on("SAVAGEWIND_COOP_FETCHAIM", &fetchaim_c)) {
+        uint64_t unit = LD64(e->actor + 0xea8);
+        uint32_t id = LD32(e->actor + 0xea8 + 8);
+        if (in_guest(unit) && id != 0xffffffffu && LD32(unit + UNIT_ID) == id) {
+            uint64_t w = LD64(unit + UNIT_ACTOR);
+            char held[48];
+            if (in_guest(w) && !strncmp((const char *)(uintptr_t)(w + 0x1c), "Weapon_", 7) &&
+                ew_weapon(e->actor, 0, held, sizeof held) != w && ew_weapon(e->actor, 1, held, sizeof held) != w)
+                return;  // (not yet in its hands)
+        }
+    }
     // (softlock, 2026-11-14: TARGET_CALM. The play-test logs showed aims in AS Wait/EatMeat/"" and fast Turn <->
     // BattleWait while steered: written every frame, our target fought the AI's own choice. Now only a fighting enemy
     // is steered, and the target is written again at most every 0.5 s; how often the AI put its own back is logged.)
     if (target_calm_on()) {
-        if (!battle_as(cur)) return;
+        // (ALERTSWAP, split test 4 2026-12-03: both players hid behind a wall; enemies only on alert - Notice, Turn -
+        // were turned at the avatar every 0.5 s and kept staring at it. An alert is its own AI's search: not steered.)
+        if (!battle_as(cur) || (alertswap_on() && alert_as(cur))) return;
         if (now - e->tgt_set_ns < TGT_RESET_NS) return;
         if (e->tgt_set_ns && now - e->tgt_set_ns < 3000000000ull) e->tgt_overrides++;  // (the AI replaced ours)
     }
@@ -2435,6 +2717,7 @@ static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it pl
 #define FIGHTSWAP_MARGIN 4.0f             // ... and this much nearer than the player whose game runs it ...
 #define FIGHTSWAP_NS 1500000000ull        // ... for this long
 #define FIGHTSWAP_HOLD_NS 4000000000ull   // at most one such hand-over per 4 s
+#define LOST_FIGHT_NS 20000000000ull      // (LOSTSWAP, below) a search this soon after a battle AS is a lost target
 // (2026-11-15: switching the AI between games felt weird in a fight, and an enemy could only pay attention
 // to 1 player) The aggro hand-over is now OFF by default (SAVAGEWIND_COOP_AGGRO=1 turns it back
 // on): an enemy stays with the game that runs it for the whole fight (BATTLE_HOLD; it moves only when its player is
@@ -2444,6 +2727,117 @@ static bool aggro_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("SAVAGEWIND_COOP_AGGRO") && !strcmp(getenv("SAVAGEWIND_COOP_AGGRO"), "1");
     return on;
+}
+// ---- ALERTSWAP (split test 2026-12-03; the same code without ONEWORLD). A Bokoblin noticed player 2 and went on
+// alert; player 2 hid, player 1 attacked the camp, and that enemy never turned to player 1. Logs: player 2's game ran
+// it (NOTICE), it cycled Notice/Turn/Warn there, and BATTLE_HOLD counted those as a fight, so the distance rule never
+// moved it; player 1's hits reached it as received hits in player 2's game ("the hit was ignored") and the avatar we
+// aimed it at was replaced by its AI. It changed hands only when player 1 stood 0.8 m from it (FIGHTSWAP). Now:
+//  - BATTLE_HOLD / FIGHTSWAP count a mere alert (Notice, Warn, Turn, Search, Find, Cry, Noise, Doubt) only for its
+//    first ALERT_HOLD_NS after the last change of hands: an enemy still only alerted after that goes to the nearer
+//    player by the distance rule. (Split test 2 2026-12-03, alerts counted not at all: an enemy NOTICE gave player 2's
+//    game went back to player 1's 3 s later, its wake kick alerted it there, player 2's copy noticed again - 4
+//    hand-overs, "?" over the heads of far enemies, and alerted Bokoblins threw camp boxes);
+//  - the other player's hit hands it over when the player whose game runs it has not hit it for AGGRO_NS (the
+//    AGGRO rule, one-sided: two players hitting it in turn do not toss it back and forth).
+// SAVAGEWIND_COOP_ALERTSWAP=0: off (as before).
+#define ALERTSWAP_HIT_NS 3000000000ull  // the other player's hit this recent hands it over
+#define ALERT_HOLD_NS 10000000000ull    // an alert holds the enemy this long after a change of hands
+static int alertswap_c = -1;
+static bool alertswap_on(void) { return env_on("SAVAGEWIND_COOP_ALERTSWAP", &alertswap_c); }
+static bool alert_as(const char *as) {
+    static const char *const sub[] = {"Notice", "Warn", "Search", "Find", "Cry", "Noise", "Doubt"};
+    if (!strcmp(as, "Turn")) return true;
+    for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++)
+        if (strstr(as, sub[i])) return true;
+    return false;
+}
+// ---- CAMPMATES (split tests 7-12 2026-12-03). Hidden near a camp, the enemies cycled Notice / Doubt in the game
+// that ran them, also with no hand-over, only once the camp's enemies were run by both games; alone, or with every
+// enemy in one game, nothing. A copy's own Notice had no target, and they were in Talk / ListenStart: camp Bokoblins
+// talk in pairs, and a mate run by the other game is a copy here with its AI off - the talk breaks off, the enemy looks
+// about and starts again. So calm enemies (no fight, no alert) within CAMP_M of each other are run by one game: that
+// of their group's leader (the lowest hash among them), which follows the usual rules. SAVAGEWIND_COOP_CAMPMATES=0: off.
+#define CAMP_M 10.0f
+static int campmates_c = -1;
+static bool campmates_on(void) { return env_on("SAVAGEWIND_COOP_CAMPMATES", &campmates_c); }
+static const struct Enemy *camp_leader(const struct Enemy *e) {
+    const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    const struct Enemy *l = e;
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *o = &enemies[i];
+        if (o == e || !o->hash || !o->actor || o->animal || o->spawned || !enemy_alive(o) || o->hash >= l->hash)
+            continue;
+        const float *q = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+        float dx = q[3] - m[3], dy = q[7] - m[7], dz = q[11] - m[11];
+        if (dx * dx + dy * dy + dz * dz < CAMP_M * CAMP_M) l = o;
+    }
+    return l;
+}
+static bool camp_has_mates(const struct Enemy *e) {
+    const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *o = &enemies[i];
+        if (o == e || !o->hash || !o->actor || o->animal || o->spawned || !enemy_alive(o)) continue;
+        const float *q = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+        float dx = q[3] - m[3], dy = q[7] - m[7], dz = q[11] - m[11];
+        if (dx * dx + dy * dy + dz * dz < CAMP_M * CAMP_M) return true;
+    }
+    return false;
+}
+// ---- LOOKOUT (split 2026-12-04 23:22) A camp's lookout rang its bell and the camp only looked up ("!") and went back
+// to its fire; in the plain game it takes up its weapons and runs at the player. The lookout ran in the host's game
+// (it had noticed someone), the camp, calm, went to the guest's (the nearer player) right after the lookout's Notice:
+// the alarm went off in a game where the camp were copies with their AI off, and in the other game the lookout was
+// the copy. So while a lookout (an Enemy_*_Guard_* - those on towers - in Notice / Warn / Signal / a battle AS, not
+// its idle Turn) is in alarm, and LOOKOUT_NS after, the calm enemies within LOOKOUT_M of it (its camp: ~45-50 m at the
+// plateau camp) are run by the game that runs the lookout; no distance or CAMPMATES rule moves them out meanwhile.
+// SAVAGEWIND_COOP_LOOKOUT=0: off.
+#define LOOKOUT_M 60.0f
+#define LOOKOUT_NS 20000000000ull
+static int lookout_c = -1;
+static bool lookout_on(void) { return env_on("SAVAGEWIND_COOP_LOOKOUT", &lookout_c); }
+static bool lookout_alarm_as(const struct Enemy *e, const char *as) {
+    if (!strstr(e->name, "_Guard_") || !as[0] || !strcmp(as, "Turn")) return false;
+    return strstr(as, "Notice") || strstr(as, "Warn") || strstr(as, "Signal") || (battle_as(as) && !alert_as(as));
+}
+static const struct Enemy *lookout_of(const struct Enemy *e, uint64_t now) {
+    const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *o = &enemies[i];
+        if (o == e || !o->hash || !o->actor || !o->alarm_ns || now - o->alarm_ns > LOOKOUT_NS || !enemy_alive(o))
+            continue;
+        const float *q = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+        float dx = q[3] - m[3], dy = q[7] - m[7], dz = q[11] - m[11];
+        if (dx * dx + dy * dy + dz * dz < LOOKOUT_M * LOOKOUT_M) return o;
+    }
+    return NULL;
+}
+// (sim bB1) The game that takes over a camp mate for this runs it from its own frozen AI: one left in a Talk from long
+// before kept talking through the bell. So an enemy taken over next to a lookout this game runs in alarm wakes as one
+// taken over mid-fight (WAKE_KICK, enemies_frame.inc): a 0-damage hit, our player as its target.
+static bool lookout_rings_here(Cpu *c, const struct Enemy *e) {
+    if (!lookout_on() || e->animal) return false;
+    const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *o = &enemies[i];
+        if (o == e || !o->mine || !o->actor || !enemy_alive(o) || !strstr(o->name, "_Guard_")) continue;
+        const float *q = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+        float dx = q[3] - m[3], dy = q[7] - m[7], dz = q[11] - m[11];
+        if (dx * dx + dy * dy + dz * dz >= LOOKOUT_M * LOOKOUT_M) continue;
+        char as[64];
+        player_as_name(c, o->actor, as, sizeof as);
+        if (lookout_alarm_as(o, as)) return true;
+    }
+    return false;
+}
+// BATTLE_HOLD's "fights": a battle AS, but an alert only while it is fresh (see above).
+static bool fight_as(struct Enemy *e, const char *as, uint64_t now) {
+    if (!battle_as(as) && !(alertswap_on() && alert_as(as))) return e->alert_ns = 0, false;
+    if (!alertswap_on() || !alert_as(as)) return e->alert_ns = 0, true;
+    if (!e->alert_ns) e->alert_ns = now;
+    uint64_t since = e->alert_ns > e->owner_ns ? e->alert_ns : e->owner_ns;
+    return now - since < ALERT_HOLD_NS;
 }
 static bool handoff_on(void) {
     static int on = -1;
@@ -2606,6 +3000,22 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c))
             stal_lock = true;
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
+        // (NOTICE) the following side's copy noticed its Link while the running side's is not fighting: theirs now.
+        // (want set: no distance / fight rule moves it back this frame; then BATTLE_HOLD keeps it while it fights)
+        if (notice_on() && body && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS &&
+            (e->guest_runs ? enemy_noticed(e, now) : (flags & COOP_ENEMY_NOTICED) != 0)) {
+            char oas[64] = "";
+            float q[3], r[4];
+            double qage = 99;
+            if (!e->guest_runs) player_as_name(c, e->actor, oas, sizeof oas);
+            else if (!coop_net_remote_enemy_pos(e->hash, q, r, &qage, oas, sizeof oas)) oas[0] = 0;
+            if (notice_calm(oas)) {
+                e->guest_runs = !e->guest_runs, e->aggro_handoff = e->guest_runs;
+                want = e->guest_runs;
+                LOG("[coop] enemy %s %u noticed the %s's player there (our AS %s): hand-over\n", e->name, e->hash,
+                    e->guest_runs ? "guest" : "host", oas[0] ? oas : "-");
+            }
+        }
         if (!stal_lock && aggro_on()) {
             // Combat (2026-11-14): the enemy fights whoever hit it last (within AGGRO_NS, hitter within
             // AGGRO_RANGE); otherwise the distance rule. The game's enemy AI only knows its own game's Link, so
@@ -2618,6 +3028,18 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             else if (h_recent) want = 0;
             if (want >= 0 && now - e->owner_ns > AGGRO_HOLD_NS && (bool)want != e->guest_runs && (!want || body))
                 e->guest_runs = want, e->aggro_handoff = want;
+        } else if (want < 0 && alertswap_on() && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS) {
+            // (ALERTSWAP) the other player hit it just now, the runner's player not for AGGRO_NS: the other's now
+            uint64_t run_hit = e->guest_runs ? e->peer_hit_ns : e->hurt_ns;
+            uint64_t oth_hit = e->guest_runs ? e->hurt_ns : e->peer_hit_ns;
+            float oth_d = e->guest_runs ? dh : dg;
+            if (oth_hit && now - oth_hit < ALERTSWAP_HIT_NS && oth_d < AGGRO_RANGE &&
+                !(run_hit && now - run_hit < AGGRO_NS) && (e->guest_runs || body)) {
+                e->guest_runs = !e->guest_runs, e->aggro_handoff = e->guest_runs;
+                want = e->guest_runs;
+                LOG("[coop] enemy %s %u: hit by the %s's player, not by the other for %.0f s: hand-over\n", e->name,
+                    e->hash, e->guest_runs ? "guest" : "host", AGGRO_NS / 1e9);
+            }
         }
         // (softlock, 2026-11-14: BATTLE_HOLD) While it fights (the side running it showed a battle AS in the last
         // FIGHT_NS), the distance rule does not move it unless its player is OWNER_FAR away: the new side's frozen AI
@@ -2631,7 +3053,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             if (!e->guest_runs) player_as_name(c, e->actor, as, sizeof as);
             else if (!(coop_net_remote_enemy_pos(e->hash, q, r, &qage, as, sizeof as) && qage < ENEMY_FOLLOW_MAX_AGE))
                 as[0] = 0;
-            if (battle_as(as)) e->fight_ns = now;
+            if (fight_as(e, as, now)) e->fight_ns = now;  // (ALERTSWAP: an old alert alone is no fight)
+            if (lookout_alarm_as(e, as)) e->alarm_ns = now;
             fighting = e->fight_ns && now - e->fight_ns < FIGHT_NS && (e->guest_runs ? dg : dh) < OWNER_FAR;
         }
         // (0.1.1, FIGHTSWAP. Playtest 2026-11-26: the enemy only seemed to switch when attacked by the
@@ -2655,7 +3078,46 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                     e->name, e->hash, e->guest_runs ? "guest" : "host", other, own);
             }
         }
-        if (!stal_lock && want < 0 && !fighting && now - e->owner_ns > OWNER_HOLD_NS) {
+        // (LOSTSWAP, split 2026-12-04: of 3 Bokoblins fighting, one turned its back and went back to its campfire
+        // until a player walked up and it noticed him again.) The side running it points it at the avatar, but its
+        // AI cannot perceive the avatar (as for Octoroks, enemy_target_frame): it loses it, searches (Search /
+        // QuickSearch / NpcDefeatSearch: seen 30 s with the other player 3 m away, sim ag1) and gives up. So an enemy
+        // that searches right after a fight, with the other player within AGGRO_RANGE and FIGHTSWAP_MARGIN m nearer
+        // than the runner's player, moves to the other player's game, whose AI sees that Link (the take-over wakes
+        // it mid-fight), at most once per FIGHTSWAP_HOLD_NS. SAVAGEWIND_COOP_LOSTSWAP=0: off.
+        static int lostswap_c = -1;
+        if (!stal_lock && want < 0 && e->fight_ns && now - e->fight_ns < LOST_FIGHT_NS && !e->animal &&
+            now - e->owner_ns > FIGHTSWAP_HOLD_NS && (e->guest_runs || body) &&
+            env_on("SAVAGEWIND_COOP_LOSTSWAP", &lostswap_c)) {
+            float own = e->guest_runs ? dg : dh, other = e->guest_runs ? dh : dg;
+            char las[64] = "";
+            float lq[3], lr[4];
+            double lage = 99;
+            if (!e->guest_runs) player_as_name(c, e->actor, las, sizeof las);
+            else if (!(coop_net_remote_enemy_pos(e->hash, lq, lr, &lage, las, sizeof las) && lage < ENEMY_FOLLOW_MAX_AGE))
+                las[0] = 0;
+            if (strstr(las, "Search") && !strstr(las, "CareFree") && other < AGGRO_RANGE &&
+                other + FIGHTSWAP_MARGIN < own) {
+                e->swap_ns = 0;
+                e->guest_runs = !e->guest_runs, e->aggro_handoff = e->guest_runs;
+                LOG("[coop] enemy %s %u: lost its target after a fight (AS %s), the %s is nearer (%.1f m vs %.1f m): "
+                    "hand-over\n", e->name, e->hash, las, e->guest_runs ? "guest" : "host", other, own);
+            }
+        }
+        // (LOOKOUT) a calm enemy near a lookout in alarm goes to the game that runs the lookout (see lookout_of)
+        bool alarmed = false;
+        if (!stal_lock && want < 0 && !fighting && !e->animal && body && lookout_on()) {
+            const struct Enemy *o = lookout_of(e, now);
+            if (o) {
+                alarmed = true;
+                if (o->guest_runs != e->guest_runs) {
+                    e->guest_runs = o->guest_runs, e->aggro_handoff = false;
+                    LOG("[coop] enemy %s %u: near the lookout %s %u in alarm: in the %s's game with it (LOOKOUT)\n",
+                        e->name, e->hash, o->name, o->hash, e->guest_runs ? "guest" : "host");
+                }
+            }
+        }
+        if (!stal_lock && want < 0 && !fighting && !alarmed && now - e->owner_ns > OWNER_HOLD_NS) {
             // (CHUCHU/STALNIGHT) If our copy is still underground while the guest walked into its trigger radius,
             // hand it to the guest so the guest sends its awake position and chuchu_rise/stal_rise can wake ours.
             bool chuchu_buried_guest = chuchu_on() && chuchu_name(e->name) && !body && dg < 16.0f;
@@ -2670,9 +3132,27 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                                  !stal_body_name(e->name) && !stal_head_name(e->name) &&
                                  e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
                                  env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
-            if (!e->guest_runs && dg + OWNER_MARGIN < dh && (body || chuchu_buried_guest || stal_buried_guest || dormant_guest))
-                e->guest_runs = true, e->aggro_handoff = false;
-            else if (e->guest_runs && dh + OWNER_MARGIN < dg) e->guest_runs = false;
+            bool to_guest = !e->guest_runs && dg + OWNER_MARGIN < dh &&
+                            (body || chuchu_buried_guest || stal_buried_guest || dormant_guest);
+            bool to_host = e->guest_runs && dh + OWNER_MARGIN < dg;
+            if (to_guest) e->guest_runs = true, e->aggro_handoff = false;
+            else if (to_host) e->guest_runs = false;
+            if ((to_guest || to_host) && body)  // (split play-test 2026-12-05: the one hand-over with no reason logged)
+                LOG("[coop] enemy %s %u: calm, the %s is nearer (%.1f m vs %.1f m): hand-over\n", e->name, e->hash,
+                    to_guest ? "guest" : "host", to_guest ? dg : dh, to_guest ? dh : dg);
+        }
+        // (CAMPMATES) a calm enemy goes to the game that runs its group's leader (see camp_leader). (Split 2026-12-04
+        // 13:10: two camp lookouts dead in the host's save - dormant here, life 1, no body - changed hands ~30 times a
+        // second for 4 s once the guest came: DORMANTHAND above gave them to the guest, this rule took them back in
+        // the same frame. A copy with no body here cannot run anything, and a change made above this frame stands.)
+        if (want < 0 && !fighting && !alarmed && !e->alert_ns && !e->animal && campmates_on() && body && e->guest_runs == was &&
+            now - e->owner_ns > OWNER_HOLD_NS) {
+            const struct Enemy *l = camp_leader(e);
+            if (l && l->guest_runs != e->guest_runs) {
+                e->guest_runs = l->guest_runs, e->aggro_handoff = false;
+                LOG("[coop] enemy %s %u: with its group's %s %u in the %s's game (CAMPMATES)\n", e->name, e->hash,
+                    l->name, l->hash, e->guest_runs ? "guest" : "host");
+            }
         }
     }
     // The guest took it but sends no position: it does not run it (yet, or any more). After a grace period, back,

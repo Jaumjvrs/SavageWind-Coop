@@ -3642,7 +3642,7 @@ static bool shell_body(float scale, bool in_game) {
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int before = g_tab;
     bool activated = false;
-    g_tab = ui_sidebar(pages, n, g_tab, u, ImVec2(176 * u, avail.y), &side_focus, focus_page, &activated);
+    g_tab = ui_sidebar(pages, n, g_tab, u, ImVec2(fminf(176 * u, avail.x * 0.3f), avail.y), &side_focus, focus_page, &activated);
     if (activated && ImGui::GetCurrentContext()->NavCursorVisible) enter = true;
     (void)before;
     g_had_page_focus = !side_focus;
@@ -3864,6 +3864,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     // split-screen windows shrink proportionally while 16:9 and ultrawide stay identical to th / 1080)
     int text_pct = g_settings.menu_text_size >= 80 && g_settings.menu_text_size <= 150 ? g_settings.menu_text_size : 100;
     float scale = (float)fmin(tw / 1920.0, th / 1080.0) * (text_pct / 100.0f);
+    // the settings menu in a narrow window (side-by-side split screen, 4:3): the width limit is looser, so its text
+    // follows the height instead of shrinking to a third (#65); the page then stacks its description under the rows
+    if (open) scale = fminf((float)fmin(tw / 1280.0, th / 1080.0) * (text_pct / 100.0f), (float)(tw / 1100.0));
     if (scale < 0.33f) scale = 0.33f;
     io.FontGlobalScale = scale;
 
@@ -3989,6 +3992,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         {   // foot: what the buttons do
             float fs = ImGui::GetFontSize() * 12 / 14, y = wp.y + h - foot + (foot - fs) * 0.5f;
             std::string hints = std::string("L / R  ") + tr("Pages") + "      A  " + tr("Choose") + "      B  " + tr("Back");
+            if (g_tab == 16) hints += std::string("      ZL / ZR  ") + tr("Tabs");  // (COOPTABS: the Co-op page)
             dl->AddText(ImGui::GetFont(), fs, ImVec2(wp.x + 14 * u, y), UI_TEXT_DIM, hints.c_str());
         }
         ImGui::SetCursorScreenPos(ImVec2(wp.x, wp.y + head));

@@ -1,5 +1,57 @@
 # Savage Wind Co-op - changelog
 
+## 0.4.2 (2026-12-05)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.2** (co-op protocol 116; it does not connect to
+0.4.1 or older). The first launch unpacks your SWMM mods once more and rebuilds the co-op files (about a minute).
+
+#### New
+- **Enemies notice and fight both players** (PR #66 by Witredd): an enemy that spots you comes for you, whichever
+  player's game runs it; an enemy that loses you after a fight goes after the nearer player; a camp's lookout ringing
+  its bell brings the whole camp; camp groups stay together; enemies no longer aim at the partner's armour instead
+  of the player. Off switches: `SAVAGEWIND_COOP_NOTICE`, `_ALERTSWAP`, `_CAMPMATES`, `_LOOKOUT`, `_LOSTSWAP`,
+  `_ARMORAIM`, `_FETCHAIM`, `_STALEWAKE` (each `=0`).
+- **An enemy's weapons are the same for both players** (PR #66): a weapon an enemy picks up (off a stand, a log or
+  the ground) is in its hands in the partner's game too, and gone from the stand there. Only the weapon in hand and
+  the shield are shared. Off: `SAVAGEWIND_COOP_WEAPONSYNC=0`, `SAVAGEWIND_COOP_WEAPONTAKE=0`.
+- **One shared world, optional and experimental** (PR #68 by Witredd): enemy loot, chests and broken crates or
+  barrels exist once for both players. Off by default; both players start with `SAVAGEWIND_COOP_ONEWORLD=1` (two
+  players only). Limits: a barrel the partner broke disappears only when you come within about 30 m of it; a broken
+  thing you never come near is still there in your own save; some camps may replay the chest's scene.
+- **A partner's thrown weapon flies like the real one**: the copy follows the thrower's flight and spin smoothly,
+  about 0.1 s behind, and lands at the same spot. Off: `SAVAGEWIND_COOP_THROWREPLAY=0`.
+
+#### Fixed
+- **Mods installed with SWMM 0.2.6 as `.zip` crashed the game at start** (GitHub #69, e.g. Horse's Ancient Gear,
+  Epona Equipment Unlock, Dye Shop Fix with the Linkle mod): SWMM's new "slim" zip packages are now read directly, no
+  7z conversion needed. Mods also keep SWMM's load order now (a mod lower in SWMM's list wins over the ones above it).
+- **Enemies the partner runs sometimes died with nobody hitting them** (PR #66): two following copies pushed into
+  each other counted as a hit. Off: `SAVAGEWIND_COOP_COPYBUMP=0`.
+- **Loading a save, or part of the map unloading, broke crates and removed items in the partner's world** (PR #67 by
+  Witredd). Off: `SAVAGEWIND_COOP_RELOADGUARD=0`, `SAVAGEWIND_COOP_FARBREAK_HIT=0`.
+- **Materials the partner dropped far away vanished** before you got there: they now appear when you come within
+  25 m (PR #67). Off: `SAVAGEWIND_COOP_FARDROP=0`.
+- **The settings menu was tiny in side-by-side split screen** (GitHub #65): its text now follows the window's height.
+- **After clearing an enemy camp, the chest opened for only one player**: the camp's "camp cleared" scene is now
+  each player's own (both play it when the camp is cleared), which is what unlocks the chest in each game. Off:
+  `SAVAGEWIND_COOP_CAMPSCENE=0`.
+- **An enemy aimed at the partner sometimes stood turning on the spot (the "?") and attacked nobody**: after 5 s of
+  that it goes for the nearest player of its own game again. Off: `SAVAGEWIND_COOP_LOSTAIM=0`.
+- **An enemy fighting your partner could face you on your screen**: the game's animation step turned your copy of
+  it back to an old stored facing (e.g. the way it faced before your partner's game took it over). That facing now
+  follows the partner's enemy too. Off: `SAVAGEWIND_COOP_FACEDIR=0`.
+
+#### Changed
+- **The party panel (partner's hearts and stamina at the left) is off by default**; turn it on in Options > Co-op >
+  Markers. It starts off once for everyone after this update.
+- **Online connection starts on Direct for everyone once** (a Steam choice saved before is reset): the Steam
+  connection is marked experimental in the menu; it is not tested between two PCs yet.
+- **The Co-op options page has tabs** (Play, Split screen, Player, Rules, Markers, Voice): one group at a time
+  instead of one long list. ZL / ZR (keyboard Z / C) or a click switch tabs; L / R still change pages. Rows that do
+  not apply are hidden: the Online rows in Solo, the host address unless joining, voice settings while voice is off,
+  marker sizes while that marker is off. The six HUD part sizes are behind "HUD details".
+
+
 ## 0.4.1 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.1** (co-op protocol 115; it does not connect to

@@ -322,7 +322,7 @@ typedef struct {
     char coop_host[64];  // join: the host's address (IPv4 or a host name, without the port)
     char coop_code[32];  // the join code both players type ("": none)
     int coop_names;      // (coop-looks) the other players' names shown above their heads (default 1)
-    int coop_party_hud;  // (114, PARTYHUD, issue #42) the partners' hearts and stamina panel at the left (default 1)
+    int coop_party_hud;  // (114, PARTYHUD, issue #42) the partners' hearts and stamina panel at the left (default 0 since 0.4.2; ini key coop_party_panel)
     int coop_tint;       // (coop-looks) our tunic colour as the others see it (COOP_TINT_*, 0: the game's own)
     int coop_sharemarks; // (coop-mapmark) map markers we place go to the others: 0 off, 1 pins only, 2 all (default since 2026-11-27)
     int coop_enemyhp;    // (ENEMYHP) host: enemy life percent added per extra player (0 off = the default, max 400)

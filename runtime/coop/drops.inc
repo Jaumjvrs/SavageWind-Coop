@@ -92,6 +92,24 @@ static bool throwpose_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_THROWPOSE", &on);
 }
+// (2026-12-05, THROWREPLAY; user: the partner's thrown weapon "isn't 1:1 with how it looks when you throw it yourself")
+// The thrower's game sends the flying weapon's pose every 50 ms; the copy used to fly on its own physics between them
+// and was snapped to each sample on arrival - a sample already a network delay old, so it jumped back ~20 times a
+// second and its arc was the plain physics one, not the game's thrown-weapon flight. Now the copy replays the
+// samples THROW_REPLAY_NS behind: position by Hermite curve (positions + speeds), rotation turned by each sample's own
+// spin (a weapon can turn more than half a turn in 50 ms) and blended, so it follows the real path smoothly. After the
+// last sample it flies on by its physics. SAVAGEWIND_COOP_THROWREPLAY=0: the old snapping.
+#define THROW_REPLAY_NS 100000000ull
+#define DROP_RS 12
+static bool throwreplay_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_THROWREPLAY", &on);
+}
+static bool throwpath_log(void) {  // SAVAGEWIND_COOP_THROWPATH=1 (dev): per frame, the flying weapon on both sides
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_THROWPATH") && atoi(getenv("SAVAGEWIND_COOP_THROWPATH")) > 0;
+    return on;
+}
 static bool dropearly_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPEARLY");
@@ -202,6 +220,9 @@ struct Drop {
     float kick_angvel[3];      // (108) its angular velocity when sent (rad/s)
     uint64_t kick_until_ns;    // (102) ... tried until then (0: none)
     uint64_t kick_made_ns;     // (THROWARC) when the copy was spawned (diagnostics)
+    float rs_p[DROP_RS][3], rs_q[DROP_RS][4], rs_v[DROP_RS][3], rs_w[DROP_RS][3];  // (THROWREPLAY) received samples
+    uint64_t rs_ns[DROP_RS];   // ... when each arrived
+    int rs_n;                  // ... how many (0: not replaying)
     uint64_t made_ns, moved_ns, gone_ns, frame_ns;
     char name[COOP_DROP_NAME];
 };
@@ -255,6 +276,24 @@ static char drop_giveback_dev[COOP_DROP_NAME];  // `coop giveback <name>` (dev)
 // load runs here): made once it is over (drops_frame), instead of being lost.
 static CoopDrop drop_hold_q[8];
 static int drop_hold_n;
+// (FARDROP, split test 2026-12-02: a Bokoblin's Item_Enemy_00/01 made here 60 m from our Link were "gone here by
+// itself" within a second - the game removes a far material - while its bow stayed; made 28 m away they stayed) A
+// non-weapon the other player dropped farther than DROP_MAKE_M from us waits here and is made once we come that close.
+// Its rest-spot update moves it; their pick-up (DROP_GONE) forgets it. SAVAGEWIND_COOP_FARDROP=0: made at once.
+#define DROP_MAKE_M 25.0f
+#define DROP_FAR_MAX 16
+static CoopDrop drop_far_q[DROP_FAR_MAX];
+static int drop_far_n;
+static bool fardrop_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARDROP") && !strcmp(getenv("SAVAGEWIND_COOP_FARDROP"), "0"));
+    return on;
+}
+static int drop_far_find(uint32_t id) {
+    for (int i = 0; i < drop_far_n; i++)
+        if (drop_far_q[i].id == id) return i;
+    return -1;
+}
 static struct PouchCount drop_pouch[POUCH_MAX];
 static int drop_pouch_n = -1;
 static uint32_t drop_wm[128];  // max proc id, one sample a second (ring)
@@ -281,6 +320,11 @@ static bool drop_name_ok(const char *n) {
     if (!strncmp(n, "Animal_Insect_", 14) || !strcmp(n, "BeeHome")) return true;
     return false;
 }
+// (ENEMYLOOT) Lying arrows: the actor's name is not the pouch's (an arrow bundle gives NormalArrow x5).
+static bool drop_arrow_name(const char *n) {
+    return !strncmp(n, "Obj_ArrowBundle_A_", 18) || !strncmp(n, "Obj_ArrowNormal_A_", 18);
+}
+static const char *drop_pouch_name(const char *n) { return drop_arrow_name(n) ? "NormalArrow" : n; }
 // The newest proc id now (every live process's unit; no guest calls).
 static uint32_t proc_id_max(void) {
     uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
@@ -331,7 +375,7 @@ static struct Drop *drop_new(uint64_t a, const char *name, bool ours, uint64_t n
     char area[96];
     d->area = local_area(area, sizeof area);
     drop_read_pos(a, d->pos);
-    d->base = drop_pouch_count(name);
+    d->base = drop_pouch_count(drop_pouch_name(name));
     d->life_want = -1;
     if (ours) d->id = COOP_DROP_ID | coop_net_id_tag() | (++drop_counter & 0x03ffffffu);
     return d;
@@ -351,6 +395,10 @@ static bool drop_partner(float pos[3]) {
 }
 
 static void drop_gone_send(const struct Drop *d, int reason) {
+    if (reason == COOP_DROP_VANISHED && reload_guard()) {  // (RELOADGUARD: the save's teardown)
+        LOG("[coop] drops: %s (id %08x) vanished while a save loads: not sent\n", d->name, d->id);
+        return;
+    }
     CoopDropGone g = {d->id, (uint8_t)reason, {0, 0, 0}};
     bool ok = coop_net_send_event(COOP_EV_DROP_GONE, &g, sizeof g);
     LOG("[coop] drops: %s %s (id %08x) %s here: told the other game%s\n", d->ours ? "our" : "the shared", d->name, d->id,
@@ -742,6 +790,7 @@ static void drops_throw_ev(Cpu *c, const CoopAreaFx *e) {
 }
 
 static void drop_read_quat(uint64_t actor, float q[4]);  // (108, THROWPOSE)
+static void drop_rs_push(struct Drop *d, const CoopDrop *e, uint64_t now);  // (THROWREPLAY)
 static void drop_mtx_from_pose(const float pos[3], const float q[4], float m[12]);
 static bool drop_quat_set(const float q[4]);
 // (34) Our copy of the other game's item to where theirs came to rest: its physics body moved by the game's own
@@ -928,6 +977,12 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             }
         }
         struct Drop *d = drop_by_id(g.id);
+        int fk = d ? -1 : drop_far_find(g.id);
+        if (fk >= 0) {  // (FARDROP: never made here)
+            LOG("[coop] drops: the other player's far %s (id %08x) is gone there: not made here\n", drop_far_q[fk].name, g.id);
+            drop_far_q[fk] = drop_far_q[--drop_far_n];
+            return;
+        }
         if (!d) { LOG("[coop] drops: the other game's item %08x is gone there (not here)\n", g.id); return; }
         bool alive = drop_alive(d), del = false;
         // (34) our item dropped from the menu that is still open: the game still places it when the menu closes, so
@@ -967,7 +1022,11 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         float p[3];
         drop_read_pos(have->actor, p);
         float off = dist3(p, e.pos);
-        if (drop_bone_dist(p) < GEAR_NEAR_M)
+        if (!(e.flags & COOP_DROP_F_MOVING)) have->rs_n = 0;  // (THROWREPLAY: at rest there, the replay ends)
+        if (throwreplay_on() && have->rs_n && (e.flags & COOP_DROP_F_MOVING)) {
+            drop_rs_push(have, &e, now);  // (THROWREPLAY: followed by drop_replay each frame, not snapped)
+            have->moved_ns = now, have->resting = false;
+        } else if (drop_bone_dist(p) < GEAR_NEAR_M)
             LOG("[coop] drops: update for the shared %s (id %08x): our Link holds it, left alone\n", have->name, have->id);
         else if (smooth_throw_on() && (e.flags & COOP_DROP_F_MOVING)) {
             if (have->kick_until_ns) {
@@ -1023,6 +1082,11 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         return;
     }
     if (e.flags & COOP_DROP_F_UPDATE) {  // (no copy: never made here, or already picked up - never made again: no duplicate)
+        int fk = drop_far_find(e.id);
+        if (fk >= 0) {  // (FARDROP: it came to rest there; made there once we come close)
+            memcpy(drop_far_q[fk].pos, e.pos, sizeof e.pos);
+            return;
+        }
         LOG("[coop] drops: update for the other player's %s (id %08x): no copy of it here, ignored\n", e.name, e.id);
         return;
     }
@@ -1033,6 +1097,15 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
     if (e.area != local_area(area, sizeof area) || d > DROP_SHARE_M + 10.0f) {
         LOG("[coop] drops: the other player dropped %s (id %08x) - not here (%.0f m away%s)\n", e.name, e.id, d,
             e.area == local_area(area, sizeof area) ? "" : ", another area");
+        return;
+    }
+    if (fardrop_on() && strncmp(e.name, "Weapon_", 7) && d > DROP_MAKE_M && drop_far_n < DROP_FAR_MAX &&
+        drop_far_find(e.id) < 0) {
+        e.flags &= ~COOP_DROP_F_MOVING;  // (it lies there by the time we come)
+        memset(e.vel, 0, sizeof e.vel);
+        drop_far_q[drop_far_n++] = e;
+        LOG("[coop] drops: the other player dropped %s (id %08x) %.0f m away: made when we come within %.0f m\n", e.name,
+            e.id, d, DROP_MAKE_M);
         return;
     }
     if (spawn_hold()) {  // (no creation while an event / load runs: kept for later, made by drops_frame)
@@ -1060,12 +1133,111 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         }
         x->kick_until_ns = now + 1000000000ull;
         x->kick_made_ns = now;
+        if (throwreplay_on() && smooth_throw_on()) drop_rs_push(x, &e, now);  // (THROWREPLAY: its first sample)
     }
     if (!strncmp(e.name, "Weapon_", 7) && e.life >= 0) x->life_want = e.life;
     LOG("[coop] drops: the other player dropped %s (id %08x, durability %d%s): made here at %.1f %.1f %.1f (actor %llx, "
         "%.0f m from us)\n", e.name, e.id, e.life,
         e.flags & COOP_DROP_F_UPDATE ? ", resting there" : e.flags & COOP_DROP_F_MOVING ? ", still falling there" : "", at[0],
         at[1], at[2], (unsigned long long)a, d);
+}
+
+// (THROWREPLAY) one received pose of the flying original
+static void drop_rs_push(struct Drop *d, const CoopDrop *e, uint64_t now) {
+    if (d->rs_n == DROP_RS) {
+        memmove(d->rs_p, d->rs_p + 1, sizeof d->rs_p[0] * (DROP_RS - 1));
+        memmove(d->rs_q, d->rs_q + 1, sizeof d->rs_q[0] * (DROP_RS - 1));
+        memmove(d->rs_v, d->rs_v + 1, sizeof d->rs_v[0] * (DROP_RS - 1));
+        memmove(d->rs_w, d->rs_w + 1, sizeof d->rs_w[0] * (DROP_RS - 1));
+        memmove(d->rs_ns, d->rs_ns + 1, sizeof d->rs_ns[0] * (DROP_RS - 1));
+        d->rs_n--;
+    }
+    int k = d->rs_n++;
+    memcpy(d->rs_p[k], e->pos, 12);
+    memcpy(d->rs_q[k], e->rot, 16);
+    memcpy(d->rs_v[k], e->vel, 12);
+    for (int j = 0; j < 3; j++) d->rs_w[k][j] = e->angvel[j] / 256.0f;
+    d->rs_ns[k] = now;
+}
+// (THROWREPLAY) q turned by the world-frame spin w (rad/s) for dt seconds (quaternions x y z w)
+static void drop_q_spin(const float q[4], const float w[3], float dt, float o[4]) {
+    float ax = w[0] * dt, ay = w[1] * dt, az = w[2] * dt, a = sqrtf(ax * ax + ay * ay + az * az);
+    if (a < 1e-6f) { memcpy(o, q, 16); return; }
+    float s = sinf(a * 0.5f) / a, d[4] = {ax * s, ay * s, az * s, cosf(a * 0.5f)};
+    o[0] = d[3] * q[0] + d[0] * q[3] + d[1] * q[2] - d[2] * q[1];
+    o[1] = d[3] * q[1] - d[0] * q[2] + d[1] * q[3] + d[2] * q[0];
+    o[2] = d[3] * q[2] + d[0] * q[1] - d[1] * q[0] + d[2] * q[3];
+    o[3] = d[3] * q[3] - d[0] * q[0] - d[1] * q[1] - d[2] * q[2];
+    q_norm(o);
+}
+// (THROWREPLAY) each frame: the copy where the original was THROW_REPLAY_NS ago
+static void drop_replay(Cpu *c, struct Drop *d, uint64_t now) {
+    int n = d->rs_n;
+    if (n <= 0) return;
+    uint64_t T = now > THROW_REPLAY_NS ? now - THROW_REPLAY_NS : 0;
+    if (T > d->rs_ns[n - 1] + 150000000ull) {  // (no newer sample: it landed there; physics and the rest update go on)
+        if (throwpath_log()) LOG("[coop] throwpath copy %08x: replay over (%d samples)\n", d->id, n);
+        d->rs_n = 0;
+        return;
+    }
+    float p[3], q[4], v[3], w[3];
+    bool qok = drop_quat_set(d->rs_q[0]);
+    if (T <= d->rs_ns[0]) {
+        memcpy(p, d->rs_p[0], 12), memcpy(q, d->rs_q[0], 16), memcpy(v, d->rs_v[0], 12), memcpy(w, d->rs_w[0], 12);
+    } else {
+        int i = 0;
+        while (i + 1 < n && d->rs_ns[i + 1] <= T) i++;
+        if (i + 1 >= n) {  // (past the newest: on along its speed and spin for at most 150 ms)
+            float dt = (float)((T - d->rs_ns[i]) / 1e9);
+            for (int k = 0; k < 3; k++) p[k] = d->rs_p[i][k] + d->rs_v[i][k] * dt;
+            drop_q_spin(d->rs_q[i], d->rs_w[i], dt, q);
+            memcpy(v, d->rs_v[i], 12), memcpy(w, d->rs_w[i], 12);
+        } else {
+            float h = (float)((d->rs_ns[i + 1] - d->rs_ns[i]) / 1e9), s = h > 0 ? (float)((T - d->rs_ns[i]) / 1e9) / h : 1;
+            if (s > 1) s = 1;
+            float s2 = s * s, s3 = s2 * s;
+            float h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+            for (int k = 0; k < 3; k++) {
+                p[k] = h00 * d->rs_p[i][k] + h10 * h * d->rs_v[i][k] + h01 * d->rs_p[i + 1][k] + h11 * h * d->rs_v[i + 1][k];
+                v[k] = d->rs_v[i][k] + (d->rs_v[i + 1][k] - d->rs_v[i][k]) * s;
+                w[k] = d->rs_w[i][k] + (d->rs_w[i + 1][k] - d->rs_w[i][k]) * s;
+            }
+            float qa[4], qb[4];
+            drop_q_spin(d->rs_q[i], d->rs_w[i], s * h, qa);
+            drop_q_spin(d->rs_q[i + 1], d->rs_w[i + 1], -(1 - s) * h, qb);
+            q_slerp(qa, qb, s, q);
+        }
+    }
+    bool fast = objects_fast_only;
+    objects_fast_only = false;
+    uint64_t rb = actor_rb(d->actor);
+    objects_fast_only = fast;
+    if (!in_guest(rb) || !in_guest(LD64(rb + 0x78))) return;
+    if (LD32(rb + 0x68) & 0x80000) rb_fix(c, rb, false);
+    if (qok) {
+        float mtx[12];
+        drop_mtx_from_pose(p, q, mtx);
+        rb_set_transform(c, rb, mtx);
+    } else {
+        uint64_t body = LD64(rb + 0x78);
+        if (!rb_mem) rb_mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+        if (!rb_mem) return;
+        float cur[3], bp[3];
+        drop_read_pos(d->actor, cur);
+        memcpy(bp, (const void *)(uintptr_t)(body + 0x1a0), 12);
+        for (int k = 0; k < 3; k++) bp[k] += p[k] - cur[k];
+        memcpy((void *)(uintptr_t)(rb_mem + 0x50), bp, 12);
+        Cpu saved = *c;
+        c->x[0] = rb; c->x[1] = rb_mem + 0x50; c->x[2] = 1;
+        guest_call(c, A_RB_SET_POSITION);
+        *c = saved;
+    }
+    rb_set_linvel(c, rb, v);
+    if (qok) rb_set_angvel(c, rb, w);
+    d->moved_ns = now, d->resting = false;
+    if (throwpath_log())
+        LOG("[coop] throwpath copy %08x %s t %.3f at %.2f %.2f %.2f q %.2f %.2f %.2f %.2f\n", d->id, d->name,
+            (now % 100000000000ull) / 1e9, p[0], p[1], p[2], q[0], q[1], q[2], q[3]);
 }
 
 // (102) A copy made while the original was still flying: once the game has made its physics body (a few frames after
@@ -1178,7 +1350,7 @@ static void drops_frame(Cpu *c) {
     uint32_t here = local_in_world() ? local_area(area, sizeof area) : 0;
     if (!drops_on() || !here || here != area_was) {  // (a load / area change: the actors are gone)
         if (drop_n || drop_pending_n) LOG("[coop] drops: %d tracked items forgotten (area change / load)\n", drop_n);
-        drop_n = 0, drop_pending_n = 0, drop_pouch_n = -1, area_was = here, drop_hold_n = 0;
+        drop_n = 0, drop_pending_n = 0, drop_pouch_n = -1, area_was = here, drop_hold_n = 0, drop_far_n = 0;
         drops_cook_until_ns = 0;
         memset(&drop_pots_now, 0, sizeof drop_pots_now);
         memset(drop_held_was, 0, sizeof drop_held_was);  // (actor addresses are reused after a load)
@@ -1190,6 +1362,16 @@ static void drops_frame(Cpu *c) {
         memcpy(q, drop_hold_q, sizeof q);
         drop_hold_n = 0;
         for (int i = 0; i < n; i++) drops_ev(c, COOP_EV_DROP, (const uint8_t *)&q[i], (int)sizeof q[i]);
+    }
+    if (drop_far_n && !spawn_hold()) {  // (FARDROP) the ones we came close to: made now
+        float me[3];
+        drop_me(me);
+        for (int i = 0; i < drop_far_n; i++) {
+            if (dist3(me, drop_far_q[i].pos) > DROP_MAKE_M) continue;
+            CoopDrop e = drop_far_q[i];
+            drop_far_q[i--] = drop_far_q[--drop_far_n];
+            drops_ev(c, COOP_EV_DROP, (const uint8_t *)&e, (int)sizeof e);
+        }
     }
     drops_throw_watch(c, now);
     drop_held_note(now);
@@ -1291,11 +1473,15 @@ static void drops_frame(Cpu *c) {
             }
             memcpy(d->pos, p, 12);
             if (d->kick_until_ns) drop_kick(c, d, now);
+            else if (!d->ours && d->rs_n) drop_replay(c, d, now);  // (THROWREPLAY)
+            if (d->ours && d->flying && throwpath_log())
+                LOG("[coop] throwpath ours %08x %s t %.3f at %.2f %.2f %.2f v %.1f\n", d->id, d->name,
+                    (now % 100000000000ull) / 1e9, p[0], p[1], p[2], v);
             if (v > 0.3f) d->moved_ns = now, d->resting = false;
             else if (now - d->moved_ns > DROP_REST_NS) d->resting = true, d->flying = false;
         }
         float bone_d = alive ? drop_bone_dist(p) : 99, my_d = dist3(p, me);
-        int32_t has = drop_pouch_count(d->name);
+        int32_t has = drop_pouch_count(drop_pouch_name(d->name));
         if (my_d > 3.0f) d->base = has;
         else if (has < d->base) d->base = has;
         // Picked up: gone, or on our Link's bones (a weapon picked up with empty hands stays the same actor), and the
@@ -1328,7 +1514,7 @@ static void drops_frame(Cpu *c) {
         }
         if (alive && !strncmp(d->name, "Weapon_", 7)) d->life = (int32_t)LD32(d->actor + DROP_LIFE_OFS);
         if (!alive || on_us) {
-            int32_t now_has = pouch_count_of(d->name);
+            int32_t now_has = pouch_count_of(drop_pouch_name(d->name));
             if (now_has > d->base && my_d < 4.0f) {
                 if (d->sent) drop_gone_send(d, COOP_DROP_PICKED);
                 else LOG("[coop] drops: we picked up our %s again (id %08x, never shared)\n", d->name, d->id);

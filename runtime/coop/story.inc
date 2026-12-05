@@ -261,6 +261,18 @@ static bool story_shared(const char *flow, const char *entry) {
     // (2026-11-12) A Divine Beast terminal (Demo044_0 Access00..04) lowers the terminal count: played for the partner
     // too it would count twice. Its flag is shared instead (beast.inc).
     if (!strncmp(flow, "Demo044_", 8) && !strncmp(entry, "Access", 6)) return false;
+    // (split test 2026-12-04, one world: the camp chest's scene played twice for P2 at the same camp - P1's, started
+    // there, then P2's own when the shared deaths cleared the camp in its world too.) With one world each game plays
+    // its own when its camp is cleared (and gone.inc unlocks it without the scene for a player who was away).
+    // (CAMPSCENE, split play-test 2026-12-05, no one world: P2's game played it, P1's game played P2's copy; P1's own
+    // camp, cleared by the shared deaths a moment later, never played its own and so never opened its chest: the
+    // chest's lock (LinkTagNOr -ForbidAttention-> TBox) opens only after the camp's EventTag ran its own scene, and
+    // the game refused that while the copy ran.) So it is always each game's own; the shared deaths clear the camp
+    // in both games about together. SAVAGEWIND_COOP_CAMPSCENE=0: shared again (except with one world, as before).
+    static int campscene_c = -1;
+    if (!strcmp(flow, "Demo040_0") && !strcmp(entry, "EnemyKillAll") &&
+        (gone_on() || env_on("SAVAGEWIND_COOP_CAMPSCENE", &campscene_c)))
+        return false;
     int castle = castle_story(flow, entry);  // (2026-11-14) the castle flow's entries and cutscenes (castle.inc)
     if (castle) return castle != 3;
     int mem = memories_story(flow, entry);  // (2026-11-14) Captured Memories (memories.inc)

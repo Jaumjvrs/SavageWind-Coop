@@ -43,7 +43,7 @@ size_t settings_report_redact(unsigned char *data, size_t size) {
 
 Settings g_settings = {
     .coop_names = 1,
-    .coop_party_hud = 1,
+    .coop_party_hud = 0,  // (0.4.2, play-test 2026-12-05: off unless the player turns it on)
     .coop_sharemarks = 2,
     .coop_enemyhp = 0,
     .coop_revive = 0,
@@ -851,7 +851,9 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_host")) snprintf(g_settings.coop_host, sizeof g_settings.coop_host, "%s", val);
         else if (!strcmp(key, "coop_code")) snprintf(g_settings.coop_code, sizeof g_settings.coop_code, "%s", val);
         else if (!strcmp(key, "coop_names")) g_settings.coop_names = atoi(val) != 0;
-        else if (!strcmp(key, "coop_party_hud")) g_settings.coop_party_hud = atoi(val) != 0;
+        // (0.4.2) The party panel's key was coop_party_hud (default on, written to every ini): a new key, so the
+        // new default (off) reaches everyone once; the old key is ignored.
+        else if (!strcmp(key, "coop_party_panel")) g_settings.coop_party_hud = atoi(val) != 0;
         // (2026-11-27: the default became All; the old key held Pins only for most players, so it is read once as
         // Off or All, and the setting is saved under coop_marks from now on)
         else if (!strcmp(key, "coop_sharemarks")) g_settings.coop_sharemarks = atoi(val) == 0 ? 0 : 2;
@@ -871,7 +873,9 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_outline")) g_settings.coop_outline = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "coop_outline_width")) g_settings.coop_outline_width = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 1;
         else if (!strcmp(key, "coop_upnp")) g_settings.coop_upnp = atoi(val) != 0;
-        else if (!strcmp(key, "coop_conn")) g_settings.coop_conn = atoi(val) == 1 ? 1 : 0;
+        // (0.4.2) The connection's key was coop_conn: a new key, so everyone starts on Direct once (Steam is still
+        // experimental, not tested between two PCs); the old key is ignored.
+        else if (!strcmp(key, "coop_connection")) g_settings.coop_conn = atoi(val) == 1 ? 1 : 0;
         else if (!strcmp(key, "coop_steam_host")) {
             size_t n = strspn(val, "0123456789");
             if (!val[n] && n < sizeof g_settings.coop_steam_host) snprintf(g_settings.coop_steam_host, sizeof g_settings.coop_steam_host, "%s", val);
@@ -1231,7 +1235,7 @@ bool settings_save_to(const char *path) {
     if (g_settings.coop_host[0]) fprintf(f, "coop_host = %s\n", g_settings.coop_host);
     if (g_settings.coop_code[0]) fprintf(f, "coop_code = %s\n", g_settings.coop_code);
     fprintf(f, "coop_names = %d\n", g_settings.coop_names ? 1 : 0);
-    fprintf(f, "coop_party_hud = %d\n", g_settings.coop_party_hud ? 1 : 0);
+    fprintf(f, "coop_party_panel = %d\n", g_settings.coop_party_hud ? 1 : 0);
     fprintf(f, "coop_tint = %d\n", g_settings.coop_tint);
     fprintf(f, "coop_marks = %d\n", g_settings.coop_sharemarks);
     fprintf(f, "coop_enemyhp = %d\n", g_settings.coop_enemyhp);
@@ -1249,7 +1253,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_outline_width = %d\n", g_settings.coop_outline_width);
     fprintf(f, "coop_look = %d\n", g_settings.coop_look);
     fprintf(f, "coop_upnp = %d\n", g_settings.coop_upnp ? 1 : 0);
-    fprintf(f, "coop_conn = %d\n", g_settings.coop_conn == 1 ? 1 : 0);
+    fprintf(f, "coop_connection = %d\n", g_settings.coop_conn == 1 ? 1 : 0);
     if (g_settings.coop_steam_host[0]) fprintf(f, "coop_steam_host = %s\n", g_settings.coop_steam_host);
     fprintf(f, "coop_voice = %d\n", g_settings.coop_voice ? 1 : 0);
     fprintf(f, "coop_voice_mode = %d\n", g_settings.coop_voice_mode);

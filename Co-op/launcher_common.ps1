@@ -370,7 +370,21 @@ function Get-CoopSwmmEnabledMods([string]$ProfileYml) {
         if ($line -match '^      name:\s*(.+?)\s*$' -and !$cur.Name) { $cur.Name = $Matches[1].Trim('"', "'"); continue }
         if ($line -match '^    enabled:\s*(\w+)\s*$') { $cur.Enabled = ($Matches[1] -eq 'true') }
     }
-    return @($mods | Where-Object { $_.Enabled -and $_.Name })
+    # (#69) SWMM's priority: the profile's "load_order:" list of mod ids, first = lowest (later mods override it, e.g.
+    # an HD texture pack first, the mods that replace some of its files after it). The "mods:" map above is in no set
+    # order. Returned highest priority first (build_overlay.py: the first layer with a file wins; savagewind-mods.txt).
+    $order = @{}; $inOrder = $false; $i = 0
+    foreach ($line in Get-Content -LiteralPath $ProfileYml) {
+        if ($line -match '^load_order:\s*$') { $inOrder = $true; continue }
+        if ($inOrder -and $line -match '^\S' -and $line -notmatch '^-') { break }
+        if ($inOrder -and $line -match '^\s*-\s*(\d+)\s*$') { $order[$Matches[1]] = $i; $i++ }
+    }
+    $on = @($mods | Where-Object { $_.Enabled -and $_.Name })
+    if (!$order.Count) { return $on }
+    $k = 0
+    $keyed = @($on | ForEach-Object { [pscustomobject]@{ M = $_; P = $(if ($order.ContainsKey($_.Id)) { $order[$_.Id] } else { -1 }); K = $k++ } })
+    # (Windows PowerShell 5.1 has no -Stable: the profile's own order breaks ties, mods missing from load_order last)
+    return @($keyed | Sort-Object -Property @{ Expression = 'P'; Descending = $true }, @{ Expression = 'K'; Descending = $false } | ForEach-Object { $_.M })
 }
 function Get-CoopNormName([string]$s) { return ($s.ToLowerInvariant() -replace '[^a-z0-9]', '') }
 function Get-CoopLookName([string]$ModName) {
@@ -392,11 +406,26 @@ function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options
     try {
         $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
         $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-        $bare = !($names | Where-Object { $_ -like '01007EF00011E000/romfs/*' }) -and ($names | Where-Object { $_ -like 'romfs/*' })
+        $prefixed = [bool]($names | Where-Object { $_ -like '01007EF00011E000/romfs/*' })
+        $bare = !$prefixed -and ($names | Where-Object { $_ -like 'romfs/*' })
+        # (#69) SWMM 0.2.6 "swmm-slim-1" zips: the game's paths at the top (Model/..., UI/..., Pack/...), the DLC's under
+        # Aoc/0010/, and SWMM's manifest.yml / meta.yml beside them. Read as 01007EF00011E000/romfs/<path> (the DLC as
+        # romfs/aoc/0010/, where the overlay keeps add-on files); top-level files (the yml) are not game files.
+        $slim = !$prefixed -and !$bare -and (($zip.Comment -like 'swmm-slim*') -or ($names -contains 'meta.yml') -or ($names -contains 'manifest.yml'))
         $want = @('01007EF00011E000/romfs/', 'logs/') + @($Options | ForEach-Object { "options/$_/01007EF00011E000/romfs/" })
         foreach ($e in $zip.Entries) {
             $n = $e.FullName.Replace('\', '/')
+            if ($n -match ':') { continue }  # (#69: an entry named by a drive path, "Q:\...": not a game file)
             if ($bare -and $n -like 'romfs/*') { $n = '01007EF00011E000/' + $n }
+            if ($slim) {
+                $opt = ''
+                foreach ($o in $Options) { if ($n.StartsWith("options/$o/", [StringComparison]::OrdinalIgnoreCase)) { $opt = "options/$o/"; break } }
+                $rest = $n.Substring($opt.Length)
+                if (!$opt -and $n -like 'options/*') { continue }  # (an option not ticked)
+                if ($rest -notlike '*/*' -or $rest -like 'logs/*') { continue }  # (manifest.yml, meta.yml, ...)
+                if ($rest -match '^(?i)aoc/') { $rest = 'aoc/' + $rest.Substring(4) }
+                $n = $opt + '01007EF00011E000/romfs/' + $rest
+            }
             if (!$e.Name -or !($want | Where-Object { $n.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
             $target = [IO.Path]::GetFullPath((Join-Path $Dest ($n -replace '/', '\')))
             if (!$target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }  # (no ..\ escapes)
@@ -417,7 +446,7 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     $ErrorActionPreference = 'Continue'
     $fi = Get-Item -LiteralPath $Archive
     $Options = @($Options | Where-Object { $_ -and $_ -notmatch '[\\/:*?"<>|]|^\.' })
-    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|3|$($Options -join ';')"
+    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|4|$($Options -join ';')"
     $stampFile = Join-Path $CacheDir '.stamp'
     $romfs = Join-Path $CacheDir '01007EF00011E000\romfs'
     $optDirs = @($Options | ForEach-Object { Join-Path $CacheDir "options\$_\01007EF00011E000\romfs" })

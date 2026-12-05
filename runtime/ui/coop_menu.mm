@@ -29,6 +29,8 @@
 #include "coop_menu.h"
 #include "i18n.h"
 #include "option_rows.h"
+#include "osk.h"
+#include "ui_theme.h"
 #include "saves_tab.h"
 
 extern "C" {
@@ -99,7 +101,8 @@ const CoopMenuRow k_rows[] = {
 
     {R_CONN, COOP_PAGE_ONLINE, COOP_ROW_CHOICE, "Connection",
      "Direct: by IP address and port (the host may need an open port). Steam: through Steam's network, no port to open; "
-     "both players need Steam running and to be Steam friends."},
+     "both players need Steam running and to be Steam friends. Steam is experimental: not yet tested between two PCs; "
+     "use Direct to play."},
     {R_STEAM_HOST, COOP_PAGE_ONLINE, COOP_ROW_CHOICE, "Steam host",
      "Join: your Steam friends hosting Savage Wind co-op now. Left / right: pick one."},
     {R_HOST, COOP_PAGE_ONLINE, COOP_ROW_BUTTON, "Host address",
@@ -937,7 +940,7 @@ extern "C" const char *coop_menu_label(int id, int v) {
     case R_USE_SAVE: return tr("Use");
     case R_NEW_SAVE: return tr("Create");
     case R_MODE: return tr(k_modes[v >= 0 && v < 3 ? v : 0]);
-    case R_CONN: return v == 1 ? tr("Steam") : tr("Direct");
+    case R_CONN: return v == 1 ? tr("Steam (experimental)") : tr("Direct");
     case R_STEAM_HOST:
         steam_hosts_update();  // (the list fills in while the page is open)
         if (g_nsteam_hosts <= 0) return tr("(no friend is hosting)");
@@ -1569,6 +1572,59 @@ static void draw_coop_row(int id, bool &need_setup) {
     ImGui::PopID();
 }
 
+// ---- (COOPTABS, user 2026-12-05) The Co-op page's tabs: one section at a time. ZL / ZR (keyboard Z / C) or a click
+// switch them; L / R still go through the menu's pages. The tab is kept while the game runs.
+enum { CT_PLAY, CT_SPLIT, CT_PLAYER, CT_RULES, CT_MARKS, CT_VOICE, CT_COUNT };  // (the user's order)
+static const char *const k_coop_tabs[CT_COUNT] = {"Play", "Split screen", "Player", "Rules", "Markers", "Voice"};
+static int g_coop_tab;
+static bool g_hud_more;  // (Player tab: the HUD's parts shown)
+static bool coop_tab_on(int t) { return t >= 0 && t < CT_COUNT && (t != CT_SPLIT || split_menu_available()); }
+// Draws the tab bar at the top of the page; true when ZL / ZR (or Z / C) changed the tab this frame.
+static bool coop_tabs_bar(float scale) {
+    bool by_pad = false;
+    if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !ui_text_busy()) {
+        int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false) || ImGui::IsKeyPressed(ImGuiKey_C, false)   ? 1
+                 : ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) || ImGui::IsKeyPressed(ImGuiKey_Z, false) ? -1
+                                                                                                             : 0;
+        if (step) {
+            int t = g_coop_tab;
+            for (int k = 0; k < CT_COUNT; k++) {
+                t = (t + step + CT_COUNT) % CT_COUNT;
+                if (coop_tab_on(t)) break;
+            }
+            if (t != g_coop_tab) g_coop_tab = t, by_pad = true;
+        }
+    }
+    if (!coop_tab_on(g_coop_tab)) g_coop_tab = CT_PLAY;
+    float u = scale * 2;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    float avail = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * 2.1f, x = p0.x, y = p0.y;
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  // (the controller uses ZL / ZR; Up / Down stay in the rows)
+    for (int t = 0; t < CT_COUNT; t++) {
+        if (!coop_tab_on(t)) continue;
+        const char *label = tr(k_coop_tabs[t]);
+        ImVec2 ts = ImGui::CalcTextSize(label);
+        float w = ts.x + 26 * u;
+        if (x > p0.x && x + w > p0.x + avail) x = p0.x, y += h + 4 * u;  // (a narrow window: a second line)
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushID(t);
+        bool click = ImGui::InvisibleButton("##tab", ImVec2(w, h));
+        bool hot = ImGui::IsItemHovered();
+        ImGui::PopID();
+        if (click) g_coop_tab = t;
+        bool sel = t == g_coop_tab;
+        if (sel || hot) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), sel ? UI_RAISED : UI_HOVER, 6 * u);
+        dl->AddText(ImVec2(x + 13 * u, y + (h - ts.y) * 0.5f), sel ? UI_TEXT : UI_TEXT_DIM, label);
+        if (sel) dl->AddRectFilled(ImVec2(x + 9 * u, y + h - 3 * u), ImVec2(x + w - 9 * u, y + h - 1 * u), UI_ACCENT_LIGHT, u);
+        x += w + 4 * u;
+    }
+    ImGui::PopItemFlag();
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, y + h));
+    ImGui::Dummy(ImVec2(1, 8 * u));
+    return by_pad;
+}
+
 extern "C" void coop_menu_draw(float scale, bool in_game) {
     static bool was_lobby = false;
     static bool did_setup = false;
@@ -1599,81 +1655,139 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         last_audio_scan = now;
     }
 
-    opt_begin("##coop", scale);
-    if (lobby) {
-        opt_section("Co-op");
-        draw_coop_row(R_STATUS, need_setup);
-        {
-            CoopUpnpStatus st;
-            coop_upnp_status(&st);
-            if (coop_net_is_host() && !coop_net_split_room() && st.state != COOP_UPNP_IDLE)
-                draw_coop_row(R_ROUTER, need_setup);
+    // (COOPTABS, 2026-12-05) One tab at a time instead of every section
+    // in one scroll; rows that do not apply now are hidden instead of greyed.
+    if (coop_tabs_bar(scale)) opt_focus_first(true);  // (switched with ZL / ZR: the cursor goes to the tab's first row)
+    char page_id[16];
+    snprintf(page_id, sizeof page_id, "##coop%d", g_coop_tab);
+    opt_begin(page_id, scale);
+    auto row2 = [&](int setup_id, int lobby_id) { draw_coop_row(lobby ? lobby_id : setup_id, need_setup); };
+    switch (g_coop_tab) {
+    case CT_PLAY:
+        if (lobby) {
+            opt_section("Co-op");
+            draw_coop_row(R_STATUS, need_setup);
+            {
+                CoopUpnpStatus st;
+                coop_upnp_status(&st);
+                if (coop_net_is_host() && !coop_net_split_room() && st.state != COOP_UPNP_IDLE)
+                    draw_coop_row(R_ROUTER, need_setup);
+            }
+            {
+                char lan[48];
+                if (coop_net_is_host() && !coop_net_split_room() && coop_lan_address(lan, sizeof lan))
+                    draw_coop_row(R_LAN, need_setup);
+            }
+            if (copycode_on() && !coop_net_split_room() && *coop_net_room_code())
+                draw_coop_row(R_CODE_L, need_setup);
+            for (int i = 0; i < g_nlobby && i < COOP_MAX_PLAYERS; i++)
+                draw_coop_row(R_PLAYER0 + i, need_setup);
+            draw_coop_row(R_REFRESH, need_setup);
+            draw_coop_row(R_LEAVE, need_setup);
+            if (coop_dish_enabled() && g_ndishes > 0) {
+                opt_section("Give a dish");
+                draw_coop_row(R_DISH_PICK, need_setup);
+                draw_coop_row(R_DISH_GIVE, need_setup);
+            }
+            if (coop_tpbuddy_enabled()) {
+                opt_section("Teleport to partner");
+                draw_coop_row(R_TP_GO, need_setup);
+            }
+        } else {
+            opt_section("Co-op");
+            if (in_game && saves_on() && !g_saves.empty()) {
+                draw_coop_row(R_SAVE, need_setup);
+                draw_coop_row(R_USE_SAVE, need_setup);
+                draw_coop_row(R_NEW_SAVE, need_setup);
+            }
+            draw_coop_row(R_MODE, need_setup);
+            draw_coop_row(R_NAME, need_setup);
+            if (in_game) draw_coop_row(R_START, need_setup);
+            if (g_settings.coop_mode != COOP_MODE_SOLO) {  // (Solo: nothing online to set)
+                bool join = g_settings.coop_mode == COOP_MODE_JOIN;
+                opt_section("Online");
+                if (coop_menu_shown(R_CONN)) draw_coop_row(R_CONN, need_setup);
+                if (steam_mode()) {
+                    if (join && coop_menu_shown(R_STEAM_HOST)) draw_coop_row(R_STEAM_HOST, need_setup);
+                } else {
+                    if (join) draw_coop_row(R_HOST, need_setup);
+                    draw_coop_row(R_PORT, need_setup);
+                    if (!join) draw_coop_row(R_UPNP, need_setup);
+                }
+                draw_coop_row(R_CODE, need_setup);
+            }
         }
-        {
-            char lan[48];
-            if (coop_net_is_host() && !coop_net_split_room() && coop_lan_address(lan, sizeof lan))
-                draw_coop_row(R_LAN, need_setup);
-        }
-        if (copycode_on() && !coop_net_split_room() && *coop_net_room_code())
-            draw_coop_row(R_CODE_L, need_setup);
-        for (int i = 0; i < g_nlobby && i < COOP_MAX_PLAYERS; i++)
-            draw_coop_row(R_PLAYER0 + i, need_setup);
-        draw_coop_row(R_REFRESH, need_setup);
-        draw_coop_row(R_LEAVE, need_setup);
-
-        if (coop_dish_enabled() && g_ndishes > 0) {
-            opt_section("Give a dish");
-            draw_coop_row(R_DISH_PICK, need_setup);
-            draw_coop_row(R_DISH_GIVE, need_setup);
-        }
-
-        if (coop_tpbuddy_enabled()) {
-            opt_section("Teleport to partner");
-            draw_coop_row(R_TP_GO, need_setup);
-        }
-
+        break;
+    case CT_PLAYER:
         opt_section("Your player");
-        draw_coop_row(R_TINT_L, need_setup);
-        draw_coop_row(R_LOOK_L, need_setup);
-        if (lookapply_on()) draw_coop_row(R_LOOK_APPLY_L, need_setup);
-        draw_coop_row(R_TPBUDDY_L, need_setup);
-        for (int h = R_HUD_SIZE; h <= R_HUD_PROMPTS; h++) draw_coop_row(h, need_setup);
-
+        row2(R_TINT, R_TINT_L);
+        row2(R_LOOK, R_LOOK_L);
+        if (lookapply_on()) row2(R_LOOK_APPLY, R_LOOK_APPLY_L);
+        row2(R_TPBUDDY, R_TPBUDDY_L);
+        opt_section("HUD");
+        draw_coop_row(R_HUD_SIZE, need_setup);
+        if (opt_action("HUD details", g_hud_more ? tr("Hide") : tr("Show"),
+                       "The size of each part of the HUD on its own: hearts, stamina, minimap, D-pad, sensors, button prompts."))
+            g_hud_more = !g_hud_more;
+        if (g_hud_more) {
+            opt_indent(1);
+            for (int h = R_HUD_HEARTS; h <= R_HUD_PROMPTS; h++) draw_coop_row(h, need_setup);
+            opt_indent(-1);
+        }
+        break;
+    case CT_MARKS:
         opt_section("Partner markers");
-        draw_coop_row(R_NAMES_L, need_setup);
-        draw_coop_row(R_PARTY_L, need_setup);
-        draw_coop_row(R_NAME_SIZE_L, need_setup);
-        draw_coop_row(R_PARTNER_ARROW_L, need_setup);
-        draw_coop_row(R_ARROW_SIZE_L, need_setup);
-        draw_coop_row(R_ARROW_OUTLINE_L, need_setup);
-        draw_coop_row(R_ARROW_DIST_L, need_setup);
-        draw_coop_row(R_ARROW_HEAD_L, need_setup);
-        draw_coop_row(R_OUTLINE_L, need_setup);
-        draw_coop_row(R_OUTLINE_W_L, need_setup);
-        draw_coop_row(R_REVIVE_HUD_L, need_setup);
-        draw_coop_row(R_MARKS_L, need_setup);
-
+        row2(R_NAMES, R_NAMES_L);
+        if (g_settings.coop_names) {
+            opt_indent(1);
+            row2(R_NAME_SIZE, R_NAME_SIZE_L);
+            opt_indent(-1);
+        }
+        row2(R_PARTY, R_PARTY_L);
+        row2(R_PARTNER_ARROW, R_PARTNER_ARROW_L);
+        if (g_settings.coop_partner_arrow) {
+            opt_indent(1);
+            row2(R_ARROW_SIZE, R_ARROW_SIZE_L);
+            row2(R_ARROW_OUTLINE, R_ARROW_OUTLINE_L);
+            row2(R_ARROW_DIST, R_ARROW_DIST_L);
+            row2(R_ARROW_HEAD, R_ARROW_HEAD_L);
+            opt_indent(-1);
+        }
+        row2(R_OUTLINE, R_OUTLINE_L);
+        if (g_settings.coop_outline) {
+            opt_indent(1);
+            row2(R_OUTLINE_W, R_OUTLINE_W_L);
+            opt_indent(-1);
+        }
+        row2(R_REVIVE_HUD, R_REVIVE_HUD_L);
+        row2(R_MARKS, R_MARKS_L);
+        break;
+    case CT_RULES:
         opt_section("Game rules");
-        draw_coop_row(R_EHP_L, need_setup);
-        draw_coop_row(R_REVIVE_L, need_setup);
-        draw_coop_row(R_RESPAWN_L, need_setup);
-        draw_coop_row(R_REST_L, need_setup);
-        draw_coop_row(R_SHARE_PROG_L, need_setup);
-        draw_coop_row(R_SHARE_INV_L, need_setup);
-        draw_coop_row(R_SHARE_RUPEES_L, need_setup);
-        draw_coop_row(R_STORY_L, need_setup);
-        draw_coop_row(R_PVP_L, need_setup);
-
+        row2(R_EHP, R_EHP_L);
+        row2(R_REVIVE, R_REVIVE_L);
+        row2(R_RESPAWN, R_RESPAWN_L);
+        row2(R_REST, R_REST_L);
+        row2(R_SHARE_PROG, R_SHARE_PROG_L);
+        row2(R_SHARE_INV, R_SHARE_INV_L);
+        row2(R_SHARE_RUPEES, R_SHARE_RUPEES_L);
+        row2(R_STORY, R_STORY_L);
+        row2(R_PVP, R_PVP_L);
+        break;
+    case CT_VOICE:
         opt_section("Voice chat");
         draw_coop_row(R_VOICE, need_setup);
-        draw_coop_row(R_VOICE_MODE, need_setup);
-        draw_coop_row(R_VOICE_RANGE, need_setup);
-        draw_coop_row(R_VOICE_VOL, need_setup);
-        draw_coop_row(R_VOICE_AGC, need_setup);
-        draw_coop_row(R_VOICE_MIC, need_setup);
-
-        if (split_menu_available()) {
-            opt_section("Split screen");
+        if (g_settings.coop_voice) {  // (off: nothing else to set)
+            draw_coop_row(R_VOICE_MODE, need_setup);
+            draw_coop_row(R_VOICE_RANGE, need_setup);
+            draw_coop_row(R_VOICE_VOL, need_setup);
+            draw_coop_row(R_VOICE_AGC, need_setup);
+            draw_coop_row(R_VOICE_MIC, need_setup);
+        }
+        break;
+    case CT_SPLIT:
+        opt_section("Split screen");
+        if (lobby) {
             draw_coop_row(R_SPLIT_LAYOUT_L, need_setup);
             draw_coop_row(R_SPLIT_PAD_L, need_setup);
             if (split_audio_allowed()) {
@@ -1685,71 +1799,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
                 draw_coop_row(R_SPLIT_DROP_L, need_setup);
                 draw_coop_row(R_SPLIT_MAP_L, need_setup);
             }
-        }
-    } else {
-        opt_section("Co-op");
-        if (in_game && saves_on() && !g_saves.empty()) {
-            draw_coop_row(R_SAVE, need_setup);
-            draw_coop_row(R_USE_SAVE, need_setup);
-            draw_coop_row(R_NEW_SAVE, need_setup);
-        }
-        draw_coop_row(R_MODE, need_setup);
-        draw_coop_row(R_NAME, need_setup);
-        if (in_game) draw_coop_row(R_START, need_setup);
-
-        opt_section("Online");
-        if (coop_menu_shown(R_CONN)) draw_coop_row(R_CONN, need_setup);
-        if (steam_mode()) {
-            if (coop_menu_shown(R_STEAM_HOST)) draw_coop_row(R_STEAM_HOST, need_setup);
         } else {
-            draw_coop_row(R_HOST, need_setup);
-            draw_coop_row(R_PORT, need_setup);
-            draw_coop_row(R_UPNP, need_setup);
-        }
-        draw_coop_row(R_CODE, need_setup);
-
-        opt_section("Your player");
-        draw_coop_row(R_TINT, need_setup);
-        draw_coop_row(R_LOOK, need_setup);
-        if (lookapply_on()) draw_coop_row(R_LOOK_APPLY, need_setup);
-        draw_coop_row(R_TPBUDDY, need_setup);
-        for (int h = R_HUD_SIZE; h <= R_HUD_PROMPTS; h++) draw_coop_row(h, need_setup);
-
-        opt_section("Partner markers");
-        draw_coop_row(R_NAMES, need_setup);
-        draw_coop_row(R_PARTY, need_setup);
-        draw_coop_row(R_NAME_SIZE, need_setup);
-        draw_coop_row(R_PARTNER_ARROW, need_setup);
-        draw_coop_row(R_ARROW_SIZE, need_setup);
-        draw_coop_row(R_ARROW_OUTLINE, need_setup);
-        draw_coop_row(R_ARROW_DIST, need_setup);
-        draw_coop_row(R_ARROW_HEAD, need_setup);
-        draw_coop_row(R_OUTLINE, need_setup);
-        draw_coop_row(R_OUTLINE_W, need_setup);
-        draw_coop_row(R_REVIVE_HUD, need_setup);
-        draw_coop_row(R_MARKS, need_setup);
-
-        opt_section("Game rules");
-        draw_coop_row(R_EHP, need_setup);
-        draw_coop_row(R_REVIVE, need_setup);
-        draw_coop_row(R_RESPAWN, need_setup);
-        draw_coop_row(R_REST, need_setup);
-        draw_coop_row(R_SHARE_PROG, need_setup);
-        draw_coop_row(R_SHARE_INV, need_setup);
-        draw_coop_row(R_SHARE_RUPEES, need_setup);
-        draw_coop_row(R_STORY, need_setup);
-        draw_coop_row(R_PVP, need_setup);
-
-        opt_section("Voice chat");
-        draw_coop_row(R_VOICE, need_setup);
-        draw_coop_row(R_VOICE_MODE, need_setup);
-        draw_coop_row(R_VOICE_RANGE, need_setup);
-        draw_coop_row(R_VOICE_VOL, need_setup);
-        draw_coop_row(R_VOICE_AGC, need_setup);
-        draw_coop_row(R_VOICE_MIC, need_setup);
-
-        if (split_menu_available()) {
-            opt_section("Split screen");
             draw_coop_row(R_SPLIT_LAYOUT, need_setup);
             draw_coop_row(R_SPLIT_PAD, need_setup);
             if (split_audio_allowed()) {
@@ -1762,6 +1812,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
                 draw_coop_row(R_SPLIT_MAP, need_setup);
             }
         }
+        break;
     }
     if (need_setup) did_setup = false;
     opt_end();
@@ -1771,6 +1822,11 @@ extern "C" int coop_menu_dev_press(const char *which) {
     if (!which) return COOP_PRESS_NONE;
     if (!strcmp(which, "status")) return coop_menu_press(R_STATUS);
     if (!strcmp(which, "code")) return coop_menu_press(R_CODE_L);
+    if (!strncmp(which, "tab=", 4)) {  // (COOPTABS test) show tab <n>; "hud" shows / hides the HUD's parts
+        g_coop_tab = atoi(which + 4);
+        return COOP_PRESS_REDRAW;
+    }
+    if (!strcmp(which, "hud")) return g_hud_more = !g_hud_more, COOP_PRESS_REDRAW;
     if (!strncmp(which, "look=", 5)) {  // (LOOKAPPLY test) pick "Your look" <n>, as the choice row does
         coop_menu_set(R_LOOK_L, atoi(which + 5));
         return COOP_PRESS_REDRAW;

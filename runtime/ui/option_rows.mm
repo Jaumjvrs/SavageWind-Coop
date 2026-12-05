@@ -19,6 +19,7 @@
 #include "ui_theme.h"
 
 static float g_scale = 1;
+static bool g_stacked;  // (opt_begin: the description is under the rows)
 static float U(float v) { return v * g_scale * 2; }  // (design units: the callers' scale is 1 at 1080 p, u is 2 there)
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
@@ -71,7 +72,9 @@ void opt_begin(const char *id, float scale) {
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(UI_BORDER));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, U(8));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(6), U(6)));
-    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.56f, avail.y), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+    // a narrow page (split screen, #65): the description goes under the rows instead of beside them
+    g_stacked = avail.x < avail.y * 1.1f;
+    ImGui::BeginChild("##rows", g_stacked ? ImVec2(avail.x, avail.y * 0.74f) : ImVec2(avail.x * 0.56f, avail.y), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NavFlattened);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -441,10 +444,11 @@ void opt_end(void) {
     bool live = false;  // (a picture whose row is gone may have been freed)
     for (unsigned long long t : g_img_live) live |= t == g_img_shown.tex;
     if (!live) g_img_shown = DescImage();
-    ImGui::SameLine(0, 0);
+    if (!g_stacked) ImGui::SameLine(0, 0);
     ImVec2 p = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
     float gap = U(14);
-    ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
+    if (g_stacked) ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + U(10) - ImGui::GetStyle().ItemSpacing.y)), avail.y -= U(10) - ImGui::GetStyle().ItemSpacing.y;
+    else ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
     // the description: a card of its own beside the rows, its text in the muted body colour
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(UI_RAISED));
     ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(UI_BORDER));
