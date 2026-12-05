@@ -15,7 +15,7 @@
 // SAVAGEWIND_COOP_KOROKAPPEAR=0 turns it off (both sides).
 #define KOR_MO_LINKS 0x40
 #define KOR_MO_ACTOR 0x38
-#define KOR_MAX_ACT 96
+#define KOR_MAX_ACT 160
 #define KOR_TRY_NS 4000000000ull
 static bool korok_appear_on(void) {
     static int on = -1;
@@ -84,7 +84,7 @@ static uint64_t korok_actor_here(Cpu *c, uint32_t hash) {
 // test; 12-02 plateau dump: only the rock's and the Area's links showed), so the search follows the links: from the
 // placed actors within 30 m, through each link's destination map object and its own links (up to 6 steps), until a
 // map object links to the Korok: the creator. Its inputs are the reached objects that link to it.
-#define KOR_NODES 160
+#define KOR_NODES 256
 static const char *korok_mo_name(uint64_t mo, char *buf, size_t cap) {
     uint64_t a = in_guest(mo) ? LD64(mo + KOR_MO_ACTOR) : 0;
     if (in_guest(a)) snprintf(buf, cap, "%.39s", (const char *)(uintptr_t)(a + 0x1c));
@@ -106,7 +106,7 @@ static int korok_make(Cpu *c, uint32_t hash, const float pos[3], bool dump) {
     static struct KorokScan s;
     memset(&s, 0, sizeof s);
     memcpy(s.pos, pos, sizeof s.pos);
-    s.radius = 30.0f;
+    s.radius = 50.0f;
     if (walk_actors(c, NULL, korok_scan_fn, &s) < 0) return -1;
     int nn = 0;
     for (int i = 0; i < s.n && nn < KOR_NODES; i++) {
@@ -192,6 +192,20 @@ static void korok_mark_sent(uint32_t hid) {
     next = (next + 1) % 32;
 }
 static struct { uint32_t hash; bool was_off; } kor_watch[64];
+static void korok_announce(uint32_t hid, const char *name, const float p[3]) {
+    if (!korok_appear_on() || !coop_net_on() || !local_in_world() || !hid) return;
+    for (int i = 0; i < 32; i++)
+        if (kor_sent[i].hash == hid) return;
+    korok_mark_sent(hid);
+    CoopKorok k = {0};
+    k.hashid = hid, k.kind = COOP_KOROK_APPEAR;
+    memcpy(k.pos, p, sizeof k.pos);
+    char area[64];
+    k.area = local_area(area, sizeof area);
+    if (!coop_korok_ok(&k)) return;
+    bool ok = coop_net_send_event(COOP_EV_KOROK, &k, sizeof k);
+    LOG("[coop] korok: %s %u found here at %.1f %.1f %.1f: %s\n", name, hid, p[0], p[1], p[2], ok ? "told the others" : "not sent");
+}
 static void korok_seen(Cpu *c, uint64_t a, const char *name, uint32_t hid, const char *flag, const float p[3]) {
     (void)c, (void)a;
     if (!korok_appear_on() || !coop_net_on() || !local_in_world()) return;
@@ -208,20 +222,16 @@ static void korok_seen(Cpu *c, uint64_t a, const char *name, uint32_t hid, const
     }
     if (on == 0) { kor_watch[w].was_off = true; return; }
     if (on != 1 || !kor_watch[w].was_off) return;  // (found before we came: nothing to show)
-    // (only the finder: it talked to the Korok, so it stands next to it. A partner whose flag the share set is
-    // farther away and must not send the find back)
+    // (issue #38) Guard against echo via applied[] (remote world share) instead of a 3.5 m stationary gate that
+    // dropped ranged/timed Korok puzzles (archery, pinwheels, races, rock toss) or moving away after the cutscene.
+    uint32_t crc = crc_of(flag);
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < 64; i++)
+        if (applied[i].crc == crc && now - applied[i].at_ns < 30000000000ull) { kor_watch[w].was_off = false; return; }
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
     float dx = p[0] - me[0], dy = p[1] - me[1], dz = p[2] - me[2];
-    if (dx * dx + dy * dy + dz * dz > 3.5f * 3.5f) { kor_watch[w].was_off = false; return; }
-    korok_mark_sent(hid);
-    CoopKorok k = {0};
-    k.hashid = hid, k.kind = COOP_KOROK_APPEAR;
-    memcpy(k.pos, p, sizeof k.pos);
-    char area[64];
-    k.area = local_area(area, sizeof area);
-    if (!coop_korok_ok(&k)) return;
-    bool ok = coop_net_send_event(COOP_EV_KOROK, &k, sizeof k);
-    LOG("[coop] korok: %s %u found here at %.1f %.1f %.1f: %s\n", name, hid, p[0], p[1], p[2], ok ? "told the others" : "not sent");
+    if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f) { kor_watch[w].was_off = false; return; }
+    korok_announce(hid, name, p);
 }
 
 // ---- receiver side
@@ -260,10 +270,14 @@ static void korok_frame(Cpu *c) {
         // (the hidden Korok's actor may exist here already, from the load: still under its rock; drive its creator's
         // input once either way: the game's own link logic makes it come out)
         int r = korok_make(c, k->hashid, k->pos, false);
-        LOG("[coop] korok: Korok %u from player's find: %s (its actor %s here)\n", k->hashid,
-            r > 0 ? "creator's input switched on" : r == 0 ? "no creator found" : "no world",
+        LOG("[coop] korok: Korok %u from player's find (try %d): %s (its actor %s here)\n", k->hashid,
+            kor_in[i].tries + 1, r > 0 ? "creator's input switched on" : r == 0 ? "no creator found" : "no world",
             korok_actor_here(c, k->hashid) ? "is" : "is not");
-        kor_in[i].used = false;
+        if (r > 0 || ++kor_in[i].tries >= 4) {
+            kor_in[i].used = false;
+        } else {
+            kor_in[i].next_ns = now + 500000000ull;  // (issue #38: retry while nearby map actors finish streaming)
+        }
     }
 }
 

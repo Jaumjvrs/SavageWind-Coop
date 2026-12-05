@@ -234,6 +234,7 @@ static void sharedinv_note_applied(const char *name, int32_t delta);
 static void sharedinv_ev(const uint8_t *data, int len, int origin);
 static void rest_ev(const uint8_t *data, int len, int origin);  // (107, REST: rest.inc)
 static void korok_ev(const uint8_t *data, int len, int origin);  // (110, KOROKAPPEAR: korok.inc)
+static void korok_announce(uint32_t hid, const char *name, const float p[3]);  // (issue #38: korok.inc)
 static void bullet_ev(const uint8_t *data, int len, int origin);  // (113, BULLETTIME: bullet.inc)
 static void arrow_fly_ev(const uint8_t *data, int len);  // (COOP_EV_ARROW_FLY 22: arrows.inc)
 static void chest_shut_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CHEST_SHUT 23: below)
@@ -716,7 +717,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         bool global_prog = shared_prog_on() &&
                            (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
                             !strncmp(w.flag, "MapTower_", 9) || !strncmp(w.flag, "Location_MapTower", 17) ||
-                            !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag));
+                            !strncmp(w.flag, "Clear_Remains", 13) || strstr(w.flag, "_Npc_HiddenKorok") != NULL ||
+                            rune_flag(w.flag));
         bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
         float eff_radius = enemy_chest && share_radius() < 120.0f ? 120.0f : share_radius();
         peer_world_taken = local_in_world() &&

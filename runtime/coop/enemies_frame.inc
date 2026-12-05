@@ -43,6 +43,8 @@ static void world_flags(uint64_t now, const float *me) {
                 char area[96];
                 acq.w.area = local_area(area, sizeof area);
                 snprintf(acq.w.flag, sizeof acq.w.flag, "%s", nm->name);
+                if (nm->hashid && strstr(nm->name, "_Npc_HiddenKorok"))
+                    korok_announce(nm->hashid, nm->name, me);  // (issue #38: announce immediately on local flag flip)
                 LOG("[coop] share: %s turned on here\n", nm->name);
             }
         }
