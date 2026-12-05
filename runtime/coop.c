@@ -673,6 +673,8 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/party.inc"  // (114, PARTYHUD, issue #42) partners' hearts and stamina panel
 #include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
 #include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
+#include "coop/enemyloot.inc"  // (ENEMYLOOT) one set of enemy loot: the side that runs the enemy shares it
+#include "coop/gone.inc"  // (116, GONE) what one player destroys is gone in the other game too
 #include "coop/enemyweapon.inc"  // (116, WEAPONSYNC) an enemy's weapons, the same in every game
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
@@ -768,6 +770,8 @@ void rt_coop_game_frame(void) {
             if (look_report) look_report = 0, look_log(&rs, have);
         }
         enemies_frame(gc);
+        enemyloot_frame(gc);  // (after enemies_frame: this frame's roles and lives; before drops_frame)
+        gone_frame(gc);       // (106) placed enemies killed / breakables broken: their game flag sent
         enemyweapon_frame(gc);  // (107) what each enemy holds, sent / given to the copies
         stasisfoe_frame(gc);
         drops_frame(gc);  // (before world_frame: its pouch diff asks drops_owns_gain)

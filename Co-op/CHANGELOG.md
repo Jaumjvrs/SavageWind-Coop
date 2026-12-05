@@ -3,7 +3,7 @@
 ## Unreleased
 
 Changes on top of 0.4.1. **Co-op protocol 116** (everyone in a room needs the same version; it does not connect to
-0.4.1): new event 47 (`ENEMY_WEAPON`) and a new `NOTICED` bit in the enemy packet.
+0.4.1): new events 46 (`GONE`) and 47 (`ENEMY_WEAPON`), and a new `NOTICED` bit in the enemy packet.
 
 #### Fixed (enemies)
 - Enemies now notice the guest: an enemy the host's game runs, whose copy in the guest's game spots the guest's Link,
@@ -52,6 +52,26 @@ Changes on top of 0.4.1. **Co-op protocol 116** (everyone in a room needs the sa
 - Loading a save no longer changes the partner's world: the boxes, dropped items, map flags and enemy weapons that
   vanish or change while the save loads are not sent as broken, picked up or destroyed
   (`SAVAGEWIND_COOP_RELOADGUARD=0`).
+
+#### Experimental: one world (`SAVAGEWIND_COOP_ONEWORLD=1`, off by default, every player needs the same setting)
+Nothing is doubled between the players: whoever takes a thing first has it, and the other world loses its copy.
+- **Enemy loot:** the game that runs the enemy drops its loot (horns, fangs, jelly, arrow bundles, the weapons it
+  held, also one it took off a stand) and shares it as dropped items; the other game deletes the loot of its own copy. A ghost second death of the
+  same enemy drops nothing.
+- **Broken objects** (pots, barrels, crates): the player who broke it shares its loot; the other game's own loot of
+  it is deleted.
+- **Chests:** the player who opens a chest gets its contents; for the partner the chest opens empty, near or far
+  (far: `SAVAGEWIND_COOP_CHESTFAR=0` leaves it closed). Spirit orbs, Korok seeds and key items are still given to
+  both, as is what a quest gives.
+- **Placed items** (a camp's bow or club leaning on a log): taken by one player, they are gone in the other world, also
+  when the partner is far away.
+- **Gone for good** (`SAVAGEWIND_COOP_GONE=0` turns this part off): placed enemies killed and barrels / boxes broken
+  are not there when the partner arrives (a kill the partner hears of is not sent back to them); a cleared camp's
+  chest is unlocked for a late partner without its scene playing again, and a partner at the same camp sees the
+  scene once.
+- Not one world yet (each player still gets their own): rupees and elemental arrows an enemy drops, arrows in a chest,
+  slots 2-5 of an enemy's equipment, two players opening the same chest at the same moment, and a chest opened while
+  the partner is in another area (a shrine, a loading screen).
 
 ## 0.4.1 (2026-12-05)
 

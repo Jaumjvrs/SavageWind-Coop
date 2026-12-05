@@ -867,6 +867,14 @@ typedef struct {
     char name[48];     // ITEM / ITEM_FLOOR: actor name (letters/digits/_ only, NUL-terminated); others: ""
 } CoopSharedInv;
 bool coop_sharedinv_ok(const CoopSharedInv *e);  // (the receiver's validation; tests)
+// (116, GONE; ONEWORLD) A placed enemy killed / breakable broken in the sender's game (runtime/coop/gone.inc): the
+// game's bool flag "MainField_<actor name>_<HashId>" that recorded it. The receiver turns the same flag on, so the
+// thing is not placed again when that map part loads there.
+#define COOP_EV_GONE 46
+typedef struct {
+    char flag[96];  // "MainField_" + [A-Za-z0-9_], NUL-terminated, the rest 0
+} CoopGone;
+bool coop_gone_ok(const CoopGone *e);  // (the receiver's validation; tests)
 // (116, WEAPONSYNC) What an enemy holds in equipment slot `slot` (0: the weapon in hand, 1: the shield) in the game
 // that runs it (runtime/coop/enemyweapon.inc); "" = the weapon sent before for that slot was dropped. The other game
 // gives its following copy the same weapon. `taken`: the map HashId of the placed weapon it picked up (a stand, a log,

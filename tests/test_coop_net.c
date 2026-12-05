@@ -602,6 +602,14 @@ static int events_main(void) {
       memcpy(&got,&g,sizeof g); assert(got.no==31 && got.pos[2]==g.pos[2]); }
     { CoopRevive r={COOP_REVIVE_EV_DOWNED,0,30,0,{-690.0f,172.5f,1600.0f}}, b;  // (103, REVIVE)
       assert(sizeof r==16 && coop_revive_ok(&r) && COOP_EV_REVIVE==39);
+      { CoopGone g={0}, b;  // (106, GONE)
+        strcpy(g.flag, "MainField_Barrel_2410385888");
+        assert(sizeof g==96 && coop_gone_ok(&g) && COOP_EV_GONE==46);
+        b=g; strcpy(b.flag, "MainField_"); assert(!coop_gone_ok(&b));
+        b=g; memcpy(b.flag, "Dungeon", 7); assert(!coop_gone_ok(&b));
+        b=g; b.flag[12]='/'; assert(!coop_gone_ok(&b));
+        b=g; b.flag[60]='x'; assert(!coop_gone_ok(&b));
+        b=g; memset(b.flag+10, 'a', 86); assert(!coop_gone_ok(&b)); }
       { CoopEnemyWeapon w={0}, b;  // (107, WEAPONSYNC)
         w.hash=2181188996u; w.slot=0; strcpy(w.name, "Weapon_Bow_004");
         assert(sizeof w==44 && coop_enemy_weapon_ok(&w) && COOP_EV_ENEMY_WEAPON==47);

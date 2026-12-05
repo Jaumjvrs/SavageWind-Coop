@@ -145,6 +145,9 @@ can change shared things in your game (items, progress), so only play with peopl
 - Experimental: expect bugs, and keep backups of saves you care about.
 - Players only see each other in the same area (the open world, or the same shrine or Divine Beast).
 - Each player gets their own loot from enemies and broken objects (everyone gets a share).
+- Experimental one world (`SAVAGEWIND_COOP_ONEWORLD=1`, off by default): a barrel the partner broke disappears only
+  when you are about 30 m from it; a broken object you never come near is still there in your own save; camps whose
+  map data is split across map files may still replay the chest's scene.
 - A weapon an enemy picks up (off a stand, a log or the ground) is given to that enemy in the partner's game too, and
   the partner's copy of it is removed; if an enemy in the partner's game already took that same weapon, both keep one.
   Only the weapon in hand and the shield are shared. If the partner then goes far away (about 100 m) and comes back,

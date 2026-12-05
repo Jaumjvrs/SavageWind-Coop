@@ -289,6 +289,9 @@ struct ObjFind { uint64_t now; int budget; bool overworld; float me[3]; };
 static bool brk_only_name(const char *n);  // (breakables below: things that never move and only break)
 static void brk_found(Cpu *c, uint64_t a, const char *name, struct ObjFind *f);
 static bool brk_on(void);
+static void loot_break(const char *name, uint32_t hash, const float pos[3], bool share);  // (enemyloot.inc)
+static bool gone_on(void);  // (gone.inc)
+static bool gone_flag_on(const char *name, uint32_t hash);
 static bool gyro_partner_tilting(void);  // (gyro.inc: the other player tilts a motion-control platform here)
 static bool gyro_maze_ball(uint32_t hash, bool *driving);
 static uint64_t stasis_target(Cpu *c);   // (runes.inc: the actor our Stasis holds, or 0)
@@ -617,10 +620,14 @@ static void brk_pend_flush(uint64_t now) {
         memset(&e, 0, sizeof e);
         e.hash = brk_pend[i].hash, e.gen = brk_pend[i].gen, e.kind = EV_OBJ_GONE, e.rot[3] = 1;
         e.pad = brk_ow;  // (1: an overworld hash: the partner remembers it for when the thing loads there)
-        if (brk_ow) fb_add(brk_pend[i].hash, brk_pend[i].name, "broken here");
+        // (ONEWORLD, split test 2026-12-03: boxes WE broke came back with the map and were broken again here by the
+        // memory - "spontaneous" breaks; with the silent delete, the bodiless barrels.) Our own break is not
+        // remembered: our game brings its things back its own way.
+        if (brk_ow && !enemyloot_on()) fb_add(brk_pend[i].hash, brk_pend[i].name, "broken here");
         memcpy(e.pos, brk_pend[i].pos, 12);
         bool ok = coop_net_send_event(EV_OBJ, &e, sizeof e);
         LOG("[coop] break: %s %u broken here: sent%s\n", brk_pend[i].name, brk_pend[i].hash, ok ? "" : " - NOT queued");
+        if (ok) loot_break(brk_pend[i].name, brk_pend[i].hash, brk_pend[i].pos, true);  // (ENEMYLOOT: our loot is shared)
         brk_pend[i--] = brk_pend[--brk_pend_n];
     }
 }
@@ -664,6 +671,9 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
         if (!silent && !brk_delete_only(o->name) && brk_kill(c, o->actor)) {
             o->kill_ns = now + BRK_KILL_NS;
             LOG("[coop] break: %s %u broke in the other game: broken here too (life 0)\n", o->name, hash);
+            const float *m = (const float *)(uintptr_t)(o->actor + ACTOR_MTX);
+            float p[3] = {m[3], m[7], m[11]};
+            loot_break(o->name, hash, p, false);  // (ENEMYLOOT: our break's loot waits for theirs)
         } else {
             LOG("[coop] break: %s %u broke in the other game: removed here\n", o->name, hash);
             uint64_t a = o->actor;
@@ -680,6 +690,7 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
         if (!silent && !brk_delete_only(b->name) && brk_kill(c, b->actor)) {
             b->kill_ns = now + BRK_KILL_NS;
             LOG("[coop] break: %s %u broke in the other game: broken here too (life 0)\n", b->name, hash);
+            loot_break(b->name, hash, b->pos, false);  // (ENEMYLOOT: our break's loot waits for theirs)
         } else {
             LOG("[coop] break: %s %u broke in the other game: removed here\n", b->name, hash);
             uint64_t a = b->actor;
@@ -768,6 +779,7 @@ static struct FbW {
     uint64_t life_at;  // (FARBREAK_HIT) its life's address (0: none)
     int32_t life_first;
     bool life_tried, hit;  // hit: its life went down here (a break, not an unload)
+    bool gave_up;  // (ONEWORLD) the partner's break: left to gone.inc
 } fbw[FB_WATCH];
 // (FARBREAK_HIT, split test 2026-12-02: a camp's barrel and two boxes nobody touched were sent as "broken here (gone,
 // partner not near)" when the map around our Link reloaded - its enemies were attached again in the same second - and
@@ -826,6 +838,9 @@ static void farbrk_frame(Cpu *c, uint64_t now, const float me[3], bool together)
             float dm = dist3(w->pos, me);
             bool by_us = gone_n == 1 && dm < FB_HIT_M;
             bool unhurt = farbrk_hit_on() && w->life_at && !w->hit && !by_us;
+            // (GONE, split test 2026-12-03: 2 boxes our player broke read "life untouched", and their loot was not
+            // shared) Its game flag on (gone.inc) is a break for sure.
+            if (unhurt && gone_flag_on(w->name, w->hash)) unhurt = false;
             if (!together && !w->quiet && w->hash && fresh && dm < BRK_NEAR_M) {
                 if (!unhurt) brk_vanished(w->hash, 0, w->name, w->pos, now,
                                           w->hit || !w->life_at ? "gone, partner not near" : "gone right by our Link");
@@ -843,7 +858,16 @@ static void farbrk_frame(Cpu *c, uint64_t now, const float me[3], bool together)
         if (w->life_at && (int32_t)LD32(w->life_at) < w->life_first) w->hit = true;
         actor_dist(w->actor, me, w->pos);
         if (dist3(w->pos, me) > 220.0f) { fbw[i--] = fbw[--fbw_n]; continue; }
-        if (w->hash && now - w->first_ns > 500000000ull && fb_has(w->hash)) {
+        if (w->hash && !w->gave_up && now - w->first_ns > 500000000ull && fb_has(w->hash)) {
+            // (ONEWORLD, split tests 2026-12-02/03) Not done here by hand: the silent delete below leaves a Barrel's
+            // model without a body, its life 0 does not break a far one, a received hit breaks it only in plain sight.
+            // GONE (gone.inc) makes it go the game's own way; with SAVAGEWIND_COOP_GONE=0 it stays here.
+            if (enemyloot_on()) {
+                w->gave_up = true;
+                LOG("[coop] farbreak: %s %u was broken in the other game: left to %s\n", w->name, w->hash,
+                    gone_on() ? "gone.inc" : "stay here (GONE off)");
+                continue;
+            }
             static int fb_said;
             if (coop_log_detail() || fb_said++ < 30)
                 LOG("[coop] farbreak: %s %u was broken in the other game: removed here, silently (no drops)\n", w->name,
@@ -1031,11 +1055,12 @@ static void objects_frame(Cpu *c) {
                 // (FARBREAK_HIT, sims 2026-12-05, either player: our Link walked ~38 m off a camp with its partner
                 // there; 4 crates seen alive just before, no enemy left, "broke here (gone)" at once and were
                 // removed from the partner's world.) Together too, a vanish is a break only if its life went down
-                // (read once more as it goes) or it went right by our Link.
+                // (read once more as it goes), it went right by our Link, or its game flag is on (gone.inc).
                 if (o->life_at && in_guest(o->unit) && LD32(o->unit + UNIT_ID) == o->unit_id &&
                     LD64(o->unit + UNIT_ACTOR) == o->actor && (int32_t)LD32(o->life_at) < o->life_first)
                     o->hit = true;
-                bool unhurt = farbrk_hit_on() && o->life_at && !o->hit && !released && dist3(o->last, me) >= FB_HIT_M;
+                bool unhurt = farbrk_hit_on() && o->life_at && !o->hit && !released && dist3(o->last, me) >= FB_HIT_M &&
+                              !gone_flag_on(o->name, o->hash);
                 if (unhurt)
                     LOG("[coop] break: %s %u vanished with its life untouched (%.1f m from us): an unload, not sent\n",
                         o->name, o->hash, dist3(o->last, me));

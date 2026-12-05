@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 116 // (116: WEAPONSYNC, reliable event COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1); NOTICE, enemy flag COOP_ENEMY_NOTICED (bit 20); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 116 // (116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -201,9 +201,9 @@ typedef int CoopSocket;
                         // 112: (2026-12-04) CoopFire.flags bit 0 COOP_FIRE_BLUE (#37: Hateno blue-flame lanterns lit
                         //      blue on the other side); road travellers + run-time donkeys share the run-time enemy
                         //      entries (ROADNPC, Npc_Road_ spawn names); same datagram sizes
-                        // 116: (WEAPONSYNC) reliable event COOP_EV_ENEMY_WEAPON 47 (the weapon an enemy holds in slot
-                        //      0/1 in the game that runs it); (NOTICE) enemy flag COOP_ENEMY_NOTICED (bit 20); same
-                        //      datagram sizes
+                        // 116: (ONEWORLD) reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game
+                        //      flag) and COOP_EV_ENEMY_WEAPON 47 (the weapon an enemy holds in slot 0/1 in the game
+                        //      that runs it); same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -1945,6 +1945,19 @@ bool coop_korok_ok(const CoopKorok *e) {
     if (!e->hashid || !e->area || e->kind != COOP_KOROK_APPEAR || e->pad[0] || e->pad[1] || e->pad[2]) return false;
     for (int k = 0; k < 3; k++)
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
+    return true;
+}
+_Static_assert(sizeof(CoopGone) == 96 && sizeof(CoopGone) <= COOP_EVENT_DATA, "co-op gone layout (116)");
+bool coop_gone_ok(const CoopGone *e) {
+    if (strncmp(e->flag, "MainField_", 10)) return false;
+    size_t n = strnlen(e->flag, sizeof e->flag);
+    if (n <= 10 || n >= sizeof e->flag) return false;
+    for (size_t i = 10; i < n; i++) {
+        char ch = e->flag[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+    }
+    for (size_t i = n; i < sizeof e->flag; i++)
+        if (e->flag[i]) return false;
     return true;
 }
 _Static_assert(sizeof(CoopEnemyWeapon) == 44 && sizeof(CoopEnemyWeapon) <= COOP_EVENT_DATA, "co-op enemy weapon (116)");

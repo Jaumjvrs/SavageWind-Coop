@@ -221,10 +221,12 @@ static void grassfire_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_GRA
 static void lightning_ev(Cpu *c, const uint8_t *data, int len);  // weather.inc
 static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29: water.inc)
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
-static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
 static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
 static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (108, COOP_EV_SHAREDINV_DISH 42)
+static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GONE 46: gone.inc)
+static void gone_quiet(const char *flag);  // (gone.inc: a flag set here for the partner is not sent back)
+static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
 static bool downed_active(void);
 static bool downed_is_alive(void);
 static int respawn_mode(void);
@@ -244,7 +246,8 @@ static void gate_release_all(void);
 static void gate_pending_frame(Cpu *c, uint64_t now);
 struct HashHit { uint32_t hid; uint64_t a; };
 static void give_shared_item(Cpu *c, const char *name, int count);
-// (WEAPONTAKE) a placed weapon / item in a live enemy's hand here (within 2.5 m of it): not ours to remove.
+static bool enemyloot_on(void);  // (enemyloot.inc: SAVAGEWIND_COOP_ONEWORLD)
+// (ONEWORLD FARPICK) a placed weapon / item in a live enemy's hand here (within 2.5 m of it): not ours to remove.
 static bool held_by_live_enemy(uint64_t a) {
     const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
     float p[3] = {m[3], m[7], m[11]}, q[3];
@@ -272,6 +275,7 @@ static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const cha
 #define A_SCREEN_MGR 0x7001e374b8ull
 #define GETDEMO_Q_MAX 24
 static bool peer_world_chest;  // (the last EV_WORLD taken was a chest: its EV_ITEMs get the window)
+static bool peer_world_map;    // (ONEWORLD) the last EV_WORLD taken was a map actor (chest / placed item)
 static struct { char name[64]; uint64_t queued_ns; int mode; } getdemo_q[GETDEMO_Q_MAX];  // (mode 0 pick-up panel, 1 flow, 2 dialog)
 static int getdemo_n;
 static bool getdemo_mine;
@@ -640,7 +644,10 @@ static void sk_apply(Cpu *c, const char *why) {
     if (!sk_on() || !sk_n) return;
     int set = 0;
     for (int i = 0; i < sk_n; i++)
-        if (gdt_get_bool(sk_list[i].flag) == 0 && gdt_set_bool(c, sk_list[i].flag, true)) set++;
+        if (gdt_get_bool(sk_list[i].flag) == 0 && gdt_set_bool(c, sk_list[i].flag, true)) {
+            set++;
+            gone_quiet(sk_list[i].flag);
+        }
     LOG("[coop] session kills: %s: %d of %d enemy flags were off here, set again\n", why, set, sk_n);
 }
 static void sk_frame(Cpu *c) {
@@ -677,7 +684,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         EvWorld w;
         memcpy(&w, data, sizeof w);
         w.flag[sizeof w.flag - 1] = 0;
-        peer_world_chest = false;
+        peer_world_chest = false, peer_world_map = false;
         if (!strncmp(w.flag, "Open_Dungeon", 12) || !strncmp(w.flag, "Enter_Dungeon", 13)) {
             peer_world_taken = false;
             return;
@@ -696,6 +703,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                     return;
                 }
             bool ok = gdt_set_bool(c, w.flag, true);
+            if (ok) gone_quiet(w.flag);  // (the partner's kill: not theirs to hear back)
             // (the game may already have created it here, far from us, not set up yet: the flag only stops the next
             // placing, and a removed copy was placed again; it dies the game's way once set up, enemies_frame.inc)
             struct HashHit hit = {w.hashid, 0};
@@ -740,6 +748,40 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                            (global_prog || (same_area && (dist_check < eff_radius || whole_shrine || whole_beast || whole_castle)));
         if (!peer_world_taken) {
             // Leave far chests closed here when items are not given so the partner can still open them upon arrival.
+            // (2026-11-17, play report: "the other players must not be able to open the chest once one player opened
+            // it".) A chest opened by a player too far away for its items: still opened here (flag set, our copy
+            // locked), its items not given. SAVAGEWIND_COOP_CHESTFAR=0: left closed here, as before. (0.3.5 leaves far
+            // chests closed for the partner; with one world the chest is shared, so this stays for ONEWORLD only.)
+            if (w.hashid && strstr(w.flag, "_TBox_") && same_area && local_in_world() &&
+                enemyloot_on() && look_on("SAVAGEWIND_COOP_CHESTFAR") && gdt_get_bool(w.flag) == 0) {
+                gdt_set_bool(c, w.flag, true);
+                applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
+                applied_next = (applied_next + 1) % 64;
+                struct HashHit hit = {w.hashid, 0};
+                walk_actors(c, share_actor_name, find_hashid, &hit);
+                if (hit.a && !chest_early_was(hit.a)) chest_lid_open(c, hit.a);
+                LOG("[coop] share from the other player: %s - %.0f m away: chest opened here too%s, items not given\n",
+                    w.flag, d, hit.a ? " (ours locked)" : "");
+                return;
+            }
+            // (ONEWORLD FARPICK, split tests 2026-12-02: a camp's bow / clubs leaning on a log, taken in one game
+            // 90 m from the other player, stayed in the other's world: two of them.) A placed item taken by a player
+            // too far away: its flag is set here too and our loaded copy removed (not given: one world), as CHESTFAR
+            // does for a chest. One in a live enemy's hand here is left alone.
+            if (w.hashid && !strstr(w.flag, "_TBox_") && same_area && local_in_world() && enemyloot_on() &&
+                gdt_get_bool(w.flag) == 0) {
+                gdt_set_bool(c, w.flag, true);
+                applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
+                applied_next = (applied_next + 1) % 64;
+                struct HashHit hit = {w.hashid, 0};
+                walk_actors(c, share_actor_name, find_hashid, &hit);
+                const char *what = !hit.a ? "not loaded here"
+                                 : held_by_live_enemy(hit.a) ? "in a live enemy's hand here: left alone"
+                                 : despawn_now(c, hit.a, ACTOR_DELETE_REASON) ? "ours removed" : "ours could NOT be removed";
+                LOG("[coop] share from the other player: %s - taken %.0f m away: gone here too (one world; %s)\n", w.flag,
+                    d, what);
+                return;
+            }
             LOG("[coop] share from the other player: %s - not here (%.0f m away%s)\n", w.flag, d,
                 same_area ? "" : ", another area");
             return;
@@ -772,6 +814,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             }
         }
         peer_world_chest = w.hashid && strstr(w.flag, "_TBox_");
+        peer_world_map = w.hashid != 0;
         gdt_set_bool(c, w.flag, true);
         session_flag_record(w.flag, w.hashid, w.area);
         applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
@@ -891,6 +934,15 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 it.count, orb_wait.had);
             return;
         }
+        // (ONEWORLD, 2026-12-02: one world for both players, whoever takes a thing has it) A chest's or a placed
+        // item's weapons, armor, materials and rupees stay with the player who took them: the flag above still closes
+        // the chest / removes the item here. Progress (spirit orbs, Korok seeds, key items: Obj_*) is still shared, and
+        // so is what a story / quest flag gave (no map actor: the paraglider, a quest's reward): both players get it.
+        if (enemyloot_on() && peer_world_map && (!strncmp(it.name, "Weapon_", 7) || !strncmp(it.name, "Armor_", 6) ||
+                               !strncmp(it.name, "Item_", 5) || strstr(it.name, "Rupee"))) {
+            LOG("[coop] share from the other player: %s x%d stays theirs (one world)\n", it.name, it.count);
+            return;
+        }
         if (menushare_on() && (local_paused() || spawn_hold())) {
             menu_share_push(it.name, it.count, peer_world_chest, plat_now_ns());
             return;
@@ -937,6 +989,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_KOROK) {
         korok_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_GONE) {
+        gone_event(c, data, len);
         return;
     }
     if (type == COOP_EV_ENEMY_WEAPON) {

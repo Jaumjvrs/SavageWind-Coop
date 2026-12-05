@@ -299,6 +299,11 @@ static bool drop_name_ok(const char *n) {
     if (!strncmp(n, "Animal_Insect_", 14) || !strcmp(n, "BeeHome")) return true;
     return false;
 }
+// (ENEMYLOOT) Lying arrows: the actor's name is not the pouch's (an arrow bundle gives NormalArrow x5).
+static bool drop_arrow_name(const char *n) {
+    return !strncmp(n, "Obj_ArrowBundle_A_", 18) || !strncmp(n, "Obj_ArrowNormal_A_", 18);
+}
+static const char *drop_pouch_name(const char *n) { return drop_arrow_name(n) ? "NormalArrow" : n; }
 // The newest proc id now (every live process's unit; no guest calls).
 static uint32_t proc_id_max(void) {
     uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
@@ -349,7 +354,7 @@ static struct Drop *drop_new(uint64_t a, const char *name, bool ours, uint64_t n
     char area[96];
     d->area = local_area(area, sizeof area);
     drop_read_pos(a, d->pos);
-    d->base = drop_pouch_count(name);
+    d->base = drop_pouch_count(drop_pouch_name(name));
     d->life_want = -1;
     if (ours) d->id = COOP_DROP_ID | coop_net_id_tag() | (++drop_counter & 0x03ffffffu);
     return d;
@@ -1347,7 +1352,7 @@ static void drops_frame(Cpu *c) {
             else if (now - d->moved_ns > DROP_REST_NS) d->resting = true, d->flying = false;
         }
         float bone_d = alive ? drop_bone_dist(p) : 99, my_d = dist3(p, me);
-        int32_t has = drop_pouch_count(d->name);
+        int32_t has = drop_pouch_count(drop_pouch_name(d->name));
         if (my_d > 3.0f) d->base = has;
         else if (has < d->base) d->base = has;
         // Picked up: gone, or on our Link's bones (a weapon picked up with empty hands stays the same actor), and the
@@ -1380,7 +1385,7 @@ static void drops_frame(Cpu *c) {
         }
         if (alive && !strncmp(d->name, "Weapon_", 7)) d->life = (int32_t)LD32(d->actor + DROP_LIFE_OFS);
         if (!alive || on_us) {
-            int32_t now_has = pouch_count_of(d->name);
+            int32_t now_has = pouch_count_of(drop_pouch_name(d->name));
             if (now_has > d->base && my_d < 4.0f) {
                 if (d->sent) drop_gone_send(d, COOP_DROP_PICKED);
                 else LOG("[coop] drops: we picked up our %s again (id %08x, never shared)\n", d->name, d->id);
