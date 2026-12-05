@@ -1936,7 +1936,8 @@ static bool asleep_as(const char *as) { return !strcmp(as, "Hide") || strstr(as,
 // A battle AS (Bokoblin/Moblin/Lizalfos names seen in the logs and the AS lists).
 static bool battle_as(const char *as) {
     static const char *const sub[] = {"Battle", "Arrow", "Bow", "Attack", "Guard", "Grab", "Damage", "Throw",
-                                      "Search", "Notice", "Cry", "Rush", "Jump", "Dash", "Find", "Warn", "Noise"};
+                                      "Search", "Notice", "Cry", "Rush", "Jump", "Dash", "Find", "Warn", "Noise",
+                                      "Aim", "Shoot", "Fire", "Roar", "Swing", "Charge", "Beam"};
     if (!as[0] || strstr(as, "CareFree")) return false;  // (SearchCareFree: a calm look-around)
     if (!strcmp(as, "Run") || !strcmp(as, "Turn")) return true;
     for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++)
@@ -2425,9 +2426,9 @@ static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it pl
 #define AGGRO_RANGE 30.0f                 // ... while the hitter stays this close to it
 #define AGGRO_HOLD_NS 1200000000ull       // at most one switch per 1.2 s (both players hitting it in turn)
 #define STALWAIT_NS 1000000000ull         // (STALWAIT, below) a Stal body hit by the non-runner keeps its runner 1 s
-#define FIGHTSWAP_NEAR 5.0f               // (FIGHTSWAP, below) the other player this close to the enemy ...
-#define FIGHTSWAP_MARGIN 4.0f             // ... and this much nearer than the player whose game runs it ...
-#define FIGHTSWAP_NS 1500000000ull        // ... for this long
+#define FIGHTSWAP_NEAR 8.0f               // (FIGHTSWAP, below; issue #33) the other player this close to the enemy ...
+#define FIGHTSWAP_MARGIN 3.0f             // ... and this much nearer than the player whose game runs it ...
+#define FIGHTSWAP_NS 1000000000ull        // ... for this long
 #define FIGHTSWAP_HOLD_NS 4000000000ull   // at most one such hand-over per 4 s
 // (2026-11-15: switching the AI between games felt weird in a fight, and an enemy could only pay attention
 // to 1 player) The aggro hand-over is now OFF by default (SAVAGEWIND_COOP_AGGRO=1 turns it back
@@ -2530,10 +2531,10 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // (n6, HOLDFOLLOW) 3+ players: a copy we follow stays followed while its entry is missing from the host's
         // packet for up to 3 s. The 3-player test showed player 1 taking an Octorok player 2 ran for one packet
         // gap at a time ("this side runs it now" then "follows" again, 4 times in 40 s): two runners for a moment.
+        // (n6, HOLDFOLLOW; issue #33: also in 2-player rooms so brief 16-slot packet omissions don't split-brain AI)
         static int holdfollow_c = -1;
-        uint32_t others = coop_net_players(5.0);
         if (!host_runs && !e->mine && heard_long && (flags & COOP_ENEMY_LOADED) && !(flags & COOP_ENEMY_GUEST_RUNS) &&
-            (others & (others - 1)) && env_on("SAVAGEWIND_COOP_HOLDFOLLOW", &holdfollow_c)) {
+            env_on("SAVAGEWIND_COOP_HOLDFOLLOW", &holdfollow_c)) {
             host_runs = true;
             static uint64_t said_ns;
             if (now - said_ns > 2000000000ull)

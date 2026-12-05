@@ -1390,8 +1390,10 @@ static void enemies_frame(Cpu *c) {
     for (int i = 0; i < enemy_count; i++)
         if (enemies[i].actor && !sent[i]) {
             float p[3];
-            // Keep short status changes in the snapshot even on an enemy the other side runs.
-            dist[i] = actor_dist(enemies[i].actor, me, p) - (enemies[i].elem_native ? 200000.0f : 0.0f) +
+            // Keep short status changes and actively fighting enemies ahead of idle ones in the 16-slot snapshot.
+            bool in_fight = enemies[i].mine && enemies[i].fight_ns && now - enemies[i].fight_ns < FIGHT_NS;
+            dist[i] = actor_dist(enemies[i].actor, me, p) - (enemies[i].elem_native ? 200000.0f : 0.0f) -
+                      (in_fight ? 50000.0f : 0.0f) +
                       (enemies[i].mine ? 0.0f : 100000.0f) +
                       (enemies[i].animal ? 1000.0f : 0.0f);  // (animals after the enemies)
             int k = n++;  // insertion sort by distance (a few dozen at most)
