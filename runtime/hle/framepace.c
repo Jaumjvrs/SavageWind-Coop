@@ -732,34 +732,50 @@ void rt_vfr_update(uint64_t vfr) {
         if (speed != 1) LOG("[framepace] game speed x%.2f (SAVAGEWIND_GAME_SPEED)\n", speed);
     }
     uint64_t now = plat_now_ns();
-    double s = last_t && now > last_t ? (now - last_t) / 1e9 * speed : 1.0 / 30;
-    last_t = now;
     float ratio;
-    bool paused = *(uint32_t *)(uintptr_t)PAUSE_STATE != 0;
-    if (paused) {
-        // paused (it updates twice a frame): the frame's length between presents, nothing owed
-        ratio = g_step;
-        real = given = 0;
-        last_target = -1;
+    extern bool coop_liveworld_active(void);
+    extern uint64_t renderer_present_count(void);
+    bool live_menu = (*(uint32_t *)(uintptr_t)PAUSE_STATE != 0) && coop_liveworld_active();
+    bool paused = (*(uint32_t *)(uintptr_t)PAUSE_STATE != 0) && !live_menu;
+    static uint64_t lw_last_present = ~0ull;
+    static float lw_last_ratio = 0.5f;
+    uint64_t cur_present = renderer_present_count();
+    bool lw_dup = live_menu && cur_present == lw_last_present;
+    double s = 0;
+    if (lw_dup) {
+        // BOTW calls VFR::updateInterval twice per presented frame while PAUSE_STATE != 0,
+        // while TimeMgr / world simulation step once per frame: reuse the frame's 1.0x ratio
+        // without double-counting wall-clock elapsed time.
+        ratio = lw_last_ratio;
     } else {
-        if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
-        double period = framepace_period_ns() / 1e9 * speed;
-        int target = framepace_target();
-        if (target != last_target) smooth = period, last_step = 0;  // (a new pace: start from it)
-        last_target = target;
-        smooth += (s - smooth) * 0.05;
-        real += s;
-        // The step changes slowly: the game reads some deltas a frame late, and a step that jumps between frames
-        // moves the camera and Link apart (Link seemed to step back in place, seen from the side). One period once
-        // the presents have kept the pace for half a second, else the average of ~20 frames; plus a fiftieth of what
-        // is owed; and at most 3% away from the last step.
-        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
-        if (last_step > 0 && step > last_step * 1.03) step = last_step * 1.03;
-        if (last_step > 0 && step < last_step * 0.97) step = last_step * 0.97;
-        if (step < 1.0 / FPS_CEILING) step = 1.0 / FPS_CEILING;
-        if (step > 0.05) step = 0.05;
-        last_step = step;
-        ratio = (float)(step * 30);
+        s = last_t && now > last_t ? (now - last_t) / 1e9 * speed : 1.0 / 30;
+        last_t = now;
+        if (paused) {
+            // paused (it updates twice a frame): the frame's length between presents, nothing owed
+            ratio = g_step;
+            real = given = 0;
+            last_target = -1;
+        } else {
+            if (s > 0.25) s = 0.25;  // (a load or a pause in a debugger: not owed)
+            double period = framepace_period_ns() / 1e9 * speed;
+            int target = framepace_target();
+            if (target != last_target) smooth = period, last_step = 0;  // (a new pace: start from it)
+            last_target = target;
+            smooth += (s - smooth) * 0.05;
+            real += s;
+            // The step changes slowly: the game reads some deltas a frame late, and a step that jumps between frames
+            // moves the camera and Link apart (Link seemed to step back in place, seen from the side). One period once
+            // the presents have kept the pace for half a second, else the average of ~20 frames; plus a fiftieth of what
+            // is owed; and at most 3% away from the last step.
+            double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
+            if (last_step > 0 && step > last_step * 1.03) step = last_step * 1.03;
+            if (last_step > 0 && step < last_step * 0.97) step = last_step * 0.97;
+            if (step < 1.0 / FPS_CEILING) step = 1.0 / FPS_CEILING;
+            if (step > 0.05) step = 0.05;
+            last_step = step;
+            ratio = (float)(step * 30);
+        }
+        if (live_menu) lw_last_present = cur_present, lw_last_ratio = ratio;
     }
     {   // (testing) SAVAGEWIND_DEBUG_FIXED_STEP=<fps>: the game's step is always that frame rate's, whatever the real
         // one: its logic runs as at that rate (slower or faster than real time), for frame-rate bugs a PC can't reach
@@ -778,7 +794,7 @@ void rt_vfr_update(uint64_t vfr) {
     if (freecam_active()) ratio = 0.001f;  // (the free camera: the world nearly stops)
     bool speed_active = !paused && !held && !freecam_active() && !in_menu() && !in_event() && g_settings.game_speed != 100;
     if (speed_active) ratio = assists_speed_scale(ratio, true);
-    if (!paused) {
+    if (!paused && !lw_dup) {
         given += ratio / 30.0;
         if (held || speed_active || fabs(real - given) > 0.25) real = given;  // (nothing owed for a deliberate slow down)
     }

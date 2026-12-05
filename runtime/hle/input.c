@@ -1456,6 +1456,8 @@ static void fill_state(Cpu *c) {
     if (!menu || (auto_once_wanted() && !menu_input_captured()))
         b |= auto_continue_buttons(b);  // (not while the overlay has the controls)
     b=pc_cursor_buttons(b);
+    extern uint64_t coop_liveworld_buttons(uint64_t b);  // runtime/coop/liveworld.inc: native menu close on hit/death
+    b = coop_liveworld_buttons(b);
     // (Accessibility toggles: a menu, a cutscene or a talk lets go, so the shield or the bow isn't still up after it)
     bool in_play = !in_menu && !pc_cursor_active() && !framepace_in_event() && !framepace_dialogue_ui();
     b = toggle_buttons(b, in_play);
