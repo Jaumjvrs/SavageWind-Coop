@@ -10,7 +10,7 @@ static void world_flags(uint64_t now, const float *me) {
     for (uint32_t i = 0; i < count; i++) {
         uint64_t f = LD64(ptrs + 8ull * i);
         uint8_t v = in_guest(f) ? (LD8(f + 0xb) & 1) : 0;
-        if (!baseline && v && !flag_val[i]) {
+        if (!baseline && v && !flag_val[i] && !reload_guard()) {  // (RELOADGUARD: the save's flags)
             uint32_t crc = LD32(f + 0xc);
             bool ours = true;
             for (int k = 0; k < 64; k++)
@@ -95,6 +95,7 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
     o->flags |= e->elem_send;
     if (e->stalreset_ns && plat_now_ns() - e->stalreset_ns < 8000000000ull && !enemy_body(e->actor))
         o->flags |= COOP_ENEMY_STALRESET;  // (STALRESET: reset here, still buried)
+    if (!coop_net_is_host() && enemy_noticed(e, plat_now_ns())) o->flags |= COOP_ENEMY_NOTICED;  // (NOTICE)
     if (coop_net_is_host() && e->guest_runs) {
         o->flags |= COOP_ENEMY_GUEST_RUNS;
         if (native_pid <= 0 && e->owner_pid > 0) o->flags |= (uint32_t)(e->owner_pid & 7) << COOP_ENEMY_OWNER_SHIFT;
@@ -792,10 +793,16 @@ static void enemies_frame(Cpu *c) {
             // the damage totals never go down, so every time it got up the partner's old damage was written again
             // (P2's log: "hit by the other player: life 1 -> 0" ~20 times) and it stayed in pieces there. Back from
             // 0 to life: a new life, both totals count from now. SAVAGEWIND_COOP_REVIVE=0: off.
+            // (one world, split test 5 2026-12-02: a Bokoblin P1 killed far from P2 was alive again in P2's game:
+            // P2 attached it, the partner's damage went in as a hit and set last = 0 before the game applied it, and
+            // the next frame (life still full) read as "got up again", erasing that damage.) Only a life the game
+            // itself showed at 0 can get up again.
             static int revive_c = -1;
-            if (e->last == 0 && life > 0 && e->base > 0 && !e->apart_ns &&
+            if (life <= 0) e->life0_seen = true;
+            if (e->last == 0 && life > 0 && e->base > 0 && e->life0_seen && !e->apart_ns &&
                 !(stalsync2_on() && stal_body_name(e->name) && e->inject_ns) &&
                 env_on("SAVAGEWIND_COOP_REVIVE", &revive_c)) {
+                e->life0_seen = false;
                 e->own_base = e->own, e->remote_base = coop_net_remote_damage(e->hash);
                 if (stalsync2_on() && stal_body_name(e->name)) e->applied_remote = e->remote_base;
                 e->last = life;
@@ -821,7 +828,7 @@ static void enemies_frame(Cpu *c) {
             static int fireonce_c = -1;
             static uint64_t our_attack_ns;
             if (pvp_attack_anim(look_sent.anim) || look_sent.anim == COOP_ANIM_BOW_SHOOT ||
-                look_sent.anim_upper == COOP_ANIM_UPPER_BOW_SHOOT)
+                look_sent.anim_upper == COOP_ANIM_UPPER_BOW_SHOOT || look_sent.anim_upper == COOP_ANIM_UPPER_THROW)
                 our_attack_ns = now;
             if (life < e->last && !e->mine && e->following && !stal_keep &&
                 (now - our_attack_ns > 1500000000ull || !our_attack_ns) &&
@@ -831,6 +838,35 @@ static void enemies_frame(Cpu *c) {
                     e->name, e->hash, e->last, life);
                 ST32(e->actor + ENEMY_LIFE, (uint32_t)e->last);
                 life = e->last;
+            }
+            // (COPYBUMP, sims 2026-12-04, HITWATCH + FNPROF) The "ghost hit" that killed following copies with nobody
+            // attacking (since 0.3.0) is the game's contact damage: the receiver's update
+            // (f_7000b89c6c, call site 0x7000b8a140, kind 4 at +0x5c) asks f_7000b8b458, which reads the damage
+            // from the contact record at actor+0x708 (+0 a link {proc unit, id} to the actor touching it). In every
+            // ghost caught (s3: 400 frames) that actor was another following copy 1-2.5 m away: we place copies by
+            // writing their body's position (enemy_reapply), so two of them get pushed into each other, which the game
+            // counts as a hit (types 2, 0xf, 0x15, 0x1e: 4 to all their life). In the game that runs them the AI keeps
+            // them apart. So a contact hit pending on a following copy from another enemy is reset before the game
+            // applies it (as it leaves a consumed one); a contact hit from anything else (a boulder, a crate, Link) is
+            // kept. SAVAGEWIND_COOP_COPYBUMP=0: off.
+            static int copybump_c = -1;
+            uint64_t brcv = LD64(e->actor + ENEMY_RECEIVER), brec = LD64(e->actor + ENEMY_CONTACT);
+            if (!e->mine && e->following && in_guest(brcv) && LD32(brcv + 0x40) && LD32(brcv + 0x5c) == 4 &&
+                in_guest(brec) && !stal_body_name(e->name) && !stal_head_name(e->name) &&
+                env_on("SAVAGEWIND_COOP_COPYBUMP", &copybump_c)) {
+                uint64_t bu = LD64(brec), ba = in_guest(bu) && LD32(bu + UNIT_ID) == LD32(brec + 8) ? LD64(bu + UNIT_ACTOR) : 0;
+                const struct Enemy *by = NULL;
+                for (int k = 0; ba && ba != e->actor && k < enemy_count && !by; k++)
+                    if (enemies[k].actor == ba) by = &enemies[k];
+                if (by) {
+                    static uint64_t log_ns;
+                    if (now - log_ns > 1000000000ull)
+                        LOG("[coop] enemy %s %u: a contact hit (%d) from %s %u pending on the following copy: dropped\n",
+                            e->name, e->hash, (int32_t)LD32(brcv + 0x44), by->name, by->hash), log_ns = now;
+                    ST32(brcv + 0x40, 0), ST32(brcv + 0x44, 0), ST32(brcv + 0x50, 0xffffffffu);
+                    ST32(brcv + 0x54, 0xffffffffu), ST32(brcv + 0x5c, 0xffffffffu), ST32(brcv + 0x7c, 0);
+                    ST32(brcv + 0x8c, 0);
+                }
             }
             if (life < e->last && e->apart_ns && !e->mine && stal_body_name(e->name)) {
                 // (STALAPART, below) the game's own knock-apart hit on a copy that falls apart here, not our player's:
@@ -1335,9 +1371,13 @@ static void enemies_frame(Cpu *c) {
                 // This also covers the host taking an enemy back after the asleep fallback (the guest's hit is recent).
                 char shown[64];
                 player_as_name(c, e->actor, shown, sizeof shown);
+                // (ALERTSWAP, split test 3 2026-12-03: a copy NOTICE handed over for a mere "?" - Notice, Doubt -
+                // got this 0-damage hit, played SmallDamage and went on full alert: the "?" became a fight. An alert
+                // alone is no fight here; its own AI, given back by enemy_wake, already notices our player.)
                 bool battle = wake_kick_on() && e->last > 0 && !e->animal &&
-                              (battle_as(shown) || (e->hurt_ns && now - e->hurt_ns < FIGHT_HIT_NS) ||
-                               (e->peer_hit_ns && now - e->peer_hit_ns < FIGHT_HIT_NS));
+                              ((battle_as(shown) && !(alertswap_on() && alert_as(shown))) || (e->hurt_ns && now - e->hurt_ns < FIGHT_HIT_NS) ||
+                               (e->peer_hit_ns && now - e->peer_hit_ns < FIGHT_HIT_NS) ||
+                               lookout_rings_here(c, e));  // (LOOKOUT: its talk was not broken off - sim bB1)
                 stal_head_settle(c, e, "this side runs it now");  // (STALHEADFALL: a loose skull, above)
                 enemy_ai(e, true);
                 e->following = false;

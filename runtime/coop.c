@@ -593,6 +593,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/avatar.inc"  // the other player's avatar: local state sent, animation states, death rule, gear and armor puppets
 #include "coop/magbeam.inc"  // the native Magnesis beam on each remote avatar
 
+#include "coop/reload.inc"  // (RELOADGUARD) loading a save sends nothing to the other game
 #include "coop/enemies.inc"  // shared enemies: actor list, one health bar, run-time enemies, thaw, hit reaction
 
 #include "coop/horse.inc"  // (2026-11-14) the other player's horse under the riding avatar; ours sent
@@ -672,6 +673,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/party.inc"  // (114, PARTYHUD, issue #42) partners' hearts and stamina panel
 #include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
 #include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
+#include "coop/enemyweapon.inc"  // (116, WEAPONSYNC) an enemy's weapons, the same in every game
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
@@ -728,6 +730,7 @@ void rt_coop_game_frame(void) {
         spawn_hold_frame(plat_now_ns());  // (first: no creations while an event / load runs, crash report 21)
         bloodmoon_frame(gc);
         publish_local(gc);
+        reload_guard_frame(plat_now_ns());  // (after publish_local: local_in_world current)
         splithud_frame();  // (split map: after publish_local, which keeps local_in_world current)
         coop_weather_frame(gc);
         lightning_frame(gc);
@@ -765,6 +768,7 @@ void rt_coop_game_frame(void) {
             if (look_report) look_report = 0, look_log(&rs, have);
         }
         enemies_frame(gc);
+        enemyweapon_frame(gc);  // (107) what each enemy holds, sent / given to the copies
         stasisfoe_frame(gc);
         drops_frame(gc);  // (before world_frame: its pouch diff asks drops_owns_gain)
         arrows_frame(gc);
