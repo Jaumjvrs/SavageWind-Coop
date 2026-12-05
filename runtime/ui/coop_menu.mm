@@ -53,9 +53,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_LIVEWORLD, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_LIVEWORLD_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
     R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
@@ -118,6 +118,8 @@ const CoopMenuRow k_rows[] = {
      "Restarts the game with the look picked above, at the title screen (pick Continue or Load there). Unsaved progress is lost. In co-op you leave and come back by yourself."},
     {R_TPBUDDY, COOP_PAGE_PLAYER, COOP_ROW_TOGGLE, "Teleport to partner",
      "Allows the teleport button (and choosing a partner on the map with A) to take you next to a co-op partner."},
+    {R_LIVEWORLD, COOP_PAGE_PLAYER, COOP_ROW_TOGGLE, "Live world in menus",
+     "Keeps the world, enemies, and clock running while you have the inventory, map, or quick-select open (enemies can still hit you; menus auto-close on hit). Off by default."},
     {R_TINT_L, COOP_PAGE_PLAYER, COOP_ROW_CHOICE, "Your tunic colour", "The colour the other players see your Link in."},
     {R_LOOK_L, COOP_PAGE_PLAYER, COOP_ROW_CHOICE, "Your look",
      "Link, or the look your SWMM mods give Link (e.g. Linkle). The others see it if they have the same mods. Apply look below restarts the game with it."},
@@ -125,6 +127,8 @@ const CoopMenuRow k_rows[] = {
      "Restarts the game with the look picked above, at the title screen (pick Continue or Load there). Unsaved progress is lost. In co-op you leave and come back by yourself."},
     {R_TPBUDDY_L, COOP_PAGE_PLAYER, COOP_ROW_TOGGLE, "Teleport to partner",
      "Allows the teleport button (and choosing a partner on the map with A) to take you next to a co-op partner."},
+    {R_LIVEWORLD_L, COOP_PAGE_PLAYER, COOP_ROW_TOGGLE, "Live world in menus",
+     "Keeps the world, enemies, and clock running while you have the inventory, map, or quick-select open (enemies can still hit you; menus auto-close on hit). Off by default."},
     {R_HUD_SIZE, COOP_PAGE_PLAYER, COOP_ROW_CHOICE, "HUD size",
      "How big your hearts, stamina, minimap and the rest of the HUD are. Each player in split screen sets their own."},
     {R_HUD_HEARTS, COOP_PAGE_PLAYER, COOP_ROW_CHOICE, "Hearts size", "Relative scale of the heart containers (multiplies HUD size)."},
@@ -395,6 +399,7 @@ bool arrow_outline_row(int id) { return id == R_ARROW_OUTLINE || id == R_ARROW_O
 bool arrow_dist_row(int id) { return id == R_ARROW_DIST || id == R_ARROW_DIST_L; }
 bool arrow_head_row(int id) { return id == R_ARROW_HEAD || id == R_ARROW_HEAD_L; }
 bool tpbuddy_row(int id) { return id == R_TPBUDDY || id == R_TPBUDDY_L; }
+bool liveworld_row(int id) { return id == R_LIVEWORLD || id == R_LIVEWORLD_L; }
 const char *const k_outline[3] = {"Off", "When hidden", "Always"};
 const char *const k_outline_w[4] = {"Thin", "Normal", "Thick", "Extra thick"};
 bool outline_row(int id) { return id == R_OUTLINE || id == R_OUTLINE_L; }
@@ -672,7 +677,7 @@ extern "C" int coop_menu_count(int id) {
     if (id == R_DISH_PICK) return g_ndishes > 0 ? g_ndishes : 1;
     if (id == R_SAVE && !g_saves.empty()) return (int)g_saves.size();
     if (id == R_TINT || id == R_TINT_L) return COOP_TINT_COUNT;
-    if (id == R_NAMES || id == R_NAMES_L || id == R_UPNP || tpbuddy_row(id)) return 2;
+    if (id == R_NAMES || id == R_NAMES_L || id == R_UPNP || tpbuddy_row(id) || liveworld_row(id)) return 2;
     if (id == R_MARKS || id == R_MARKS_L) return 3;
     if (ehp_row(id)) return EHP_COUNT;
     if (revive_row(id)) return COOP_REVIVE_MODES;
@@ -708,6 +713,7 @@ extern "C" int coop_menu_get(int id) {
     if (id == R_MODE) return g_settings.coop_mode >= 0 && g_settings.coop_mode <= 2 ? g_settings.coop_mode : 0;
     if (id == R_NAMES || id == R_NAMES_L) return g_settings.coop_names ? 1 : 0;
     if (tpbuddy_row(id)) return g_settings.coop_tpbuddy ? 1 : 0;
+    if (liveworld_row(id)) return g_settings.coop_liveworld ? 1 : 0;
     if (id == R_UPNP) return g_settings.coop_upnp ? 1 : 0;
     if (id == R_MARKS || id == R_MARKS_L) return g_settings.coop_sharemarks >= 0 && g_settings.coop_sharemarks <= 2 ? g_settings.coop_sharemarks : 1;
     if (id == R_TINT || id == R_TINT_L) return g_settings.coop_tint >= 0 && g_settings.coop_tint < COOP_TINT_COUNT ? g_settings.coop_tint : 0;
@@ -803,6 +809,7 @@ extern "C" void coop_menu_set(int id, int v) {
     }
     if (id == R_NAMES || id == R_NAMES_L) g_settings.coop_names = v ? 1 : 0;
     if (tpbuddy_row(id)) g_settings.coop_tpbuddy = v ? 1 : 0;
+    if (liveworld_row(id)) g_settings.coop_liveworld = v ? 1 : 0;
     if (id == R_UPNP) g_settings.coop_upnp = v ? 1 : 0;
     if ((id == R_MARKS || id == R_MARKS_L) && v >= 0 && v <= 2) g_settings.coop_sharemarks = v;
     if ((id == R_TINT || id == R_TINT_L) && v >= 0 && v < COOP_TINT_COUNT) g_settings.coop_tint = v, coop_net_set_tint(v);
@@ -1633,6 +1640,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         draw_coop_row(R_LOOK_L, need_setup);
         if (lookapply_on()) draw_coop_row(R_LOOK_APPLY_L, need_setup);
         draw_coop_row(R_TPBUDDY_L, need_setup);
+        draw_coop_row(R_LIVEWORLD_L, need_setup);
         for (int h = R_HUD_SIZE; h <= R_HUD_PROMPTS; h++) draw_coop_row(h, need_setup);
 
         opt_section("Partner markers");
@@ -1708,6 +1716,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         draw_coop_row(R_LOOK, need_setup);
         if (lookapply_on()) draw_coop_row(R_LOOK_APPLY, need_setup);
         draw_coop_row(R_TPBUDDY, need_setup);
+        draw_coop_row(R_LIVEWORLD, need_setup);
         for (int h = R_HUD_SIZE; h <= R_HUD_PROMPTS; h++) draw_coop_row(h, need_setup);
 
         opt_section("Partner markers");

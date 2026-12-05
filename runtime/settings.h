@@ -336,6 +336,7 @@ typedef struct {
     int coop_arrow_head; // (issue #19) small arrow above a visible partner's head: 0 Off (default), 1 On
     int coop_arrow_size; // (2026-12-01, issue #19) partner edge-arrow size: 0 Small, 1 Normal (default), 2 Large
     int coop_tpbuddy;    // (2026-12-01, issue #21) "Teleport to partner" (menu button + L3+R3 chord) allowed: 1 (default), 0 off
+    int coop_liveworld;  // keep world simulation running in menus / local events in co-op: 0 Off (default), 1 On
     int coop_outline;    // (2026-12-01, issue #19) outline on the other players: 0 Off (default), 1 When hidden, 2 Always
     int coop_outline_width; // outline thickness: 0 Thin, 1 Normal (default), 2 Thick, 3 Extra thick
     int coop_upnp;       // (coop-upnp) host: ask the router (UPnP) to forward the port while hosting (default 1)

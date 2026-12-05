@@ -39,7 +39,6 @@
 
 bool coop_liveworld_active(void);       // (coop/liveworld.inc, also read by framepace.c)
 static bool liveworld_events_on(void);
-static void liveworld_hooks_init(void);
 
 #define A_REQUEST_CREATE 0x7001535b10ull  // (turned out to load the actor's resources into a handle, not to create it)
 #define A_CREATE_NOW 0x7001535900ull      // Actor *f(creator, name, heap, params *, 1, 0): creates now, NULL if not

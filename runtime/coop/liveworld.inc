@@ -1,39 +1,34 @@
 // Part of runtime/coop.c (included there, same translation unit):
-// LIVEWORLD: eliminate client-side world freezes during co-op (menus, map, quick-select, first-time item
-// GetDemo popups, and local non-shared events) so combat, physics, enemies/bosses, projectiles, timers,
-// and multiplayer sync continue running without desynchronization.
+// LIVEWORLD (off by default — Options > Co-op > Live world in menus, or SAVAGEWIND_COOP_LIVEWORLD=1):
+// Keep the world simulation (Havok physics, WorldMgr time/weather, BaseProcMgr actors/enemies/bosses,
+// VFX, shaders, and co-op sync) running while a player opens the Pause Menu (+), Map (-), or Quick-Select
+// (D-Pad), or triggers local non-shared events.
 //
-// BOTW 1.9.0 PauseMgr architecture (verified from exefs/main):
+// Implementation note (per AGENTS.md): main-module functions such as enterWorldPause (0x7000d461c0) and
+// PauseMgr::update (0x7000d466d0) are called directly by recompiled C code (not via indirect dispatch), so
+// hle_override() does not catch them. Instead, liveworld_frame() runs every game frame inside
+// rt_coop_game_frame() on the game's main thread, watches PauseMgr's active/request masks, and calls
+// exitWorldPause() (0x7000d462d0) via guest_call() to undo the world freeze while leaving pause_state
+// (0x02/0x04) and PauseMgr::calc's gameplay-controller lockout (0x7000d16aac: Link + Camera disabled,
+// UI controller active) completely intact.
+//
+// BOTW 1.9.0 PauseMgr addresses (verified from exefs/main):
 //   0x7001e16114  sPauseRequestMask   (u32 bitmask of pending pause reasons)
-//   0x7001e16118  sUnpauseRequestMask (u32 bitmask of pending unpause reasons)
 //   0x7001e1611c  sPauseActiveMask    (g_site.pause_state: 0x02 PauseMenu/Map, 0x04 QuickSelect,
 //                                      0x20 System/Save/Load, 0x80 Applet, 0x200 Ground/Map load)
-//   0x7001e16128  sPauseMgr           (PauseMgr * singleton)
-//   0x7000d465a8  PauseMgr::setPause(mgr, reason, pause)
 //   0x7000d461c0  enterWorldPause()   (freezes Havok, WorldMgr, BaseProcMgr jobs 0x7f, VFX, Camera, EventMgr)
-//   0x7000d462d0  exitWorldPause()    (exact mirror that unfreezes all subsystems)
-//   0x7000d466d0  PauseMgr::update()  (calls PauseMgr::calc, then writes shader time 0.0f/1.0f at +0x5cb8)
+//   0x7000d462d0  exitWorldPause()    (exact mirror that unfreezes all world subsystems, leaves UI & controller lock)
+//   0x7001e43df0  shader time root    ([[root]+0x158][0]+0x5cb8 = 1.0f playing / 0.0f paused)
 //
-// Key insight: PauseMgr::calc disables gameplay controllers 1 (Link) and 3 (Camera) via 0x7000d16aac BEFORE
-// calling enterWorldPause() and leaves controller 2 (UI) active. By keeping pause_state intact and bypassing
-// only enterWorldPause()/exitWorldPause() for UI-only pause masks (0x02 | 0x04), menu inputs stay strictly
-// isolated to the UI while Havok, enemies, bosses, projectiles, and Link's damage/physics remain live.
-//
-// Environment flags (all default 1 in co-op; 0 disables):
-//   SAVAGEWIND_COOP_LIVEWORLD=0              master off switch (vanilla freeze behavior)
-//   SAVAGEWIND_COOP_LIVEWORLD_MENU=0         keep native world freeze on PauseMenu/Map/QuickSelect
-//   SAVAGEWIND_COOP_LIVEWORLD_GETDEMO=0      keep native modal GetDemo popup on first-time item pickups
+// Environment overrides (optional; otherwise Options > Co-op "Live world in menus" decides, default Off):
+//   SAVAGEWIND_COOP_LIVEWORLD=1|0            master enable/disable (overrides g_settings.coop_liveworld)
 //   SAVAGEWIND_COOP_LIVEWORLD_EVENTS=0       keep native actor freeze during local non-shared events
 //   SAVAGEWIND_COOP_LIVEWORLD_CLOSE_ON_HIT=0 do not auto-close full-screen inventory/map when Link is hit
 
 #define A_LW_PAUSE_REQ       0x7001e16114ull
-#define A_LW_PAUSE_UNREQ     0x7001e16118ull
 #define A_LW_PAUSE_ACTIVE    0x7001e1611cull
-#define A_LW_PAUSE_MGR_SLOT  0x7001e16128ull
-#define A_LW_SET_PAUSE       0x7000d465a8ull
 #define A_LW_ENTER_PAUSE     0x7000d461c0ull
 #define A_LW_EXIT_PAUSE      0x7000d462d0ull
-#define A_LW_PAUSE_UPDATE    0x7000d466d0ull
 #define A_LW_SHADER_ROOT     0x7001e43df0ull
 
 // Only UI-overlay / menu pause bits may keep the world running.
@@ -41,25 +36,24 @@
 // Any other bit (bit 5 Save/Load/System, bit 7 Applet, bit 9 Ground-streaming load, etc.) MUST freeze natively.
 #define LW_UI_PAUSE_MASK 0x06u
 
-static int lw_master_c = -1, lw_menu_c = -1, lw_getdemo_c = -1, lw_events_c = -1, lw_close_hit_c = -1;
-static bool liveworld_on(void) { return env_on("SAVAGEWIND_COOP_LIVEWORLD", &lw_master_c); }
-static bool liveworld_menu_on(void) { return liveworld_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_MENU", &lw_menu_c); }
-static bool liveworld_getdemo_on(void) { return liveworld_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_GETDEMO", &lw_getdemo_c); }
-static bool liveworld_events_on(void) { return liveworld_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_EVENTS", &lw_events_c); }
-static bool liveworld_close_on_hit(void) { return liveworld_menu_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_CLOSE_ON_HIT", &lw_close_hit_c); }
+static int lw_events_c = -1, lw_close_hit_c = -1;
 
-static GuestFn lw_enter_orig, lw_exit_orig, lw_update_orig, lw_evt_call_orig;
+// Master enable: env var SAVAGEWIND_COOP_LIVEWORLD wins when set, else g_settings.coop_liveworld (default 0 = Off).
+static bool liveworld_on(void) {
+    const char *e = getenv("SAVAGEWIND_COOP_LIVEWORLD");
+    if (e && *e) return atoi(e) != 0;
+    return g_settings.coop_liveworld != 0;
+}
+static bool liveworld_events_on(void) { return liveworld_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_EVENTS", &lw_events_c); }
+static bool liveworld_close_on_hit(void) { return liveworld_on() && env_on("SAVAGEWIND_COOP_LIVEWORLD_CLOSE_ON_HIT", &lw_close_hit_c); }
 
 static struct {
-    bool world_frozen;       // true when native enterWorldPause() actually ran and awaits exitWorldPause()
-    bool skipped_freeze;     // true when we bypassed enterWorldPause() for a UI-only pause
-    uint32_t last_mask;
-    int32_t prev_life;       // Link's HP on previous frame (for hit detection while menu is open)
-    uint64_t close_cd_ns;    // anti-bounce cooldown after auto-closing menu on hit
-    uint64_t just_closed_ns; // timestamp when a live menu just closed (for immediate resync)
+    bool unfrozen;                     // true while we have called exitWorldPause() for an open UI menu
+    int32_t prev_life;                 // Link's HP on previous frame (for hit detection while menu is open)
+    uint64_t close_cd_ns;              // anti-bounce cooldown after auto-closing menu on hit
+    uint64_t just_closed_ns;           // timestamp when a live menu just closed
     volatile uint64_t inject_until_ns; // native button pulse to close menu cleanly on hit/death
     volatile uint32_t inject_bit;      // Npad bit (10=Plus, 11=Minus, 0xff=release D-pad)
-    uint32_t getdemo_toasted;
 } lw;
 
 // Pure decision helper (also unit-testable): true when a pause mask contains ONLY UI-safe bits and at least one bit.
@@ -68,21 +62,11 @@ static bool liveworld_mask_is_ui_only(uint32_t mask) {
 }
 
 // Exported to runtime/hle/framepace.c (rt_vfr_update) and used by astree.inc / drops.inc:
-// true when a menu pause is open (pause_state != 0) but the world simulation is intentionally kept LIVE.
+// true when a menu pause is open (pause_state != 0) and we have actively unfrozen the world.
 bool coop_liveworld_active(void) {
-    if (!coop_net_on() || !code_matches() || !liveworld_menu_on()) return false;
+    if (!lw.unfrozen || !coop_net_on() || !code_matches() || !liveworld_on()) return false;
     if (!g_site.pause_state) return false;
-    uint32_t active = LD32(g_site.pause_state);
-    return active != 0 && !lw.world_frozen && liveworld_mask_is_ui_only(active);
-}
-
-static bool liveworld_can_skip_now(void) {
-    if (!coop_net_on() || !code_matches() || !liveworld_menu_on()) return false;
-    if (!local_in_world() || framepace_title_ui() || framepace_loading_ui()) return false;
-    uint32_t req = LD32(A_LW_PAUSE_REQ);
-    uint32_t act = LD32(A_LW_PAUSE_ACTIVE);
-    uint32_t combined = req | act;
-    return liveworld_mask_is_ui_only(combined);
+    return liveworld_mask_is_ui_only(LD32(g_site.pause_state));
 }
 
 static void lw_force_shader_time_one(void) {
@@ -96,114 +80,10 @@ static void lw_force_shader_time_one(void) {
     memcpy((void *)(uintptr_t)(obj + 0x5cb8), &one, 4);
 }
 
-static void lw_enter_pause_wrap(Cpu *c) {
-    if (liveworld_can_skip_now()) {
-        lw.skipped_freeze = true;
-        lw.world_frozen = false;
-        lw_force_shader_time_one();
-        LOG("[coop] liveworld: menu opened (mask req=%x act=%x) — world stays LIVE\n",
-            LD32(A_LW_PAUSE_REQ), LD32(A_LW_PAUSE_ACTIVE));
-        return;
-    }
-    lw.world_frozen = true;
-    lw.skipped_freeze = false;
-    lw_enter_orig(c);
-}
-
-static void lw_exit_pause_wrap(Cpu *c) {
-    if (!lw.world_frozen && lw.skipped_freeze) {
-        lw.skipped_freeze = false;
-        lw.just_closed_ns = plat_now_ns();
-        LOG("[coop] liveworld: menu closed — world remained live\n");
-        return;
-    }
-    lw.world_frozen = false;
-    lw.skipped_freeze = false;
-    lw_exit_orig(c);
-}
-
-static void lw_pause_update_wrap(Cpu *c) {
-    lw_update_orig(c);
-    if (coop_liveworld_active()) lw_force_shader_time_one();
-}
-
-// Pure filter (also unit-testable): true when a GetDemo item name is safe to replace with the non-blocking
-// HUD pickup toast (Pa_PickUpWin) instead of freezing the world in a modal GetDemo event.
-// Key items, quest items, Spirit Orbs, Korok Seeds, Sheikah Slate, Master Sword, and Paraglider stay native.
-static bool liveworld_getdemo_item_safe(const char *item) {
-    if (!item || !item[0]) return false;
-    // Key / progression / quest items that may trigger quest flags or special cutscenes must stay native
-    if (starts(item, "KeyItem") || starts(item, "Obj_DungeonClearSeal") || starts(item, "Obj_KorokNuts") ||
-        starts(item, "Obj_DRStone") || starts(item, "Obj_WarpDLC") || starts(item, "Obj_HeroSoul") ||
-        starts(item, "Obj_Proof") || starts(item, "Obj_DLC_") || starts(item, "PlayerStole") ||
-        !strcmp(item, "Weapon_Sword_070") || !strcmp(item, "Weapon_Sword_071") ||
-        !strcmp(item, "Weapon_Sword_072") || !strcmp(item, "Weapon_Bow_071") ||
-        !strcmp(item, "GameRomPlayer"))
-        return false;
-    // Standard pickups: weapons, bows, shields, arrows, materials, food, critters, rupees
-    return starts(item, "Weapon_") || starts(item, "Item_") || starts(item, "Animal_") ||
-           starts(item, "PutRupee") || starts(item, "Obj_Rupee") || starts(item, "BeeHome") ||
-           starts(item, "Armor_");
-}
-
-// Extract the item actor name from an EventMgr::callEvent(mgr, req) request for GetDemo.
-static bool lw_extract_getdemo_item(uint64_t req, uint64_t meta, char *out, size_t cap) {
-    out[0] = 0;
-    // 1. Check req+0x48 (initiator actor): for ground pickups this is often the item actor itself.
-    uint64_t act = in_guest(req) ? LD64(req + 0x48) : 0;
-    if (in_guest(act)) {
-        char an[64];
-        snprintf(an, sizeof an, "%.63s", (const char *)(uintptr_t)(act + 0x1c));
-        if (an[0] && strcmp(an, "GameRomPlayer") != 0 && liveworld_getdemo_item_safe(an)) {
-            snprintf(out, cap, "%s", an);
-            return true;
-        }
-    }
-    // 2. Fallback: scan meta+0x148 (event parameter list) for a safe item actor name string.
-    uint64_t op = in_guest(meta) ? LD64(meta + 0x148) : 0;
-    if (in_guest(op)) {
-        for (uint32_t off = 0; off < 0x180; off += 8) {
-            uint64_t p = LD64(op + off);
-            char buf[64];
-            if (text_at(p, buf, sizeof buf) && liveworld_getdemo_item_safe(buf)) {
-                snprintf(out, cap, "%s", buf);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// Intercept EventMgr::callEvent (0x700110d590): convert first-time ground item GetDemo popups into
-// non-blocking HUD pickup toasts (Pa_PickUpWin) so picking up a new item never freezes the world.
-static void lw_evt_call_wrap(Cpu *c) {
-    if (coop_net_on() && code_matches() && liveworld_getdemo_on() && local_in_world()) {
-        uint64_t req = c->x[1];
-        uint64_t meta = in_guest(req) ? LD64(req + 0x38) : 0;
-        if (in_guest(meta)) {
-            char flow[48] = "", entry[48] = "";
-            uint64_t fp = LD64(meta + 0x30), ep = LD64(meta + 0x88);
-            if (text_at(fp, flow, sizeof flow) && text_at(ep, entry, sizeof entry)) {
-                bool is_getdemo = !strcmp(flow, "GetDemo") &&
-                                  (starts(entry, "ShowGetDemoDialog") || starts(entry, "GetItem"));
-                if (is_getdemo && !(local_chest_open_ns && plat_now_ns() - local_chest_open_ns < 4000000000ull)) {
-                    char item[64];
-                    if (lw_extract_getdemo_item(req, meta, item, sizeof item)) {
-                        char flag[80];
-                        snprintf(flag, sizeof flag, "IsGet_%s", item);
-                        gdt_set_bool(c, flag, true);
-                        pickup_win_show(c, item);
-                        lw.getdemo_toasted++;
-                        LOG("[coop] liveworld: non-blocking GetDemo toast for %s (%s/%s, #%u)\n",
-                            item, flow, entry, lw.getdemo_toasted);
-                        c->x[0] = 0;  // event declined — no world freeze, item already in pouch + toast shown
-                        return;
-                    }
-                }
-            }
-        }
-    }
-    lw_evt_call_orig(c);
+static void lw_call_guest_void(Cpu *c, uint64_t addr) {
+    Cpu saved = *c;
+    guest_call(c, addr);
+    *c = saved;
 }
 
 // Exported to runtime/hle/input.c: injects a clean native menu-close button pulse (Plus for PauseMenu,
@@ -224,38 +104,58 @@ static void lw_pulse_close_menu(uint32_t npad_bit, uint64_t now) {
 
 // Once per frame on the game's main thread (rt_coop_game_frame).
 static void liveworld_frame(Cpu *c) {
-    if (!coop_net_on() || !code_matches() || !liveworld_menu_on()) {
-        // Safety: if liveworld is disabled while a menu is open, ensure state stays coherent.
+    uint32_t act = g_site.pause_state ? LD32(g_site.pause_state) : 0;
+    uint32_t req = code_matches() ? LD32(A_LW_PAUSE_REQ) : 0;
+    uint32_t combined = act | req;
+    bool enabled = coop_net_on() && code_matches() && liveworld_on() &&
+                   local_in_world() && !framepace_title_ui() && !framepace_loading_ui();
+
+    // 1. Menu closed (act == 0): clear our unfrozen tracking cleanly.
+    if (act == 0) {
+        if (lw.unfrozen) {
+            lw.unfrozen = false;
+            lw.just_closed_ns = plat_now_ns();
+            LOG("[coop] liveworld: menu closed — world remained live\n");
+        }
+        uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
+        lw.prev_life = (in_guest(pa) && local_in_world()) ? (int32_t)LD32(pa + 0x848) : 0;
+        return;
+    }
+
+    // 2. Escalation or setting toggled off while unfrozen: re-engage native world freeze cleanly.
+    if (lw.unfrozen && (!enabled || !liveworld_mask_is_ui_only(combined))) {
+        LOG("[coop] liveworld: %s (mask act=%x req=%x) — re-engaging native world pause\n",
+            !enabled ? "disabled/left world" : "critical pause bit arrived", act, req);
+        if (code_matches()) lw_call_guest_void(c, A_LW_ENTER_PAUSE);
+        lw.unfrozen = false;
+        return;
+    }
+
+    if (!enabled) {
         lw.prev_life = 0;
         return;
     }
-    uint32_t act = g_site.pause_state ? LD32(g_site.pause_state) : 0;
-    uint32_t req = LD32(A_LW_PAUSE_REQ);
-    uint32_t combined = act | req;
 
-    // 1. Dynamic escalation guard: if a critical pause bit (~LW_UI_PAUSE_MASK: Save/Load, Applet, Ground load)
-    // arrives while the world was kept live for a UI menu, enter native world pause immediately.
-    if (lw.skipped_freeze && !lw.world_frozen && (combined & ~LW_UI_PAUSE_MASK)) {
-        LOG("[coop] liveworld: critical pause bit (mask %x) arrived — engaging native world pause\n", combined);
-        lw.world_frozen = true;
-        lw.skipped_freeze = false;
-        if (lw_enter_orig) {
-            Cpu saved = *c;
-            lw_enter_orig(c);
-            *c = saved;
-        }
+    // 3. UI-only menu just opened (act in {0x02, 0x04, 0x06}, no critical bits):
+    // Undo enterWorldPause() via native exitWorldPause() while leaving pause_state and controller lock intact.
+    if (!lw.unfrozen && liveworld_mask_is_ui_only(combined)) {
+        lw_call_guest_void(c, A_LW_EXIT_PAUSE);
+        lw_force_shader_time_one();
+        lw.unfrozen = true;
+        LOG("[coop] liveworld: menu opened (mask act=%x req=%x, %s) — world unfrozen\n",
+            act, req, framepace_map_ui() ? "map" : (act & 0x04u) ? "quick-select" : "pause menu");
     }
 
-    // 2. Ensure shader time stays 1.0f while live-world is active.
-    if (coop_liveworld_active()) lw_force_shader_time_one();
+    // 4. Keep shader time at 1.0f every frame while unfrozen (PauseMgr::update rewrites 0.0f each frame).
+    if (lw.unfrozen) lw_force_shader_time_one();
 
-    // 3. Combat / death safety while a menu is open:
+    // 5. Combat / death safety while a menu is open:
     // If Link takes damage or dies while full-screen PauseMenu/Map (bit 1 = 0x02) is open, auto-close it
-    // so the player immediately regains control and never soft-locks on Game Over behind an open menu.
-    uint64_t pinfo = player_info_ptr();
-    int32_t life = (pinfo && local_in_world()) ? (int32_t)LD32(pinfo + 0x9c) : 0;
+    // cleanly via native button pulse so the player immediately regains control and never soft-locks.
+    uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
+    int32_t life = (in_guest(pa) && local_in_world()) ? (int32_t)LD32(pa + 0x848) : 0;
     uint64_t now = plat_now_ns();
-    if (coop_liveworld_active() && pinfo && local_in_world() && liveworld_close_on_hit() && now > lw.close_cd_ns) {
+    if (lw.unfrozen && in_guest(pa) && local_in_world() && liveworld_close_on_hit() && now > lw.close_cd_ns) {
         bool took_hit = lw.prev_life > 0 && life < lw.prev_life;
         bool dead = life <= 0 && lw.prev_life > 0;
         bool hurt_as = starts(shold_local_as, "Damage") || starts(shold_local_as, "Blow") ||
@@ -272,27 +172,6 @@ static void liveworld_frame(Cpu *c) {
             lw.close_cd_ns = now + 500000000ull;
         }
     }
-    if (pinfo && local_in_world()) lw.prev_life = life;
+    if (in_guest(pa) && local_in_world()) lw.prev_life = life;
     else lw.prev_life = 0;
-
-    lw.last_mask = act;
-}
-
-static void liveworld_hooks_init(void) {
-    if (!liveworld_on()) return;
-    if ((lw_enter_orig = dispatch_lookup(A_LW_ENTER_PAUSE)) &&
-        (lw_exit_orig = dispatch_lookup(A_LW_EXIT_PAUSE)) &&
-        (lw_update_orig = dispatch_lookup(A_LW_PAUSE_UPDATE))) {
-        hle_override(A_LW_ENTER_PAUSE, lw_enter_pause_wrap, "coop liveworld enterWorldPause");
-        hle_override(A_LW_EXIT_PAUSE, lw_exit_pause_wrap, "coop liveworld exitWorldPause");
-        hle_override(A_LW_PAUSE_UPDATE, lw_pause_update_wrap, "coop liveworld PauseMgr::update");
-        LOG("[coop] liveworld: PauseMgr hooks installed (menu=%d close_on_hit=%d)\n",
-            liveworld_menu_on(), liveworld_close_on_hit());
-    } else {
-        LOG("[coop] liveworld: PauseMgr symbols not found, menu live-world off\n");
-    }
-    if (liveworld_getdemo_on() && (lw_evt_call_orig = dispatch_lookup(A_EVT_CALL))) {
-        hle_override(A_EVT_CALL, lw_evt_call_wrap, "coop liveworld GetDemo filter");
-        LOG("[coop] liveworld: EventMgr::callEvent GetDemo toast hook installed\n");
-    }
 }
