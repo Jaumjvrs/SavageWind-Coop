@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 115 // (115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 116 // (116: WEAPONSYNC, reliable event COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1); NOTICE, enemy flag COOP_ENEMY_NOTICED (bit 20); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -201,6 +201,9 @@ typedef int CoopSocket;
                         // 112: (2026-12-04) CoopFire.flags bit 0 COOP_FIRE_BLUE (#37: Hateno blue-flame lanterns lit
                         //      blue on the other side); road travellers + run-time donkeys share the run-time enemy
                         //      entries (ROADNPC, Npc_Road_ spawn names); same datagram sizes
+                        // 116: (WEAPONSYNC) reliable event COOP_EV_ENEMY_WEAPON 47 (the weapon an enemy holds in slot
+                        //      0/1 in the game that runs it); (NOTICE) enemy flag COOP_ENEMY_NOTICED (bit 20); same
+                        //      datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -1944,6 +1947,21 @@ bool coop_korok_ok(const CoopKorok *e) {
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
     return true;
 }
+_Static_assert(sizeof(CoopEnemyWeapon) == 44 && sizeof(CoopEnemyWeapon) <= COOP_EVENT_DATA, "co-op enemy weapon (116)");
+bool coop_enemy_weapon_ok(const CoopEnemyWeapon *e) {
+    if (!e->hash || e->slot >= 2 || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    size_t n = strnlen(e->name, sizeof e->name);
+    if (n >= sizeof e->name) return false;
+    if (n && (n <= 7 || strncmp(e->name, "Weapon_", 7))) return false;
+    if (!n && e->taken) return false;
+    for (size_t i = 7; i < n; i++) {
+        char ch = e->name[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+    }
+    for (size_t i = n; i < sizeof e->name; i++)
+        if (e->name[i]) return false;
+    return true;
+}
 bool coop_bullet_ok(const CoopBullet *e) {
     if (!e->area || e->pad[0] || e->pad[1] || e->pad[2] || !isfinite(e->speed) || e->speed < 0.02f || e->speed > 1.0f)
         return false;
@@ -2226,7 +2244,8 @@ static void take_remote_enemies(int L, const CoopEnemyPacket *p) {
         if (!w->heard[k] || (int32_t)(p->seq - w->flags_seq[k]) >= 0) {  // (newest flags win)
             w->en[k].flags = p->e[i].flags & (COOP_ENEMY_POS | COOP_ENEMY_LOADED | COOP_ENEMY_GUEST_RUNS | COOP_ENEMY_SPAWNED |
                                               COOP_ENEMY_LOOK | COOP_ENEMY_LOOK_PARTNER | COOP_ENEMY_LOOK_BATTLE |
-                                              COOP_ENEMY_MTXPOS | COOP_ENEMY_LOOK_PID | COOP_ENEMY_LOOK_PID_MASK);
+                                              COOP_ENEMY_MTXPOS | COOP_ENEMY_LOOK_PID | COOP_ENEMY_LOOK_PID_MASK |
+                                              COOP_ENEMY_NOTICED);
             if (!(w->en[k].flags & COOP_ENEMY_LOOK)) w->en[k].flags &= ~(COOP_ENEMY_LOOK_PID | COOP_ENEMY_LOOK_PID_MASK);
             // The host can relay another guest's status even when the enemy is unloaded on the host.
             if (!host_mode || (w->en[k].flags & COOP_ENEMY_LOADED)) w->en[k].flags |= p->e[i].flags & COOP_ENEMY_ELEM_MASK;

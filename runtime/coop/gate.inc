@@ -221,6 +221,7 @@ static void grassfire_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_GRA
 static void lightning_ev(Cpu *c, const uint8_t *data, int len);  // weather.inc
 static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29: water.inc)
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
+static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
 static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
 static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (108, COOP_EV_SHAREDINV_DISH 42)
@@ -243,6 +244,16 @@ static void gate_release_all(void);
 static void gate_pending_frame(Cpu *c, uint64_t now);
 struct HashHit { uint32_t hid; uint64_t a; };
 static void give_shared_item(Cpu *c, const char *name, int count);
+// (WEAPONTAKE) a placed weapon / item in a live enemy's hand here (within 2.5 m of it): not ours to remove.
+static bool held_by_live_enemy(uint64_t a) {
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+    float p[3] = {m[3], m[7], m[11]}, q[3];
+    for (int i = 0; i < enemy_count; i++) {
+        uint64_t ea = enemies[i].actor;
+        if (ea && enemies[i].unit_id && (int32_t)LD32(ea + ENEMY_LIFE) > 0 && actor_dist(ea, p, q) < 2.5f) return true;
+    }
+    return false;
+}
 static bool event_running(void);
 static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const char *entry, const char *sname,
                              const char *sval, const char *bname, bool bval);
@@ -771,6 +782,13 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         if (w.hashid && !strstr(w.flag, "_TBox_")) {
             struct HashHit hit = {w.hashid, 0};
             walk_actors(c, share_actor_name, find_hashid, &hit);
+            // (WEAPONTAKE, split 2026-12-04) A placed weapon one of our enemies picked up is in its hand, not on the
+            // ground: the partner's "taken" flag leaves it there.
+            if (hit.a && look_on("SAVAGEWIND_COOP_WEAPONTAKE") && held_by_live_enemy(hit.a)) {
+                LOG("[coop] share from the other player: %s: ours is in a live enemy's hand here: left alone\n",
+                    w.flag);
+                hit.a = 0;
+            }
             if (hit.a && despawn_now(c, hit.a, ACTOR_DELETE_REASON)) gone = hit.a;
         } else if (w.hashid) {
             // Our copy of the chest: the game read its flag when it loaded it, so it still shows closed, and opening
@@ -919,6 +937,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_KOROK) {
         korok_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_ENEMY_WEAPON) {
+        enemyweapon_event(data, len);
         return;
     }
     if (type == COOP_EV_BULLET) {
