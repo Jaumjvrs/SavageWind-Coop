@@ -505,6 +505,10 @@ bool coop_net_is_host(void);  // started without SAVAGEWIND_COOP_PEER: this side
 // spot, e.g. its head died with another body) while the other side's was up: the other side's dies too. A new bit in
 // an existing field: older peers ignore it.
 #define COOP_ENEMY_STALRESET (1u << 19)
+// (NOTICE) the guest's following copy of an enemy the host runs noticed the guest's Link (its game set a
+// Notice-type AS by itself): the host hands the enemy to the guest. A new bit in an existing field: older peers
+// ignore it.
+#define COOP_ENEMY_NOTICED (1u << 20)
 #define COOP_ENEMY_ELEM_FRESH_NS 750000000ull
 uint32_t coop_net_remote_enemy_elem(uint32_t hash);
 // (58, host only: never on the wire) In the host's own entries (coop_net_set_enemies): which player runs the enemy
@@ -863,6 +867,27 @@ typedef struct {
     char name[48];     // ITEM / ITEM_FLOOR: actor name (letters/digits/_ only, NUL-terminated); others: ""
 } CoopSharedInv;
 bool coop_sharedinv_ok(const CoopSharedInv *e);  // (the receiver's validation; tests)
+// (116, GONE; ONEWORLD) A placed enemy killed / breakable broken in the sender's game (runtime/coop/gone.inc): the
+// game's bool flag "MainField_<actor name>_<HashId>" that recorded it. The receiver turns the same flag on, so the
+// thing is not placed again when that map part loads there.
+#define COOP_EV_GONE 46
+typedef struct {
+    char flag[96];  // "MainField_" + [A-Za-z0-9_], NUL-terminated, the rest 0
+} CoopGone;
+bool coop_gone_ok(const CoopGone *e);  // (the receiver's validation; tests)
+// (116, WEAPONSYNC) What an enemy holds in equipment slot `slot` (0: the weapon in hand, 1: the shield) in the game
+// that runs it (runtime/coop/enemyweapon.inc); "" = the weapon sent before for that slot was dropped. The other game
+// gives its following copy the same weapon. `taken`: the map HashId of the placed weapon it picked up (a stand, a log,
+// the ground; 0: none, or its own map equipment), which the other game then removes from its world.
+#define COOP_EV_ENEMY_WEAPON 47
+typedef struct {
+    uint32_t hash;   // the enemy's shared key, not 0
+    uint8_t slot;    // < 2
+    uint8_t pad[3];  // 0
+    char name[32];   // "" or "Weapon_" + [A-Za-z0-9_], NUL-terminated, the rest 0
+    uint32_t taken;  // 0 when name is ""
+} CoopEnemyWeapon;
+bool coop_enemy_weapon_ok(const CoopEnemyWeapon *e);  // (the receiver's validation; tests)
 #define COOP_EV_MAPMARK 34
 enum { COOP_MAPMARK_ADD = 1, COOP_MAPMARK_DEL = 2 };
 typedef struct {

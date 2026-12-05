@@ -255,6 +255,24 @@ static char drop_giveback_dev[COOP_DROP_NAME];  // `coop giveback <name>` (dev)
 // load runs here): made once it is over (drops_frame), instead of being lost.
 static CoopDrop drop_hold_q[8];
 static int drop_hold_n;
+// (FARDROP, split test 2026-12-02: a Bokoblin's Item_Enemy_00/01 made here 60 m from our Link were "gone here by
+// itself" within a second - the game removes a far material - while its bow stayed; made 28 m away they stayed) A
+// non-weapon the other player dropped farther than DROP_MAKE_M from us waits here and is made once we come that close.
+// Its rest-spot update moves it; their pick-up (DROP_GONE) forgets it. SAVAGEWIND_COOP_FARDROP=0: made at once.
+#define DROP_MAKE_M 25.0f
+#define DROP_FAR_MAX 16
+static CoopDrop drop_far_q[DROP_FAR_MAX];
+static int drop_far_n;
+static bool fardrop_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARDROP") && !strcmp(getenv("SAVAGEWIND_COOP_FARDROP"), "0"));
+    return on;
+}
+static int drop_far_find(uint32_t id) {
+    for (int i = 0; i < drop_far_n; i++)
+        if (drop_far_q[i].id == id) return i;
+    return -1;
+}
 static struct PouchCount drop_pouch[POUCH_MAX];
 static int drop_pouch_n = -1;
 static uint32_t drop_wm[128];  // max proc id, one sample a second (ring)
@@ -281,6 +299,11 @@ static bool drop_name_ok(const char *n) {
     if (!strncmp(n, "Animal_Insect_", 14) || !strcmp(n, "BeeHome")) return true;
     return false;
 }
+// (ENEMYLOOT) Lying arrows: the actor's name is not the pouch's (an arrow bundle gives NormalArrow x5).
+static bool drop_arrow_name(const char *n) {
+    return !strncmp(n, "Obj_ArrowBundle_A_", 18) || !strncmp(n, "Obj_ArrowNormal_A_", 18);
+}
+static const char *drop_pouch_name(const char *n) { return drop_arrow_name(n) ? "NormalArrow" : n; }
 // The newest proc id now (every live process's unit; no guest calls).
 static uint32_t proc_id_max(void) {
     uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
@@ -331,7 +354,7 @@ static struct Drop *drop_new(uint64_t a, const char *name, bool ours, uint64_t n
     char area[96];
     d->area = local_area(area, sizeof area);
     drop_read_pos(a, d->pos);
-    d->base = drop_pouch_count(name);
+    d->base = drop_pouch_count(drop_pouch_name(name));
     d->life_want = -1;
     if (ours) d->id = COOP_DROP_ID | coop_net_id_tag() | (++drop_counter & 0x03ffffffu);
     return d;
@@ -351,6 +374,10 @@ static bool drop_partner(float pos[3]) {
 }
 
 static void drop_gone_send(const struct Drop *d, int reason) {
+    if (reason == COOP_DROP_VANISHED && reload_guard()) {  // (RELOADGUARD: the save's teardown)
+        LOG("[coop] drops: %s (id %08x) vanished while a save loads: not sent\n", d->name, d->id);
+        return;
+    }
     CoopDropGone g = {d->id, (uint8_t)reason, {0, 0, 0}};
     bool ok = coop_net_send_event(COOP_EV_DROP_GONE, &g, sizeof g);
     LOG("[coop] drops: %s %s (id %08x) %s here: told the other game%s\n", d->ours ? "our" : "the shared", d->name, d->id,
@@ -928,6 +955,12 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             }
         }
         struct Drop *d = drop_by_id(g.id);
+        int fk = d ? -1 : drop_far_find(g.id);
+        if (fk >= 0) {  // (FARDROP: never made here)
+            LOG("[coop] drops: the other player's far %s (id %08x) is gone there: not made here\n", drop_far_q[fk].name, g.id);
+            drop_far_q[fk] = drop_far_q[--drop_far_n];
+            return;
+        }
         if (!d) { LOG("[coop] drops: the other game's item %08x is gone there (not here)\n", g.id); return; }
         bool alive = drop_alive(d), del = false;
         // (34) our item dropped from the menu that is still open: the game still places it when the menu closes, so
@@ -1023,6 +1056,11 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         return;
     }
     if (e.flags & COOP_DROP_F_UPDATE) {  // (no copy: never made here, or already picked up - never made again: no duplicate)
+        int fk = drop_far_find(e.id);
+        if (fk >= 0) {  // (FARDROP: it came to rest there; made there once we come close)
+            memcpy(drop_far_q[fk].pos, e.pos, sizeof e.pos);
+            return;
+        }
         LOG("[coop] drops: update for the other player's %s (id %08x): no copy of it here, ignored\n", e.name, e.id);
         return;
     }
@@ -1033,6 +1071,15 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
     if (e.area != local_area(area, sizeof area) || d > DROP_SHARE_M + 10.0f) {
         LOG("[coop] drops: the other player dropped %s (id %08x) - not here (%.0f m away%s)\n", e.name, e.id, d,
             e.area == local_area(area, sizeof area) ? "" : ", another area");
+        return;
+    }
+    if (fardrop_on() && strncmp(e.name, "Weapon_", 7) && d > DROP_MAKE_M && drop_far_n < DROP_FAR_MAX &&
+        drop_far_find(e.id) < 0) {
+        e.flags &= ~COOP_DROP_F_MOVING;  // (it lies there by the time we come)
+        memset(e.vel, 0, sizeof e.vel);
+        drop_far_q[drop_far_n++] = e;
+        LOG("[coop] drops: the other player dropped %s (id %08x) %.0f m away: made when we come within %.0f m\n", e.name,
+            e.id, d, DROP_MAKE_M);
         return;
     }
     if (spawn_hold()) {  // (no creation while an event / load runs: kept for later, made by drops_frame)
@@ -1178,7 +1225,7 @@ static void drops_frame(Cpu *c) {
     uint32_t here = local_in_world() ? local_area(area, sizeof area) : 0;
     if (!drops_on() || !here || here != area_was) {  // (a load / area change: the actors are gone)
         if (drop_n || drop_pending_n) LOG("[coop] drops: %d tracked items forgotten (area change / load)\n", drop_n);
-        drop_n = 0, drop_pending_n = 0, drop_pouch_n = -1, area_was = here, drop_hold_n = 0;
+        drop_n = 0, drop_pending_n = 0, drop_pouch_n = -1, area_was = here, drop_hold_n = 0, drop_far_n = 0;
         drops_cook_until_ns = 0;
         memset(&drop_pots_now, 0, sizeof drop_pots_now);
         memset(drop_held_was, 0, sizeof drop_held_was);  // (actor addresses are reused after a load)
@@ -1190,6 +1237,16 @@ static void drops_frame(Cpu *c) {
         memcpy(q, drop_hold_q, sizeof q);
         drop_hold_n = 0;
         for (int i = 0; i < n; i++) drops_ev(c, COOP_EV_DROP, (const uint8_t *)&q[i], (int)sizeof q[i]);
+    }
+    if (drop_far_n && !spawn_hold()) {  // (FARDROP) the ones we came close to: made now
+        float me[3];
+        drop_me(me);
+        for (int i = 0; i < drop_far_n; i++) {
+            if (dist3(me, drop_far_q[i].pos) > DROP_MAKE_M) continue;
+            CoopDrop e = drop_far_q[i];
+            drop_far_q[i--] = drop_far_q[--drop_far_n];
+            drops_ev(c, COOP_EV_DROP, (const uint8_t *)&e, (int)sizeof e);
+        }
     }
     drops_throw_watch(c, now);
     drop_held_note(now);
@@ -1295,7 +1352,7 @@ static void drops_frame(Cpu *c) {
             else if (now - d->moved_ns > DROP_REST_NS) d->resting = true, d->flying = false;
         }
         float bone_d = alive ? drop_bone_dist(p) : 99, my_d = dist3(p, me);
-        int32_t has = drop_pouch_count(d->name);
+        int32_t has = drop_pouch_count(drop_pouch_name(d->name));
         if (my_d > 3.0f) d->base = has;
         else if (has < d->base) d->base = has;
         // Picked up: gone, or on our Link's bones (a weapon picked up with empty hands stays the same actor), and the
@@ -1328,7 +1385,7 @@ static void drops_frame(Cpu *c) {
         }
         if (alive && !strncmp(d->name, "Weapon_", 7)) d->life = (int32_t)LD32(d->actor + DROP_LIFE_OFS);
         if (!alive || on_us) {
-            int32_t now_has = pouch_count_of(d->name);
+            int32_t now_has = pouch_count_of(drop_pouch_name(d->name));
             if (now_has > d->base && my_d < 4.0f) {
                 if (d->sent) drop_gone_send(d, COOP_DROP_PICKED);
                 else LOG("[coop] drops: we picked up our %s again (id %08x, never shared)\n", d->name, d->id);

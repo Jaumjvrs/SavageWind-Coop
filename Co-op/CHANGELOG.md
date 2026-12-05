@@ -1,5 +1,78 @@
 # Savage Wind Co-op - changelog
 
+## Unreleased
+
+Changes on top of 0.4.1. **Co-op protocol 116** (everyone in a room needs the same version; it does not connect to
+0.4.1): new events 46 (`GONE`) and 47 (`ENEMY_WEAPON`), and a new `NOTICED` bit in the enemy packet.
+
+#### Fixed (enemies)
+- Enemies now notice the guest: an enemy the host's game runs, whose copy in the guest's game spots the guest's Link,
+  is handed to the guest's game and attacks (`SAVAGEWIND_COOP_NOTICE=0` turns it off).
+- An enemy alerted by one player no longer ignores the other one: when the first player hides, it turns to the
+  player who hits it, or who is nearer once it has stayed on alert for 10 s. An enemy only on alert is not turned
+  toward a player, and a "?" handed over no longer becomes a fight by itself (`SAVAGEWIND_COOP_ALERTSWAP=0`).
+- Calm enemies of one group (a camp's Bokoblins talking to each other) are run by one player's game, so their talk no
+  longer breaks off into a "?" again and again while players hide near the camp; a group changes hands as a whole
+  (nearer player, hits, fights), a lone enemy also when it notices the other player (`SAVAGEWIND_COOP_CAMPMATES=0`).
+  An enemy the host's game has not set up (dead in its save, far away) is no longer pulled back to the host by its
+  group, which made it change hands many times a second (enemies shaking).
+- A camp lookout blowing its horn counts as fighting, so it no longer changes hands mid-alarm.
+- Enemies that changed hands after standing calm for a while (a camp talking or dancing) no longer stay deaf to both
+  players until hit: their AI gets back the alert it had started (`SAVAGEWIND_COOP_STALEWAKE=0`).
+- An enemy running to a weapon stand is no longer turned toward the other player on the way, so it reaches the weapon
+  (`SAVAGEWIND_COOP_FETCHAIM=0`).
+- An enemy that picks up a weapon (a bow off a log, a sword off the ground) holds it in the partner's game too, so
+  it keeps fighting with it when it turns to the other player. Only the weapon in hand and the shield
+  (`SAVAGEWIND_COOP_WEAPONSYNC=0`).
+- An enemy that picked up a weapon while the partner was far away keeps it when the partner's game takes it over, and
+  the weapon it took is gone from the stand in the partner's world too, so no second enemy picks up the same one;
+  that removal is not sent back as a pick-up, which took the weapon out of the enemy's hand in both games
+  (`SAVAGEWIND_COOP_WEAPONTAKE=0`).
+- A shared enemy no longer "gets up again" with full life after a hit read in the wrong frame: only an enemy the game
+  showed at life 0 can get up again.
+- Enemies no longer lose life or die out of nowhere when they stand or run close together (since 0.3.0): in the game
+  that does not run them, two of them pushed into each other counted as a hit. Only that bump is ignored; a boulder, a
+  crate or a player still hurts them (`SAVAGEWIND_COOP_COPYBUMP=0`).
+- An enemy no longer drops out of a fight and walks back to its camp: aimed at the other player, its AI could not
+  see them, searched and gave up. An enemy that starts searching right after a fight now moves to the game of the
+  other player when they are clearly nearer, and fights them there (`SAVAGEWIND_COOP_LOSTSWAP=0`).
+- A camp lookout's bell wakes its camp again: the camp now takes up its weapons and runs at the player, as in the
+  plain game, instead of looking up and going back to its fire. While a lookout is in alarm, the calm enemies of its
+  camp are run by the same game as the lookout (`SAVAGEWIND_COOP_LOOKOUT=0`).
+- Enemies no longer lock on to the other player's clothes: the game's enemies could pick a piece of the other
+  player's outfit as their target and then stood there (a lookout kept its stance and never rang its bell). Such a
+  target is replaced by the player of that game (`SAVAGEWIND_COOP_ARMORAIM=0`).
+
+#### Fixed (world)
+- A barrel or box nobody touched is no longer sent as broken when the map around a player reloads, or when one player
+  walks away from a camp while the other stays there: a vanish counts as a break only if its life went down first
+  (`SAVAGEWIND_COOP_FARBREAK_HIT=0`).
+- Materials a far partner dropped no longer vanish at once: they appear once you come within 25 m
+  (`SAVAGEWIND_COOP_FARDROP=0`).
+- Loading a save no longer changes the partner's world: the boxes, dropped items, map flags and enemy weapons that
+  vanish or change while the save loads are not sent as broken, picked up or destroyed
+  (`SAVAGEWIND_COOP_RELOADGUARD=0`).
+
+#### Experimental: one world (`SAVAGEWIND_COOP_ONEWORLD=1`, off by default, every player needs the same setting)
+Nothing is doubled between the players: whoever takes a thing first has it, and the other world loses its copy.
+- **Enemy loot:** the game that runs the enemy drops its loot (horns, fangs, jelly, arrow bundles, the weapons it
+  held, also one it took off a stand) and shares it as dropped items; the other game deletes the loot of its own copy. A ghost second death of the
+  same enemy drops nothing.
+- **Broken objects** (pots, barrels, crates): the player who broke it shares its loot; the other game's own loot of
+  it is deleted.
+- **Chests:** the player who opens a chest gets its contents; for the partner the chest opens empty, near or far
+  (far: `SAVAGEWIND_COOP_CHESTFAR=0` leaves it closed). Spirit orbs, Korok seeds and key items are still given to
+  both, as is what a quest gives.
+- **Placed items** (a camp's bow or club leaning on a log): taken by one player, they are gone in the other world, also
+  when the partner is far away.
+- **Gone for good** (`SAVAGEWIND_COOP_GONE=0` turns this part off): placed enemies killed and barrels / boxes broken
+  are not there when the partner arrives (a kill the partner hears of is not sent back to them); a cleared camp's
+  chest is unlocked for a late partner without its scene playing again, and a partner at the same camp sees the
+  scene once.
+- Not one world yet (each player still gets their own): rupees and elemental arrows an enemy drops, arrows in a chest,
+  slots 2-5 of an enemy's equipment, two players opening the same chest at the same moment, and a chest opened while
+  the partner is in another area (a shrine, a loading screen).
+
 ## 0.4.1 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.1** (co-op protocol 115; it does not connect to

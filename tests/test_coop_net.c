@@ -602,6 +602,28 @@ static int events_main(void) {
       memcpy(&got,&g,sizeof g); assert(got.no==31 && got.pos[2]==g.pos[2]); }
     { CoopRevive r={COOP_REVIVE_EV_DOWNED,0,30,0,{-690.0f,172.5f,1600.0f}}, b;  // (103, REVIVE)
       assert(sizeof r==16 && coop_revive_ok(&r) && COOP_EV_REVIVE==39);
+      { CoopGone g={0}, b;  // (106, GONE)
+        strcpy(g.flag, "MainField_Barrel_2410385888");
+        assert(sizeof g==96 && coop_gone_ok(&g) && COOP_EV_GONE==46);
+        b=g; strcpy(b.flag, "MainField_"); assert(!coop_gone_ok(&b));
+        b=g; memcpy(b.flag, "Dungeon", 7); assert(!coop_gone_ok(&b));
+        b=g; b.flag[12]='/'; assert(!coop_gone_ok(&b));
+        b=g; b.flag[60]='x'; assert(!coop_gone_ok(&b));
+        b=g; memset(b.flag+10, 'a', 86); assert(!coop_gone_ok(&b)); }
+      { CoopEnemyWeapon w={0}, b;  // (107, WEAPONSYNC)
+        w.hash=2181188996u; w.slot=0; strcpy(w.name, "Weapon_Bow_004");
+        assert(sizeof w==44 && coop_enemy_weapon_ok(&w) && COOP_EV_ENEMY_WEAPON==47);
+        b=w; b.taken=1849283355u; assert(coop_enemy_weapon_ok(&b));  // (picked up a placed weapon)
+        b=w; memset(b.name, 0, sizeof b.name); assert(coop_enemy_weapon_ok(&b));  // (dropped)
+        b.taken=5; assert(!coop_enemy_weapon_ok(&b));
+        b=w; b.hash=0; assert(!coop_enemy_weapon_ok(&b));
+        b=w; b.slot=2; assert(!coop_enemy_weapon_ok(&b));
+        b=w; b.pad[1]=1; assert(!coop_enemy_weapon_ok(&b));
+        b=w; strcpy(b.name, "Weapon_"); assert(!coop_enemy_weapon_ok(&b));
+        b=w; memcpy(b.name, "Armor__", 7); assert(!coop_enemy_weapon_ok(&b));
+        b=w; b.name[9]='/'; assert(!coop_enemy_weapon_ok(&b));
+        b=w; b.name[20]='x'; assert(!coop_enemy_weapon_ok(&b));
+        b=w; memset(b.name+7, 'a', 25); assert(!coop_enemy_weapon_ok(&b)); }
       b=r; b.seconds=0; assert(!coop_revive_ok(&b));
       b=r; b.seconds=61; assert(!coop_revive_ok(&b));
       b=r; b.target=1; assert(!coop_revive_ok(&b));
@@ -761,7 +783,11 @@ static int events_main(void) {
              fl==(COOP_ENEMY_LOADED|COOP_ENEMY_POS|COOP_ENEMY_LOOK|COOP_ENEMY_LOOK_PARTNER|COOP_ENEMY_MTXPOS));  // (56: MTXPOS kept)
       // (protocol 55) run-time animal names pass (SPAWNANIMALS), other kinds do not
       assert(coop_net_remote_spawn_name(0x80000007u,name,sizeof name) && !strcmp(name,"Animal_Boar_A"));
-      assert(!coop_net_remote_spawn_name(0x80000008u,name,sizeof name)); }
+      assert(!coop_net_remote_spawn_name(0x80000008u,name,sizeof name));
+      // (NOTICE) the guest's "its copy noticed my Link" flag is kept
+      ep.seq=7; ep.e[0].flags=COOP_ENEMY_LOADED|COOP_ENEMY_NOTICED;
+      sendto(sender,(char *)&ep,sizeof ep,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
+      assert(coop_net_remote_enemy_flags(12346,&fl,&fage) && fl==(COOP_ENEMY_LOADED|COOP_ENEMY_NOTICED)); }
     // A restarted peer: its event ids start at 1 again.
     p.session=302; p.seq=1; deliver(sender,&target,&p,0);
     in.session=302; in.count=1; in.ack=0; in.e[0]=(CoopEvent){.id=1,.type=240,.len=0};
