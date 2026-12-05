@@ -2592,8 +2592,123 @@ static void coop_tags_draw(ImGuiIO &io, float scale) {
         dl->AddText(g_font, fs, ImVec2(bx + pad_x + icon_w, by + pad_y), IM_COL32(235, 255, 240, 255), lbl);
     }
 }
+// (114, PARTYHUD, issue #42) The partners' hearts and stamina: one row per partner at the left of the game image,
+// below the game's own hearts (coop/party.inc fills the rows; Options > Co-op "Party panel").
+extern "C" int coop_party_rows(CoopPartyRow *out, int max);
+// A heart like the HUD's: two round lobes and a point; r is half its width.
+static void coop_heart(ImDrawList *dl, float cx, float cy, float r, ImU32 col) {
+    dl->AddCircleFilled(ImVec2(cx - r * 0.5f, cy - r * 0.2f), r * 0.55f, col, 16);
+    dl->AddCircleFilled(ImVec2(cx + r * 0.5f, cy - r * 0.2f), r * 0.55f, col, 16);
+    dl->AddTriangleFilled(ImVec2(cx - r * 1.03f, cy - r * 0.05f), ImVec2(cx + r * 1.03f, cy - r * 0.05f),
+                          ImVec2(cx, cy + r * 0.95f), col);
+}
+static void coop_party_draw(ImGuiIO &io, float scale) {
+    CoopPartyRow rows[COOP_MAX_PLAYERS];
+    int n = coop_party_rows(rows, COOP_MAX_PLAYERS);
+    if (n <= 0 || !g_font) return;
+    static const ImU32 tint_rgb[COOP_TINT_COUNT] = {
+        IM_COL32(255, 255, 255, 255), IM_COL32(255, 120, 110, 255), IM_COL32(130, 170, 255, 255),
+        IM_COL32(130, 240, 140, 255), IM_COL32(255, 230, 100, 255), IM_COL32(205, 150, 255, 255),
+        IM_COL32(190, 190, 190, 255), IM_COL32(255, 255, 255, 255)};
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    float W = io.DisplaySize.x, H = io.DisplaySize.y;
+    float s = fmaxf(scale, 0.5f);
+    float fs = g_font->FontSize * s * 0.8f;
+    if (fs < 11) fs = 11;
+    // Looks like the game's own HUD (2026-12-05: a red bar was hard to read at a glance): the name in the tunic colour, one heart per heart in rows of 10 filled in quarters like the game's, extra
+    // (yellow) hearts after the red ones, and a green stamina wheel beside the name while it is not full (one ring per
+    // wheel, like the game's). Hearts blink when one heart or less is left; a downed partner shows empty hearts + "Down".
+    float pad = fs * 0.4f, hr = fs * 0.5f, step = fs * 1.2f;     // hr: heart "radius" (half width)
+    float box_w = pad * 2.0f + step * 10.0f;
+    float x = 24.0f * s, y = H * 0.30f;
+    int hrows_all = 0;
+    for (int i = 0; i < n; i++) {
+        float tot = fmaxf(rows[i].life, rows[i].life_max);
+        int nh = (int)ceilf(tot / 4.0f - 0.01f);
+        hrows_all += nh > 10 ? (nh + 9) / 10 : 1;
+    }
+    float total_h = n * (pad * 3.0f + fs) + hrows_all * step + n * pad;
+    if (y + total_h > H - 80.0f * s) y = fmaxf(8.0f, H - 80.0f * s - total_h);
+    double t = ImGui::GetTime();
+    for (int i = 0; i < n; i++) {
+        const CoopPartyRow &r = rows[i];
+        ImU32 tint = tint_rgb[r.tint >= 0 && r.tint < COOP_TINT_COUNT ? r.tint : 0];
+        float life = r.downed ? 0.0f : fmaxf(r.life, 0.0f), lmax = fmaxf(r.life_max, 4.0f);
+        int red_n = (int)ceilf(lmax / 4.0f - 0.01f);
+        int all_n = (int)ceilf(fmaxf(life, lmax) / 4.0f - 0.01f);
+        if (all_n > 40) all_n = 40;
+        int hrows = all_n > 10 ? (all_n + 9) / 10 : 1;
+        float row_h = pad * 3.0f + fs + hrows * step;
+        ImVec2 b0(x, y), b1(x + box_w, y + row_h);
+        dl->AddRectFilled(b0, b1, IM_COL32(10, 12, 16, 120), fs * 0.3f);
+        if (r.downed) dl->AddRect(b0, b1, IM_COL32(255, 90, 70, 230), fs * 0.3f, 0, fmaxf(1.0f, s));
+        // name (tunic colour), "Down" on the right when downed; the stamina wheel sits at the right end of this line
+        const char *down = tr("Down");
+        ImVec2 ds = g_font->CalcTextSizeA(fs, FLT_MAX, 0, down);
+        float name_r = x + box_w - pad - (r.downed ? ds.x + pad : fs * 1.6f);
+        dl->PushClipRect(ImVec2(x + pad, y), ImVec2(fmaxf(name_r, x + pad), y + row_h), true);
+        dl->AddText(g_font, fs, ImVec2(x + pad + 1, y + pad + 1), IM_COL32(0, 0, 0, 200), r.name);
+        dl->AddText(g_font, fs, ImVec2(x + pad, y + pad), tint, r.name);
+        dl->PopClipRect();
+        if (r.downed) {
+            dl->AddText(g_font, fs, ImVec2(x + box_w - pad - ds.x + 1, y + pad + 1), IM_COL32(0, 0, 0, 200), down);
+            dl->AddText(g_font, fs, ImVec2(x + box_w - pad - ds.x, y + pad), IM_COL32(255, 110, 90, 255), down);
+        } else if (r.stamina_max > 0 && r.stamina < r.stamina_max - 1.0f) {
+            // stamina wheel(s): ring k holds wheel k (1000 each), filling clockwise from the top like the game's
+            int wheels = (int)ceilf(r.stamina_max / 1000.0f - 0.01f);
+            if (wheels < 1) wheels = 1;
+            if (wheels > 3) wheels = 3;
+            float th = fmaxf(1.5f, fs * 0.11f), r0 = fs * 0.2f;   // (3 rings fit the name line)
+            ImVec2 c(x + box_w - pad - fs * 0.62f, y + pad + fs * 0.5f);
+            bool low = r.stamina < r.stamina_max * 0.25f;
+            for (int k = 0; k < wheels; k++) {
+                float rad = r0 + k * (th + 1.0f), cap = fminf(1000.0f, r.stamina_max - k * 1000.0f);
+                float f = cap > 0 ? fminf(fmaxf((r.stamina - k * 1000.0f) / cap, 0.0f), 1.0f) : 0.0f;
+                dl->PathArcTo(c, rad, 0.0f, 2.0f * IM_PI, 28);
+                dl->PathStroke(IM_COL32(20, 40, 25, 200), ImDrawFlags_Closed, th + 1.5f);
+                if (f > 0.0f) {
+                    float a0 = -IM_PI * 0.5f;
+                    dl->PathArcTo(c, rad, a0, a0 + 2.0f * IM_PI * f, 4 + (int)(24 * f));
+                    dl->PathStroke(low ? IM_COL32(240, 130, 50, 255) : IM_COL32(120, 235, 100, 255), 0, th);
+                }
+            }
+        }
+        // hearts, 10 per row: an outline, the empty heart, then the filled quarters (clockwise from the top right,
+        // so 3/4 of a heart misses its top-left quarter, as in the game)
+        bool blink = !r.downed && life <= 4.0f && life > 0.0f && fmod(t, 0.8) < 0.4;
+        float hy0 = y + pad * 2.0f + fs;
+        for (int h = 0; h < all_n; h++) {
+            float cx = x + pad + step * (h % 10) + step * 0.5f, cy = hy0 + step * (h / 10) + step * 0.45f;
+            bool extra = h >= red_n;
+            float q = fminf(fmaxf(life - h * 4.0f, 0.0f), 4.0f);
+            if (extra && q <= 0.0f) continue;
+            coop_heart(dl, cx, cy, hr + fmaxf(1.0f, s), IM_COL32(0, 0, 0, 170));
+            coop_heart(dl, cx, cy, hr, extra ? IM_COL32(90, 70, 20, 230) : IM_COL32(70, 30, 34, 230));
+            if (q <= 0.0f) continue;
+            ImU32 col = extra ? IM_COL32(255, 205, 50, 255) : blink ? IM_COL32(255, 150, 140, 255) : IM_COL32(235, 45, 55, 255);
+            int qn = (int)floorf(q + 0.01f);
+            if (qn >= 4) { coop_heart(dl, cx, cy, hr, col); continue; }
+            // (as rects that overlap: separate quarters left a dark seam between them; the split sits a little below
+            // the middle so the four quarters look alike)
+            float e = hr * 1.2f, my = cy + hr * 0.15f;
+            ImVec2 q0[3], q1[3];
+            int nq = 0;
+            if (qn == 1) q0[nq] = ImVec2(cx, my - e), q1[nq++] = ImVec2(cx + e, my);            // top right
+            else {
+                q0[nq] = ImVec2(cx, my - e), q1[nq++] = ImVec2(cx + e, my + e);                    // right half
+                if (qn == 3) q0[nq] = ImVec2(cx - e, my), q1[nq++] = ImVec2(cx + 1.0f, my + e);   // + bottom left
+            }
+            for (int k = 0; k < nq; k++) {
+                dl->PushClipRect(q0[k], q1[k], true);
+                coop_heart(dl, cx, cy, hr, col);
+                dl->PopClipRect();
+            }
+        }
+        y += row_h + pad;
+    }
+}
 static bool coop_tags_pending(void) {
-    return coop_name_tags(NULL, 0) > 0 || coop_revive_huds(NULL, 0) > 0 ||
+    return coop_name_tags(NULL, 0) > 0 || coop_revive_huds(NULL, 0) > 0 || coop_party_rows(NULL, 0) > 0 ||
            coop_partner_arrows(NULL, 0) > 0 || coop_rest_hud(NULL) || coop_voice_local_talking();
 }
 // ------------------------------------------------------------------ co-op map arrows (runtime/coop/mapmark.inc)
@@ -3807,7 +3922,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         bg->AddText(g_font, fs, ImVec2((io.DisplaySize.x - ts.x) * .5f, io.DisplaySize.y * .5f - ts.y * .5f),
                     IM_COL32(235, 235, 235, (int)(235 * tpa)), t);
     }
-    if (!open && !kbd && !sizes && !con) coop_tags_draw(io, scale);  // (first: under the other overlays)
+    if (!open && !kbd && !sizes && !con) coop_party_draw(io, scale), coop_tags_draw(io, scale);  // (first: under the other overlays)
     if (!open && !kbd && !sizes && !con) {
         coop_arrows_draw(io);  // (the other players on the map)
         if (const char *notice = coop_menu_dish_notice(true)) {

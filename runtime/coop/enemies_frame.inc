@@ -748,6 +748,24 @@ static void enemies_frame(Cpu *c) {
                         e->mine ? "we run it now" : "no longer following");
                 }
             }
+            // (STALNOXEYE, 2026-12-05, GitHub #35: Hyrule Castle's Lockup Stalnox was missing on the guest's screen
+            // and its Hylian Shield chest already there.) A Stalnox body's life mirrors its eye; while the eye is out
+            // (AS DamageNoEye) the game holds the body at life 1 and gives it the eye's life back on CatchEye. The
+            // runner counted each drop to 1 as its own damage (396 -> 1: "own damage 999" at the first eye-out), so
+            // the partner's following copy got life 0 long before the real death: it died there, and its DeadUp link
+            // made the chest. Life 1 with the eye out is "no change" here: the last real life is kept until the body
+            // has a life again (the eye's damage then counts) or dies (1 -> 0 counts the rest), and no life is written
+            // onto a copy whose eye is out. SAVAGEWIND_COOP_STALNOXEYE=0: off.
+            static int snx_c = -1;
+            bool snx_eyeout = false;
+            if (stalnox_body_name(e->name) && life == 1 && e->base > 1 && e->last > 1 &&
+                env_on("SAVAGEWIND_COOP_STALNOXEYE", &snx_c)) {
+                if (!e->snx_eyeout) LOG("[coop] enemy %s %u: its eye is out (life 1): its life %d is kept, no damage\n",
+                                        e->name, e->hash, e->last);
+                snx_eyeout = true;
+                life = e->last;
+            }
+            e->snx_eyeout = snx_eyeout;
             // (FARDEATH, enemies.inc fardead_add) the partner killed it far away; now set up here: it dies here too
             // (only while its flag is still set: a blood moon clears it and the enemy lives again)
             char fdflag[96];
@@ -1221,7 +1239,7 @@ static void enemies_frame(Cpu *c) {
                     // (STALSYNC2) Never swallow remote damage on a Stal body we run before STALHIT actually delivers it.
                     if (stalsync2_on() && remote > e->applied_remote) advance_applied = false;
                 }
-            } else if (settling || stal_body) {
+            } else if (settling || stal_body || snx_eyeout) {  // (STALNOXEYE: no life written while the eye is out)
                 if (stal_body) e->inject_ns = 0;
             } else if (life > target) {
                 // (2026-12-01) A Stal head the partner killed: a life write does not run the game's head death, so the
@@ -1285,13 +1303,14 @@ static void enemies_frame(Cpu *c) {
             if (remote > e->hitfx_remote) {
                 int hdmg = (int)(remote - e->hitfx_remote);
                 e->hitfx_remote = remote;
-                if (hitfx_on() && !e->animal && !settling && life > 0 && local_in_world() &&
+                // (issue #36) Allow hit sparks on lethal blows too (life <= 0 when prev_life > 0); keep flinch live-only.
+                if (hitfx_on() && !e->animal && !settling && (life > 0 || prev_life > 0) && local_in_world() &&
                     now - e->hitfx_ns > 120000000ull &&
-                    ((in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER))) || hitspark_on())) {
+                    ((life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER))) || hitspark_on())) {
                     // (2026-12-02: the sparks below need neither; a follower has no receiver while its AI is off)
                     // (STALKNOCK) not on a Stal body: the game's flinch reaction there (SmallDamage) took the place of
                     // the knock-apart hit injected just above in the same frame; the sparks and sound still play
-                    if (in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
+                    if (life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
                         !(stal_body_name(e->name) && stalknock_on()))
                         enemy_flinch(c, e->actor, hdmg > 0 ? hdmg : 1);
                     e->hitfx_ns = now;

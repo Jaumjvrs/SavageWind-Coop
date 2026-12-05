@@ -82,7 +82,11 @@ static void arrow_fly_send_stop(struct Arrow *r, const float pos[3]) {
     r->fly_stopped = true;
     CoopArrowFly e = {r->id, r->fly_area, r->type, COOP_ARROW_FLY_STOP, {0, 0},
                       {pos[0], pos[1], pos[2]}, {0, 0, 0}, 0.0f};
-    if (coop_arrow_fly_ok(&e)) coop_net_send_event(COOP_EV_ARROW_FLY, &e, sizeof e);
+    bool ok = coop_arrow_fly_ok(&e) && coop_net_send_event(COOP_EV_ARROW_FLY, &e, sizeof e);
+    static unsigned said;
+    if (said++ < 60)
+        LOG("[coop] arrows: fly stop %s (%x) at %.1f %.1f %.1f: %s\n", arrow_names[r->type], r->id, pos[0], pos[1],
+            pos[2], ok ? "sent" : "NOT sent");
 }
 // ---- enemy arrows (2026-11-15, protocol 50, hits on the partner). In the game that runs an enemy, the
 // other player is the avatar; an enemy that aims at it (enemies.inc, threat score) shoots arrows that exist only in
@@ -414,19 +418,40 @@ static void arrows_ev(Cpu *c, const CoopAreaFx *e) {
 #define ARROW_FLY_KEEP_NS 20000000000ull
 #define ARROW_FLY_PARK_DROP 40.0f
 #define ARROW_FLY_RANGE_M 250.0f
+// (2026-12-05, GitHub #36 "arrows are invisible to the other player") The copy was only seen during its flight (well
+// under a second) and vanished where the arrow hit. Now it stays where the shooter's arrow stopped, pointing the way it
+// flew, for ARROW_FLY_STUCK_NS, as a real arrow stays stuck (not bomb / ancient arrows: they burst or vanish).
+// SAVAGEWIND_COOP_ARROWSTUCK=0: the old way.
+#define ARROW_FLY_STUCK_NS 6000000000ull
+static int arrow_stuck_c = -1;
+static bool arrow_stuck_on(int kind) {
+    return kind != 1 && kind != 2 && env_on("SAVAGEWIND_COOP_ARROWSTUCK", &arrow_stuck_c);
+}
 static const char *const arrow_fly_pup_names[COOP_ARROW_TYPES] = {
     "Dm_CoopW_NormalArrow", "Dm_CoopW_BombArrow_A", "Dm_CoopW_AncientArrow",
     "Dm_CoopW_FireArrow",   "Dm_CoopW_IceArrow",    "Dm_CoopW_ElectricArrow",
 };
 static struct ArrowFlySlot {
     struct Pup p;
-    bool active, has_stop, shown;
+    bool active, has_stop, shown, stuck;
     int origin;
     uint32_t id, area;
     uint8_t kind;
     float pos[3], vel[3], gravity, stop_pos[3];
-    uint64_t born_ns, last_ns, stop_ns, used_ns;
+    uint64_t born_ns, last_ns, stop_ns, used_ns, stuck_ns;
 } arrow_fly[ARROW_FLY_MAX];
+static void arrow_fly_stick(struct ArrowFlySlot *s, const float at[3], uint64_t now) {
+    if (!arrow_stuck_on(s->kind)) {
+        s->active = false;
+        return;
+    }
+    s->stuck = true, s->has_stop = false, s->stuck_ns = now;
+    memcpy(s->pos, at, 12);
+    static unsigned stuck_said;
+    if (stuck_said++ < 60)
+        LOG("[coop] arrows: %s (%x) stuck at %.1f %.1f %.1f (shown for %.0f s)\n", arrow_fly_pup_names[s->kind], s->id,
+            at[0], at[1], at[2], ARROW_FLY_STUCK_NS / 1e9);
+}
 
 static void arrow_fly_reset(void) {
     memset(arrows, 0, sizeof arrows);
@@ -469,7 +494,7 @@ static void arrow_fly_ev(const uint8_t *data, int len) {
             float dx = e.pos[0] - s->pos[0], dy = e.pos[1] - s->pos[1], dz = e.pos[2] - s->pos[2];
             float along = vl > 1e-3f ? (dx * s->vel[0] + dy * s->vel[1] + dz * s->vel[2]) / vl : 0.0f;
             if (along <= 0.5f) {
-                s->active = false;
+                arrow_fly_stick(s, e.pos, now);
             } else {
                 // Short-range shot where SHOT and STOP arrived together / early: let the visual finish reaching stop_pos.
                 s->has_stop = true;
@@ -498,7 +523,7 @@ static void arrow_fly_ev(const uint8_t *data, int len) {
             if (arrow_fly[i].born_ns < arrow_fly[pick].born_ns) pick = i;
     }
     struct ArrowFlySlot *s = &arrow_fly[pick];
-    s->active = true, s->has_stop = false, s->shown = false;
+    s->active = true, s->has_stop = false, s->shown = false, s->stuck = false;
     s->origin = origin, s->id = e.id, s->area = e.area, s->kind = e.kind;
     memcpy(s->pos, e.pos, 12);
     memcpy(s->vel, e.vel, 12);
@@ -526,8 +551,13 @@ static void arrow_fly_frame(Cpu *c) {
         struct ArrowFlySlot *s = &arrow_fly[i];
         if (s->p.actor && !pup_alive(&s->p)) s->p.actor = 0, s->p.name[0] = 0, s->shown = false;
         if (!on) s->active = false;
-        if (s->active) {
-            if (!here || s->area != here || now - s->born_ns > ARROW_FLY_MAX_NS ||
+        if (s->active && s->stuck) {
+            if (!here || s->area != here || now - s->stuck_ns > ARROW_FLY_STUCK_NS || dist3(s->pos, me) > ARROW_FLY_RANGE_M)
+                s->active = s->stuck = false;
+        } else if (s->active) {
+            if (s->has_stop && now - s->stop_ns > ARROW_FLY_STOP_CAP_NS && here && s->area == here) {
+                arrow_fly_stick(s, s->stop_pos, now);
+            } else if (!here || s->area != here || now - s->born_ns > ARROW_FLY_MAX_NS ||
                 dist3(s->pos, me) > ARROW_FLY_RANGE_M || (s->has_stop && now - s->stop_ns > ARROW_FLY_STOP_CAP_NS)) {
                 s->active = false;
             } else {
@@ -541,7 +571,7 @@ static void arrow_fly_frame(Cpu *c) {
                 if (s->has_stop) {
                     float dx = s->stop_pos[0] - s->pos[0], dy = s->stop_pos[1] - s->pos[1],
                           dz = s->stop_pos[2] - s->pos[2];
-                    if (dx * s->vel[0] + dy * s->vel[1] + dz * s->vel[2] <= 0.0f) s->active = false;
+                    if (dx * s->vel[0] + dy * s->vel[1] + dz * s->vel[2] <= 0.0f) arrow_fly_stick(s, s->stop_pos, now);
                 }
             }
         }

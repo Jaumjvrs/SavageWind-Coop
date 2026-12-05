@@ -43,6 +43,7 @@ size_t settings_report_redact(unsigned char *data, size_t size) {
 
 Settings g_settings = {
     .coop_names = 1,
+    .coop_party_hud = 1,
     .coop_sharemarks = 2,
     .coop_enemyhp = 0,
     .coop_revive = 0,
@@ -850,6 +851,7 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_host")) snprintf(g_settings.coop_host, sizeof g_settings.coop_host, "%s", val);
         else if (!strcmp(key, "coop_code")) snprintf(g_settings.coop_code, sizeof g_settings.coop_code, "%s", val);
         else if (!strcmp(key, "coop_names")) g_settings.coop_names = atoi(val) != 0;
+        else if (!strcmp(key, "coop_party_hud")) g_settings.coop_party_hud = atoi(val) != 0;
         // (2026-11-27: the default became All; the old key held Pins only for most players, so it is read once as
         // Off or All, and the setting is saved under coop_marks from now on)
         else if (!strcmp(key, "coop_sharemarks")) g_settings.coop_sharemarks = atoi(val) == 0 ? 0 : 2;
@@ -1229,6 +1231,7 @@ bool settings_save_to(const char *path) {
     if (g_settings.coop_host[0]) fprintf(f, "coop_host = %s\n", g_settings.coop_host);
     if (g_settings.coop_code[0]) fprintf(f, "coop_code = %s\n", g_settings.coop_code);
     fprintf(f, "coop_names = %d\n", g_settings.coop_names ? 1 : 0);
+    fprintf(f, "coop_party_hud = %d\n", g_settings.coop_party_hud ? 1 : 0);
     fprintf(f, "coop_tint = %d\n", g_settings.coop_tint);
     fprintf(f, "coop_marks = %d\n", g_settings.coop_sharemarks);
     fprintf(f, "coop_enemyhp = %d\n", g_settings.coop_enemyhp);

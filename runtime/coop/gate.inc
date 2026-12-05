@@ -235,6 +235,7 @@ static void sharedinv_ev(const uint8_t *data, int len, int origin);
 static void rest_ev(const uint8_t *data, int len, int origin);  // (107, REST: rest.inc)
 static void korok_ev(const uint8_t *data, int len, int origin);  // (110, KOROKAPPEAR: korok.inc)
 static void bullet_ev(const uint8_t *data, int len, int origin);  // (113, BULLETTIME: bullet.inc)
+static void party_ev(const uint8_t *data, int len, int origin);  // (114, PARTYHUD: party.inc)
 static void arrow_fly_ev(const uint8_t *data, int len);  // (COOP_EV_ARROW_FLY 22: arrows.inc)
 static void chest_shut_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CHEST_SHUT 23: below)
 static void gate_frame(Cpu *c, uint64_t now);
@@ -718,7 +719,12 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                             !strncmp(w.flag, "MapTower_", 9) || !strncmp(w.flag, "Location_MapTower", 17) ||
                             !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag));
         bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
-        float eff_radius = enemy_chest && share_radius() < 120.0f ? 120.0f : share_radius();
+        // (2026-12-05, GitHub #38: a partner did not get a Korok found together) Korok puzzles are spread out (balloons,
+        // races, high rocks): a Korok counts for partners within 120 m, as an enemy camp's chest does.
+        // SAVAGEWIND_COOP_KOROKRADIUS=0: the normal radius.
+        static int kr_c = -1;
+        bool korok = strstr(w.flag, "_Npc_HiddenKorok") != NULL && env_on("SAVAGEWIND_COOP_KOROKRADIUS", &kr_c);
+        float eff_radius = (enemy_chest || korok) && share_radius() < 120.0f ? 120.0f : share_radius();
         peer_world_taken = local_in_world() &&
                            (global_prog || (same_area && (dist_check < eff_radius || whole_shrine || whole_beast || whole_castle)));
         if (!peer_world_taken) {
@@ -917,6 +923,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_BULLET) {
         bullet_ev(data, len, origin);
+        return;
+    }
+    if (type == COOP_EV_VITALS) {
+        party_ev(data, len, origin);
         return;
     }
     if (type == COOP_EV_WILD_POLL || type == COOP_EV_WILD_ROSTER) {
@@ -1300,9 +1310,43 @@ static void world_frame(Cpu *c) {
             session_korok_max = kn;
     }
     // Pouch: what came in since the last look (only counted while an acquisition is open).
+    // (GAINBUF, issue #40, from PR 61 by ryanharbaoui24-svg) A gain seen while no acquisition is open is kept for 1 s:
+    // a ground weapon can reach the pouch one look before its flag turns on and opens the acquisition, which then had
+    // no item. (Items a partner's share gave us are already in the "before" snapshot: never a gain here.)
+    // SAVAGEWIND_COOP_GAINBUF=0: off.
+    static int gainbuf_c = -1;
+    bool gainbuf = env_on("SAVAGEWIND_COOP_GAINBUF", &gainbuf_c);
+    static struct { char name[64]; int32_t count; uint64_t at_ns; } recent_gains[8];
+    static int recent_next;
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
     chest_mine_pouch(now, cur, cn);
+    if (cn >= 0 && pouch_prev_n >= 0 && !acq.open && gainbuf) {
+        for (int i = 0; i < cn; i++) {
+            int32_t before = 0;
+            for (int j = 0; j < pouch_prev_n; j++)
+                if (!strcmp(pouch_prev[j].name, cur[i].name)) before = pouch_prev[j].count;
+            if (cur[i].count <= before || !strncmp(cur[i].name, "Item_Cook_", 10)) continue;
+            snprintf(recent_gains[recent_next].name, sizeof recent_gains[recent_next].name, "%s", cur[i].name);
+            recent_gains[recent_next].count = cur[i].count - before;
+            recent_gains[recent_next].at_ns = now;
+            recent_next = (recent_next + 1) % 8;
+        }
+    }
+    if (acq.open && acq.n == 0 && !acq.early && gainbuf) {
+        for (int i = 0; i < 8; i++) {
+            if (!recent_gains[i].at_ns || now - recent_gains[i].at_ns > 1000000000ull || recent_gains[i].count <= 0)
+                continue;
+            if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
+                snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", recent_gains[i].name);
+                acq.items[acq.n++].count = recent_gains[i].count;
+                acq.last_item_ns = now;
+                LOG("[coop] share: %s x%d came in just before the flag (kept 1 s): counted\n", recent_gains[i].name,
+                    recent_gains[i].count);
+            }
+            recent_gains[i].at_ns = 0;
+        }
+    }
     if (cn >= 0 && pouch_prev_n >= 0 && acq.open) {
         for (int i = 0; i < cn; i++) {
             int32_t before = 0;
@@ -1333,8 +1377,17 @@ static void world_frame(Cpu *c) {
     if (cn >= 0 && (acq.open || !scene_recent || pouch_prev_n < 0))
         memcpy(pouch_prev, cur, sizeof *cur * (size_t)cn), pouch_prev_n = cn;
     bool quiet = now - event_end_ns > ACQ_SETTLE_NS;
+    // (2026-12-05, GitHub #40: ground weapons reached the partner seconds to a minute late) A placed item picked up
+    // from the ground (a hashid, not a chest) brings its item in the same frame as its flag: send it 0.3 s after its
+    // last item instead of waiting for a quiet second with no scene (the pick-up pop-up and menus count as scenes,
+    // which held it up to the 40 s cap). SAVAGEWIND_COOP_FASTPICKUP=0: the old wait.
+    static int fastpick_c = -1;
+    bool placed_pick = acq.open && acq.w.hashid && !strstr(acq.w.flag, "_TBox_");
     if (acq.open && acq.early && acq.last_item_ns && now - acq.last_item_ns >= 200000000ull)
         acq_send();  // (our chest's item: at the pop-up, not after the scene)
+    else if (placed_pick && acq.last_item_ns && now - acq.last_item_ns >= 300000000ull &&
+             env_on("SAVAGEWIND_COOP_FASTPICKUP", &fastpick_c))
+        acq_send();
     else if (acq.open && quiet &&
         (now - acq.opened_ns > ACQ_WAIT_NS || (acq.last_item_ns && now - acq.last_item_ns > ACQ_SETTLE_NS)))
         acq_send();

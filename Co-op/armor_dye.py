@@ -14,9 +14,17 @@ same dye data the game's dyeable armors carry, built from the player's OWN game 
 Both files are patched in place, never rewritten from scratch: new data is inserted at the end of the CPU section
 (section 0 of the relocation table), the GPU data after it moves by a multiple of 0x1000 (every relocated pointer into
 it moves with it), and the new pointers are added to the relocation table (_RLT) next to the file's own entries.
-Nothing here is shipped: build_overlay.py runs it on the player's PC. `python armor_dye.py <romfs> <out dir>` builds
-the two files alone (a test)."""
+(2026-12-05 all-dye) The same for EVERY armor model without material animations (amiibo/DLC sets, Champion's Tunic,
+masks...) and the character looks' copies: per part (the model's FMDL named *_Head/_Upper/_Lower) the albedo with the
+most cloth gets the animation; the cloth is found per texture (cloth_band: the dominant band of saturated, non-warm
+hues; skin, leather, wood, gold and greys are never cloth; a texture under MIN_COVER or mostly skin is left alone).
+Armor_210 and its look copies keep the green-only Twilight detector (byte-identical output).
+
+Nothing here is shipped: build_overlay.py runs it on the player's PC. `python armor_dye.py <romfs> <out dir>
+[Armor_NNN ...]` builds the files alone (a test)."""
+import math
 import os
+import re
 import struct
 from array import array
 
@@ -327,29 +335,141 @@ def _to565(r, g, b):
     return (min(31, int(r * 31 / 255 + 0.5)) << 11) | (min(63, int(g * 63 / 255 + 0.5)) << 5) | min(31, int(b * 31 / 255 + 0.5))
 
 
-def cloth_weight(r, g, b):
-    """0..1: how much an sRGB colour is the green cloth (hue ~70-170 degrees, some saturation)."""
+def _hsv(r, g, b):
+    """(hue degrees, saturation 0..1, value 0..1) of an sRGB colour (0..255); hue -1 for greys."""
     mx, mn = max(r, g, b), min(r, g, b)
-    if mx < 6 or mx == mn:
-        return 0.0
-    sat = (mx - mn) / mx
+    if mx == mn:
+        return -1.0, 0.0, mx / 255.0
     if mx == r:
         hue = 60.0 * (((g - b) / (mx - mn)) % 6)
     elif mx == g:
         hue = 60.0 * ((b - r) / (mx - mn) + 2)
     else:
         hue = 60.0 * ((r - g) / (mx - mn) + 4)
+    return hue, (mx - mn) / mx, mx / 255.0
+
+
+def cloth_weight(r, g, b):
+    """0..1: how much an sRGB colour is the green cloth (hue ~70-170 degrees, some saturation). The Twilight set's
+    own detector (2026-12-04, confirmed by the user): kept as it is for Armor_210 and its look copies."""
+    mx = max(r, g, b)
+    if mx < 6 or mx == min(r, g, b):
+        return 0.0
+    hue, sat, _v = _hsv(r, g, b)
     hw = min(1.0, max(0.0, (hue - 62) / 18), max(0.0, (178 - hue) / 18))
     sw = min(1.0, max(0.0, (sat - 0.08) / 0.12))
     return hw * sw
+
+
+# (2026-12-05 all-dye) Any armor's cloth, found per albedo: the dominant band of saturated hues. Warm hues (skin,
+# leather, wood, brass, gold, blond hair) are never cloth; greys/whites/metal (low saturation) and near-black neither.
+# A texture whose best band covers less than MIN_COVER of its colours has no clear cloth and is left alone.
+WARM = (12.0, 58.0)
+MIN_SAT, MIN_VAL = 0.18, 0.06
+MIN_COVER = 0.22
+
+
+def _warm_dist(h):
+    """Degrees from h to the warm band (0 inside it)."""
+    lo, hi = WARM
+    if lo <= h <= hi:
+        return 0.0
+    return min(abs((h - lo + 180) % 360 - 180), abs((h - hi + 180) % 360 - 180))
+
+
+def _leather(h, s, v):
+    """Dark, dull reds and browns (leather, wood): never cloth."""
+    return (h >= 335 or h < 12) and s * v < 0.2
+
+
+def _skin(h, s, v):
+    return 10 <= h <= 40 and 0.2 <= s <= 0.65 and v >= 0.45
+
+
+MAX_SKIN = 0.35  # (a texture with more bright skin colour than this is a face: Fierce Deity's head)
+
+
+def _endpoint_counts(data):
+    """{rgb565 colour: count} of the BC1 endpoint colours (two per 4x4 block): the texture's colours by area."""
+    from collections import Counter
+    words = array('H', bytes(data[:len(data) // 8 * 8]))
+    cnt = Counter(words[0::4])
+    cnt.update(words[1::4])
+    return cnt, len(words) // 2
+
+
+def cloth_band(data):
+    """The cloth of a BC1 albedo: {'hue', 'half', 'cover'} (the dominant non-warm saturated hue band and the share of
+    the texture's colours in it), or None when no band holds MIN_COVER."""
+    cnt, total = _endpoint_counts(data)
+    if not total:
+        return None
+    hist = [0.0] * 36
+    skin = 0
+    for c, n in cnt.items():
+        h, s, v = _hsv(*_rgb565(c))
+        if h >= 0 and _skin(h, s, v):
+            skin += n
+        if h >= 0 and s >= MIN_SAT and v >= MIN_VAL and not _leather(h, s, v):
+            hist[int(h // 10) % 36] += n
+    if skin > MAX_SKIN * total:
+        return None
+    best = None
+    for b in range(36):
+        window = [((b + k) % 36, hist[(b + k) % 36]) for k in range(-2, 3)]
+        s = sum(n for _i, n in window)
+        if not s:
+            continue
+        # circular mean of the window's bins
+        x = sum(n * math.cos(math.radians(i * 10 + 5)) for i, n in window)
+        y = sum(n * math.sin(math.radians(i * 10 + 5)) for i, n in window)
+        centre = math.degrees(math.atan2(y, x)) % 360
+        if _warm_dist(centre) < 4:
+            continue
+        if best is None or s > best[0]:
+            best = (s, centre, b)
+    if best is None or best[0] / total < MIN_COVER:
+        return None
+    s, centre, b = best
+    peak = max(hist[(b + k) % 36] for k in range(-2, 3))
+    half = 20.0
+    for k in range(1, 6):  # (out to +-50 degrees while the neighbours still hold some of the cloth)
+        for i in ((int(centre // 10) + k) % 36, (int(centre // 10) - k) % 36):
+            if hist[i] >= 0.12 * peak:
+                half = max(half, abs(((i * 10 + 5) - centre + 180) % 360 - 180) + 5)
+    return {'hue': centre, 'half': min(half, 50.0), 'cover': s / total}
+
+
+def band_weight_fn(band):
+    """The 0..1 cloth weight of an sRGB colour for a band from cloth_band ('legacy': the Twilight detector)."""
+    if band == 'legacy':
+        return cloth_weight
+    hue0, half = band['hue'], band['half']
+    red_band = hue0 >= 335 or hue0 < 12
+
+    def w(r, g, b):
+        h, s, v = _hsv(r, g, b)
+        if h < 0:
+            return 0.0
+        dh = abs((h - hue0 + 180) % 360 - 180)
+        hw = min(1.0, max(0.0, (half + 12 - dh) / 12))
+        if not hw:
+            return 0.0
+        hw *= min(1.0, _warm_dist(h) / 6)
+        if not red_band and _leather(h, s, v):  # (a red cloth's own dark shading stays in)
+            return 0.0
+        sw = min(1.0, max(0.0, (s - 0.10) / 0.10))
+        vw = min(1.0, max(0.0, (v - 0.03) / 0.05))
+        return hw * sw * vw
+    return w
 
 
 def _lum(lr, lg, lb):
     return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
 
 
-def recolour_plan(data):
-    """The cloth's mean luminance in a BC1 image (endpoint colours weighted by cloth_weight), or None."""
+def recolour_plan(data, weight=cloth_weight):
+    """(The cloth's mean luminance in a BC1 image (endpoint colours weighted by weight), its share), or None."""
     words = array('H', bytes(data[:len(data) // 8 * 8]))
     acc = wsum = 0.0
     cache = {}
@@ -358,13 +478,13 @@ def recolour_plan(data):
             v = cache.get(c)
             if v is None:
                 r, g, b = _rgb565(c)
-                v = cache[c] = (cloth_weight(r, g, b), _lum(_srgb_to_lin(r), _srgb_to_lin(g), _srgb_to_lin(b)))
+                v = cache[c] = (weight(r, g, b), _lum(_srgb_to_lin(r), _srgb_to_lin(g), _srgb_to_lin(b)))
             acc += v[0] * v[1]
             wsum += v[0]
     return (acc / wsum, wsum / max(1, len(words) // 2)) if wsum else None
 
 
-def recolour_bc1(data, stain, cloth_lum):
+def recolour_bc1(data, stain, cloth_lum, weight=cloth_weight):
     """A copy of BC1 data (any swizzle: blocks stay whole) with the cloth recoloured to StainColor stain."""
     words = array('H', bytes(data[:len(data) // 8 * 8]))
     target = DYE_LINEAR[stain]
@@ -374,7 +494,7 @@ def recolour_bc1(data, stain, cloth_lum):
         v = lut.get(c)
         if v is None:
             r, g, b = _rgb565(c)
-            w = cloth_weight(r, g, b)
+            w = weight(r, g, b)
             if w <= 0:
                 v = c
             else:
@@ -503,9 +623,8 @@ def patch_bntx(bn, new_textures):
     return bytes(_finish(out, secs, entries, blob.ptrs, ptrs))
 
 
-def patch_tex(raw_tex, armor, parts):
-    """The .Tex file with each part's albedo dyed 1..15 (parts: [(part, albedo)])."""
-    d = bytearray(raw_tex)
+def _tex_bntx(d):
+    """(relocation data, embedded-file entry, BNTX offset, size, BNTX bytes, {texture name: BRTI offset})."""
     secs, entries, ptrs = rlt_read(d)
     if _u16(d, 0xc8) != 1 or 0x98 not in ptrs:
         raise ValueError('.Tex: not one embedded file')
@@ -514,32 +633,50 @@ def patch_tex(raw_tex, armor, parts):
     bn = bytes(d[off:off + size])
     if bn[:4] != b'BNTX' or _u32(bn, 0x1c) != size:
         raise ValueError('.Tex: no BNTX')
-    bsecs, _e, _p = rlt_read(bn)
     count, arr = _u32(bn, 0x24), _u64(bn, 0x28)
     found = {}
     for i in range(count):
         b = _u64(bn, arr + i * 8)
         found[_string(bn, _u64(bn, b + 0x60)).decode('ascii')] = b
-    new, report = [], []
-    for part, alb in parts:
-        b = found.get(alb)
-        if b is None or _u32(bn, b + 0x1c) not in (0x1a01, 0x1a06):
-            raise ValueError(f'{alb}: not a BC1 texture')
-        if any(f'{alb}.{k}' in found for k in range(1, 16)):
-            raise ValueError(f'{alb}: already has dye textures')
-        m0, isz = _u64(bn, _u64(bn, b + 0x70)), _u32(bn, b + 0x50)
-        image = bn[m0:m0 + isz]
-        plan = recolour_plan(image)
+    return (secs, entries, ptrs), ext, off, size, bn, found
+
+
+def _bc1_image(bn, found, alb):
+    """The mip-0 BC1 data of texture alb, or None (absent, not BC1, or already has dye copies)."""
+    b = found.get(alb)
+    if b is None or _u32(bn, b + 0x1c) not in (0x1a01, 0x1a06):
+        return None
+    if any(f'{alb}.{k}' in found for k in range(1, 16)):
+        return None
+    m0, isz = _u64(bn, _u64(bn, b + 0x70)), _u32(bn, b + 0x50)
+    return bn[m0:m0 + isz]
+
+
+def patch_tex(raw_tex, armor, parts):
+    """The .Tex file with each albedo dyed 1..15. parts: [(albedo, band)] (band from cloth_band, or 'legacy' for
+    the Twilight detector); an albedo listed twice is done once."""
+    d = bytearray(raw_tex)
+    (secs, entries, ptrs), ext, off, size, bn, found = _tex_bntx(d)
+    new, report, seen = [], [], set()
+    for alb, band in parts:
+        if alb in seen:
+            continue
+        seen.add(alb)
+        image = _bc1_image(bn, found, alb)
+        if image is None:
+            raise ValueError(f'{alb}: not a BC1 texture, or already dyed')
+        weight = band_weight_fn(band)
+        plan = recolour_plan(image, weight)
         if plan is None:
             raise ValueError(f'{alb}: no cloth colour found')
-        report.append(f'{alb}: cloth {plan[1] * 100:.0f}% of the colours')
+        report.append(f'{alb}: cloth {plan[1] * 100:.0f}%' +
+                      ('' if band == 'legacy' else f' (hue {band["hue"]:.0f}+-{band["half"]:.0f})'))
         for k in range(1, 16):
-            new.append((alb, f'{alb}.{k}', recolour_bc1(image, k, plan[0])))
+            new.append((alb, f'{alb}.{k}', recolour_bc1(image, k, plan[0], weight)))
     nbn = patch_bntx(bn, new)
     if off + size > secs[-1][1] + secs[-1][2] or d[off + size:_u32(d, 0x18)].count(0) != _u32(d, 0x18) - off - size:
         raise ValueError('.Tex: data after the BNTX')
-    gpu_at = off  # (the BNTX is the last section: everything after it is the RLT)
-    out = bytearray(d[:off]) + nbn
+    out = bytearray(d[:off]) + nbn  # (the BNTX is the last section: everything after it is the RLT)
     out += bytes(_align(len(out), 0x1000) - len(out))
     for sec in secs:
         if sec[1] == off:
@@ -560,9 +697,102 @@ def _blocks_fix_to(d, first, end):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# (2026-12-05 all-dye) Which albedo of which part is cloth, for any armor model
 
-def build(model_path, tex_path, out_dir, armor=ARMOR, log=print):
-    """Write <out_dir>/Model/<armor>.sbfres and .Tex.sbfres with the dye data. Returns the written paths."""
+PART_RE = re.compile(r'_(Head|Upper|Lower)(?:_|$)')
+NOT_CLOTH = re.compile(r'^Link_|Hair|Skin|Eye|Face|Emm|Glass', re.I)
+
+
+def model_parts(d, ptrs):
+    """{part: [(material name, [texture names])]} from each FMDL (+0x40 material array of 0xb8-byte FMATs, count
+    u16 +0x6c) whose name ends in _Head/_Upper/_Lower (or has it before another suffix)."""
+    out = {}
+    i = d.find(b'FMDL')
+    while i >= 0:
+        if i + 0x10 in ptrs and i + 0x40 in ptrs:
+            name = (_string(d, _u64(d, i + 0x10)) or b'').decode('ascii', 'replace')
+            m = PART_RE.search(name)
+            arr, n = _u64(d, i + 0x40), _u16(d, i + 0x6c)
+            if m and 0 < n < 64 and d[arr:arr + 4] == b'FMAT':
+                for k in range(n):
+                    f = arr + k * 0xb8
+                    if d[f:f + 4] != b'FMAT' or f + 0x10 not in ptrs:
+                        break
+                    mname = _string(d, _u64(d, f + 0x10))
+                    texs = []
+                    tarr = _u64(d, f + 0x38) if f + 0x38 in ptrs else 0
+                    for t in range(32):
+                        if not tarr or tarr + t * 8 not in ptrs:
+                            break
+                        s = _string(d, _u64(d, tarr + t * 8))
+                        if s is None:
+                            break
+                        texs.append(s.decode('ascii', 'replace'))
+                    if mname:
+                        out.setdefault(m.group(1), []).append((mname.decode('ascii', 'replace'), texs))
+        i = d.find(b'FMDL', i + 4)
+    return out
+
+
+def is_legacy(armor):
+    """The Twilight set and its look copies (Armor_210, Coop<tag>_210) keep the green-only detector."""
+    return re.match(r'^(Armor|Coop[A-Z]+)_210$', armor) is not None
+
+
+def plan_anims(model, tex, armor, ptrs=None):
+    """[(part, albedo, [materials], band)] for every part with clear cloth (the albedo with the most cloth texels of
+    the part's materials' first textures), plus a list of skip notes."""
+    if ptrs is None:
+        ptrs = rlt_read(model)[2]
+    legacy = is_legacy(armor)
+    if legacy:  # (as 2026-12-04: the <armor>_<part>_Alb albedos, cloth or not)
+        return [(p, a, m, 'legacy') for p, a, m in anims_for(model, ptrs, armor)], []
+    _r, _e, _o, _s, bn, found = _tex_bntx(bytearray(tex))
+    out, notes = [], []
+    for part, mats in sorted(model_parts(model, ptrs).items()):
+        best = None
+        for alb in sorted({t[0] for _m, t in mats if t}):
+            if not alb.endswith('_Alb') or '.' in alb or NOT_CLOTH.search(alb[len(armor):] if alb.startswith(armor)
+                                                                         else alb):
+                continue
+            image = _bc1_image(bn, found, alb)
+            if image is None:
+                continue
+            band = cloth_band(image)
+            if band is None:
+                notes.append(f'{alb}: no clear cloth')
+                continue
+            score = band['cover'] * len(image)
+            if best is None or score > best[0]:
+                best = (score, alb, band)
+        if best:
+            users = sorted({m for m, t in mats if t and t[0] == best[1]})
+            out.append((part, best[1], users, best[2]))
+    return sorted(out), notes
+
+
+def has_dye_anims(model):
+    """True when the (decompressed) model already has material animations (the game's dyeable armors)."""
+    return model[:4] == b'FRES' and (_u16(model, 0xc0) != 0 or _u64(model, 0x48) != 0)
+
+
+def dye_parts(model):
+    """The parts (Head/Upper/Lower) a model's material animations dye (by name: <part>_ftp / ..._<part>_..._fsp)."""
+    out = set()
+    n, arr = _u16(model, 0xc0), _u64(model, 0x48)
+    for k in range(min(n, 64)):
+        s = _string(model, _u64(model, arr + k * 0x78 + 0x10))
+        m = re.search(r'(?:^|_)(Head|Upper|Lower)_', (s or b'').decode('ascii', 'replace'))
+        if m:
+            out.add(m.group(1))
+    return sorted(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+
+def build(model_path, tex_path, out_dir, armor=ARMOR, log=print, info=None):
+    """Write <out_dir>/Model/<armor>.sbfres and .Tex.sbfres with the dye data. Returns the written paths; info (a
+    dict) gets 'parts': the parts that got dye animations. Raises ValueError when there is nothing to dye."""
     import oead
 
     def read(p):
@@ -572,27 +802,41 @@ def build(model_path, tex_path, out_dir, armor=ARMOR, log=print):
         return raw, 0
 
     model, malign = read(model_path)
+    if has_dye_anims(model):
+        if info is not None:
+            info['parts'] = dye_parts(model)
+        raise ValueError('the model already has material animations')
     tex, talign = read(tex_path)
     _s, _e, ptrs = rlt_read(model)
-    anims = anims_for(model, ptrs, armor)
+    anims, notes = plan_anims(model, tex, armor, ptrs)
     if not anims:
-        raise ValueError(f'{armor}: no material uses a part albedo')
-    new_model = patch_model(model, anims)
-    new_tex, report = patch_tex(tex, armor, [(p, a) for p, a, _m in anims])
+        raise ValueError(f'{armor}: no cloth found' + (f' ({"; ".join(notes)})' if notes else ''))
+    new_model = patch_model(model, [(p, a, m) for p, a, m, _b in anims])
+    new_tex, report = patch_tex(tex, armor, [(a, b) for _p, a, _m, b in anims])
     os.makedirs(os.path.join(out_dir, 'Model'), exist_ok=True)
     paths = []
     for name, data, align in ((f'{armor}.sbfres', new_model, malign), (f'{armor}.Tex.sbfres', new_tex, talign)):
         p = os.path.join(out_dir, 'Model', name)
         tmp = p + '.tmp'
         with open(tmp, 'wb') as f:
-            f.write(bytes(oead.yaz0.compress(data, data_alignment=align or 0x1000, level=6)))
+            f.write(bytes(oead.yaz0.compress(data, data_alignment=align or 0x1000, level=COMPRESS_LEVEL)))
         os.replace(tmp, p)
         paths.append(p)
-    log(f'dye: {armor}: ' + '; '.join(f'{p}_ftp on {", ".join(m)}' for p, _a, m in anims) + ' | ' + '; '.join(report))
+    if info is not None:
+        info['parts'] = sorted({p for p, _a, _m, _b in anims})
+    log(f'dye: {armor}: ' + '; '.join(f'{p}_ftp on {", ".join(m)}' for p, _a, m, _b in anims) + ' | ' +
+        '; '.join(report + notes))
     return paths
 
+
+COMPRESS_LEVEL = 6
 
 if __name__ == '__main__':
     import sys
     romfs, out = sys.argv[1], sys.argv[2]
-    build(os.path.join(romfs, 'Model', ARMOR + '.sbfres'), os.path.join(romfs, 'Model', ARMOR + '.Tex.sbfres'), out)
+    for a in sys.argv[3:] or [ARMOR]:
+        try:
+            build(os.path.join(romfs, 'Model', a + '.sbfres'), os.path.join(romfs, 'Model', a + '.Tex.sbfres'), out,
+                  armor=a)
+        except ValueError as e:
+            print(f'dye: {a}: skipped ({e})')

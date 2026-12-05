@@ -167,6 +167,7 @@ static struct Enemy {
     uint64_t fail_until;        // (HANDFAIL, host) that guest is not handed this enemy before this
     uint64_t swaphold_log_ns;   // (SWAPHOLD) last "last pose kept" log line
     bool dormant_said;          // (DORMANT) "not set up here yet" logged
+    bool snx_eyeout;            // (STALNOXEYE) a Stalnox body with its eye out (life 1) last frame
     bool following;        // guest: AI off, moved to the host's position
     float shown[3];        // guest: where we put it last frame (smoothed toward the host's position)
     char playing[32];      // guest: the host's AS we last told the copy to play
@@ -431,6 +432,10 @@ static bool yiga_name(const char *n) {
 static bool stal_giant_name(const char *n) {
     return !strncmp(n, "Enemy_Giant_Bone", 16);
 }
+// (STALNOXEYE) the Stalnox itself, not its eye / arm / chin / rib parts
+static bool stalnox_body_name(const char *n) {
+    return !strcmp(n, "Enemy_Giant_Bone") || !strcmp(n, "Enemy_Giant_Bone_AllDay");
+}
 static bool stal_head_name(const char *n) {
     return !stal_giant_name(n) && strstr(n, "_Bone") != NULL && strstr(n, "_Head") != NULL;
 }
@@ -673,6 +678,7 @@ static bool enemy_set_up(uint64_t a) {  // (LYNELTWIN) past the game's dormant f
 }
 
 static void enemy_death_share(Cpu *c, struct Enemy *e);  // (DEADSAVE: enemies_frame.inc)
+static bool beam_guardian_aiming(uint32_t hash);  // (issue #34: beams.inc)
 static int gdt_get_bool(const char *name);
 static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)ctx;
@@ -2593,6 +2599,12 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                 stal_lock = true;
             }
         }
+        // (issue #34, PR 57 by ryanharbaoui24-svg, GUARDLOCK) Lock Guardian ownership while its targeting laser is
+        // charging so hand-over never aborts the shot. SAVAGEWIND_COOP_GUARDLOCK=0: off.
+        static int guardlock_c = -1;
+        if (!stal_lock && !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash) &&
+            env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c))
+            stal_lock = true;
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         if (!stal_lock && aggro_on()) {
             // Combat (2026-11-14): the enemy fights whoever hit it last (within AGGRO_NS, hitter within

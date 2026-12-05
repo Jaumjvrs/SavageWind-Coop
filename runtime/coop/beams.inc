@@ -583,9 +583,25 @@ static void beam_lasers_view(Cpu *c, uint64_t now) {
 // SAVAGEWIND_COOP_BEAMQUIET=0: left as they are.)
 static int beamquiet_c = -1;
 static bool beamquiet_on(void) { return env_on("SAVAGEWIND_COOP_BEAMQUIET", &beamquiet_c); }
-static struct { uint64_t actor, unit, action, next_find_ns; uint32_t id; } copysrc[BEAM_LASERS];
+static struct { uint64_t actor, unit, action, next_find_ns; uint32_t id; bool is_cannon, ai_frozen; } copysrc[BEAM_LASERS];
 static uint64_t copysrc_scan_ns;
 static int beam_copy_kills, beam_copy_dels;
+// (issue #34) True while this Guardian has an active targeting laser (either owned here or streamed from its owner),
+// so enemy_owner() does not flip ownership mid-charge and abort the shot.
+static bool beam_guardian_aiming(uint32_t hash) {
+    if (!hash) return false;
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < BEAM_LASERS; i++)
+        if (aimsrc[i].actor && aimsrc[i].hash == hash && aimsrc[i].on && aimsrc_ok(&aimsrc[i])) return true;
+    for (int i = 0; i < BEAM_LASERS; i++)
+        if (lview[i].hash == hash && lview[i].last_ns && now - lview[i].last_ns < BEAM_AIM_TIMEOUT_NS) return true;
+    return false;
+}
+static void copysrc_thaw(int i) {
+    if (copysrc[i].ai_frozen && copysrc[i].actor && beam_live(copysrc[i].actor, copysrc[i].unit, copysrc[i].id))
+        ST8(copysrc[i].actor + ENEMY_FLAGS, (uint8_t)(LD8(copysrc[i].actor + ENEMY_FLAGS) & ~ENEMY_SKIP_AI));
+    copysrc[i].ai_frozen = false;
+}
 static struct Enemy *beam_copy(const float p[3], float r) {
     struct Enemy *best = NULL;
     for (int i = 0; i < enemy_count; i++) {
@@ -613,6 +629,7 @@ static void copysrc_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
     if (free_i < 0) return;
     memset(&copysrc[free_i], 0, sizeof copysrc[free_i]);
     copysrc[free_i].actor = a, copysrc[free_i].unit = u, copysrc[free_i].id = id;
+    copysrc[free_i].is_cannon = !strncmp(nm, "GuardianBeamCannon", 18);
 }
 struct BeamDel { Cpu *c; };
 static void beam_copy_shot_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
@@ -642,7 +659,11 @@ static bool beam_copies_near(const float me[3]) {
 }
 static void beam_copies_quiet(Cpu *c, const float me[3], uint64_t now) {
     if (!beamquiet_on()) return;
-    if (!beam_copies_near(me)) { memset(copysrc, 0, sizeof copysrc); return; }
+    if (!beam_copies_near(me)) {
+        for (int i = 0; i < BEAM_LASERS; i++) copysrc_thaw(i);
+        memset(copysrc, 0, sizeof copysrc);
+        return;
+    }
     struct BeamDel del = {c};
     beam_ring(beam_copy_shot_seen, &del);
     if (now >= copysrc_scan_ns) {
@@ -652,6 +673,23 @@ static void beam_copies_quiet(Cpu *c, const float me[3], uint64_t now) {
     for (int i = 0; i < BEAM_LASERS; i++) {
         if (!copysrc[i].actor) continue;
         if (!beam_live(copysrc[i].actor, copysrc[i].unit, copysrc[i].id)) { memset(&copysrc[i], 0, sizeof copysrc[i]); continue; }
+        // (issue #34) Freeze a follower Guardian's separate GuardianBeamCannon turret AI while its parent Guardian is
+        // following so the eye/head does not track local Link while the owner's laser points at the partner; thaw
+        // immediately once no follower Guardian is nearby (take-over or despawn).
+        static int turret_c = -1;  // (PR 57, TURRETFREEZE) SAVAGEWIND_COOP_TURRETFREEZE=0: off
+        if (copysrc[i].is_cannon && env_on("SAVAGEWIND_COOP_TURRETFREEZE", &turret_c)) {
+            float cp[3];
+            beam_mpos(copysrc[i].actor, cp);
+            if (beam_copy(cp, 12.0f)) {
+                uint8_t fl = LD8(copysrc[i].actor + ENEMY_FLAGS);
+                if (!(fl & ENEMY_SKIP_AI)) ST8(copysrc[i].actor + ENEMY_FLAGS, (uint8_t)(fl | ENEMY_SKIP_AI));
+                copysrc[i].ai_frozen = true;
+            } else {
+                copysrc_thaw(i);
+                memset(&copysrc[i], 0, sizeof copysrc[i]);
+                continue;
+            }
+        }
         uint64_t act = copysrc[i].action;
         if (!act || LD64(act) != VT_GUARDIAN_AIM_BEAM || LD64(act + 8) != copysrc[i].actor) {
             copysrc[i].action = 0;

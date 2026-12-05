@@ -23,6 +23,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc >= 3 && !strcmp(argv[1], "sharedinv")) { sharedinv_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "rest")) { rest_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "korok")) { korok_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "party")) { party_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "voice")) {  // (105, dev) coop voice stats|on|off|mode|range|vol|agc|inject|record
         if (!strcmp(argv[2], "on")) {
             g_settings.coop_voice = true;

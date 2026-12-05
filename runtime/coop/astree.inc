@@ -1137,6 +1137,26 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
         astree.as[i] = t.as[i], astree.seq[i] = t.seq[i];
     }
+    // (dev, 2026-12-05) SAVAGEWIND_COOP_THROWTRACE=1: while the partner's 0.0 is WeaponThrow*, each frame what the
+    // avatar really plays in 0.0 / 1.0 / 1.1 and their frames (the throw showed no swing on the avatar)
+    {
+        static int tt = -1;
+        if (tt < 0) tt = getenv("SAVAGEWIND_COOP_THROWTRACE") && atoi(getenv("SAVAGEWIND_COOP_THROWTRACE")) > 0;
+        static unsigned tsaid;
+        if (tt && astree.targets[0] && t.as[0] && starts(coop_as_names[t.as[0]], "WeaponThrow") && tsaid++ < 400) {
+            char s[400];
+            int k = snprintf(s, sizeof s, "[coop] throwtrace: want 0.0=%s 1.0=%s 1.1=%s |", coop_as_names[t.as[0]],
+                             coop_as_names[t.as[1 * COOP_AS_LAYERS]], coop_as_names[t.as[1 * COOP_AS_LAYERS + 1]]);
+            const int sl[3][2] = {{0, 0}, {1, 0}, {1, 1}};
+            for (int j = 0; j < 3 && k < (int)sizeof s - 60; j++) {
+                uint64_t rec = as_layer_rec(astree.targets[0], sl[j][0], sl[j][1]);
+                uint64_t tm = as_layer_time(c, rec);
+                k += snprintf(s + k, sizeof s - k, " %d.%d=%s f %.1f/%.1f w %.2f", sl[j][0], sl[j][1], as_layer_name(rec),
+                              tm ? LDF32(tm + 4) : -1.0f, tm ? LDF32(tm + 0x14) : -1.0f, rec ? LDF32(rec + 0x10) : -1.0f);
+            }
+            LOG("%s\n", s);
+        }
+    }
     // An AS event can play another AS in a slot of the puppet (seen 2026-11-10: Nml_Wait's "FaceDefault" trigger
     // event ended up in the avatar's slot 1, the upper body; on the player it goes to the face slot). A layer that
     // plays some other AS than ours gets ours again (an ended one, "", is left alone: one-shots end by themselves).
@@ -1189,7 +1209,7 @@ static bool astree_frame(Cpu *c, bool resync) {
 // For the armor puppets also "@d": how far that bone is from the same bone of the avatar (should be ~0: a puppet whose
 // skeleton drifts from the avatar's shows its clothes away from the body / head).
 static void astrace_one(Cpu *c, uint64_t a, const char *who) {
-    static const char *const bones[] = {"Skl_Root", "Spine_1", "Spine_2", "Neck", "Head", "Clavicle_L", "Ankle_R"};
+    static const char *const bones[] = {"Skl_Root", "Spine_1", "Spine_2", "Neck", "Head", "Clavicle_L", "Ankle_R", "Weapon_R"};
     enum { NB = sizeof bones / sizeof bones[0] };
     static float av[NB][3];
     static bool av_have[NB];

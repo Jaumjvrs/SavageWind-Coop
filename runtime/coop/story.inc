@@ -252,6 +252,11 @@ static bool story_shared(const char *flow, const char *entry) {
     // player's own (as with SAVAGEWIND_COOP_STORY=0, but chosen by the host for everyone). -1 (not heard yet): on.
     if (coop_net_on() && coop_net_shared_story() == 0) return false;
     if (king_talk_personal(flow)) return false;
+    // (2026-12-05, found by test_share.sh) The game's tutorials (entry Guide_*, e.g. Demo049_0 / Guide_ShortCutSword
+    // when a shared weapon is the player's first) are each player's own: shared, the game that got the item stopped
+    // and waited for the partner (no frame, commands timed out). SAVAGEWIND_COOP_GUIDEOWN=0: shared as before.
+    static int guide_c = -1;
+    if (!strncmp(entry, "Guide_", 6) && env_on("SAVAGEWIND_COOP_GUIDEOWN", &guide_c)) return false;
     if (story_monk(flow, entry)) return true;
     // (2026-11-12) A Divine Beast terminal (Demo044_0 Access00..04) lowers the terminal count: played for the partner
     // too it would count twice. Its flag is shared instead (beast.inc).

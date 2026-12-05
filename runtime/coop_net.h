@@ -1054,6 +1054,26 @@ typedef struct {
     uint8_t pad[3];   // 0
 } CoopBullet;
 bool coop_bullet_ok(const CoopBullet *e);  // (the receiver's validation; tests)
+// (114, PARTYHUD, issue #42) The sender's hearts and stamina (runtime/coop/party.inc), for the others' party panel.
+// Sent when they change (at most 5 times a second) and every second; a row older than 4 s is hidden.
+#define COOP_EV_VITALS 45
+typedef struct {
+    int16_t life;          // quarter hearts: 0..200 (may exceed life_max with extra yellow hearts)
+    int16_t life_max;      // quarter hearts: 1..200
+    uint16_t stamina;      // 0..6000 (1000 a wheel; may exceed stamina_max with extra yellow stamina)
+    uint16_t stamina_max;  // 1..6000
+    uint8_t seq;           // counts the sends (any value)
+    uint8_t pad[3];        // 0
+} CoopVitals;
+bool coop_vitals_ok(const CoopVitals *e);  // (the receiver's validation; tests)
+// The party panel's rows (party.inc -> ui/menu.mm): one per partner with a recent vitals event.
+typedef struct {
+    int pid, tint;
+    float life, life_max, stamina, stamina_max;  // (quarter hearts; stamina 1000 a wheel)
+    bool downed;
+    char name[COOP_NAME_LEN];
+} CoopPartyRow;
+int coop_party_rows(CoopPartyRow *out, int max);  // (any thread) out NULL: only how many
 // (DISHINV, more than two players) A dish goes to one player only (the nearest one within 10 m): sent with
 // coop_net_send_event_to(to_pid) (guest -> guest through the host); never broadcast (coop_net_send_event refuses it).
 // Only player to_pid takes it: every receiver checks to_pid / to against itself, from_pid against the sender.

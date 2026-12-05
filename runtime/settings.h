@@ -322,6 +322,7 @@ typedef struct {
     char coop_host[64];  // join: the host's address (IPv4 or a host name, without the port)
     char coop_code[32];  // the join code both players type ("": none)
     int coop_names;      // (coop-looks) the other players' names shown above their heads (default 1)
+    int coop_party_hud;  // (114, PARTYHUD, issue #42) the partners' hearts and stamina panel at the left (default 1)
     int coop_tint;       // (coop-looks) our tunic colour as the others see it (COOP_TINT_*, 0: the game's own)
     int coop_sharemarks; // (coop-mapmark) map markers we place go to the others: 0 off, 1 pins only, 2 all (default since 2026-11-27)
     int coop_enemyhp;    // (ENEMYHP) host: enemy life percent added per extra player (0 off = the default, max 400)
@@ -335,7 +336,7 @@ typedef struct {
     int coop_arrow_dist; // (issue #19) partner edge-arrow distance from the screen centre: 0 Near, 1 Normal (default), 2 Far
     int coop_arrow_head; // (issue #19) small arrow above a visible partner's head: 0 Off (default), 1 On
     int coop_arrow_size; // (2026-12-01, issue #19) partner edge-arrow size: 0 Small, 1 Normal (default), 2 Large
-    int coop_tpbuddy;    // (2026-12-01, issue #21) "Teleport to partner" (menu button + L3+R3 chord) allowed: 1 (default), 0 off
+    int coop_tpbuddy;    // (2026-12-01, issue #21) "Teleport to partner" (menu button + the full map; the L3+R3 chord was removed: Savage Wind's free camera uses it) allowed: 1 (default), 0 off
     int coop_outline;    // (2026-12-01, issue #19) outline on the other players: 0 Off (default), 1 When hidden, 2 Always
     int coop_outline_width; // outline thickness: 0 Thin, 1 Normal (default), 2 Thick, 3 Extra thick
     int coop_upnp;       // (coop-upnp) host: ask the router (UPnP) to forward the port while hosting (default 1)

@@ -1,5 +1,35 @@
 # Savage Wind Co-op - changelog
 
+## 0.4.1 (2026-12-05)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.1** (co-op protocol 115; it does not connect to
+0.4.0 or older). The first launch rebuilds the co-op files once (about a minute longer than before).
+
+#### New
+- **Party panel** (GitHub #42): a small panel at the left shows each partner's name in their colour and their hearts
+  like the game's own (quarters, yellow extra hearts, blinking when low), a small stamina wheel while it isn't full,
+  and "Down" while they are downed. Turn it off in Options > Co-op > Partner markers > Party panel.
+- **Your co-op colour on every armour**: the outfits the Kochi Dye Shop can't dye (Champion's Tunic, amiibo and DLC
+  sets, several masks and hats, and the character looks' copies of them) now take your colour on the cloth only.
+  A piece with no clear cloth (e.g. Fierce Deity's face) keeps the old light tint. Off switch (when building the co-op
+  files): `SAVAGEWIND_COOP_ALLDYE=0`.
+
+#### Fixed
+- **Crash with some character-mod armour** (GitHub #53, e.g. Linkle 3.0.1 in the Fierce Deity set): the co-op files
+  now get the same model repair SWMM does when it installs a mod.
+- **A modded partner repeated one grunt** while pushing things (GitHub #62): their voice now picks one of the
+  character's clips at random, like the game does.
+- **Players who connect but can't see each other** (often over a VPN, GitHub #28): big game packets are sent in two
+  halves when they don't get through (PR 55 by ryanharbaoui24-svg). Not tested over a real VPN yet.
+- **Stalnox died early on the partner's screen** (GitHub #35), so the Hylian Shield chest appeared without a fight.
+- **Guardian turrets** hold still on the partner's screen while aiming (GitHub #34); **the killing blow shows hit
+  sparks** for the partner (#36); **a Korok your partner found** appears for you even when your puzzle loaded late
+  (#38); **items picked up right before a pop-up** are no longer missed (#40). From ryanharbaoui24-svg's PRs 57/59/60/61.
+- **Weapons picked up from the ground** reach your partner right away (GitHub #40; before, up to 40 seconds).
+- **Korok seeds** found by your partner count for you within 120 m (was 40 m) (GitHub #38).
+- **Tutorial pop-ups** no longer freeze your game while waiting for your partner.
+- **Your partner's arrows** stay stuck where they land for 6 seconds instead of vanishing (GitHub #36).
+
 ## 0.4.0 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.0** (co-op protocol 113; it does not connect to

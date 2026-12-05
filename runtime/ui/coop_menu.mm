@@ -53,9 +53,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
     R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
@@ -138,6 +138,7 @@ const CoopMenuRow k_rows[] = {
      "Relative scale of the on-screen button prompts (multiplies HUD size)."},
 
     {R_NAMES, COOP_PAGE_MARKS, COOP_ROW_TOGGLE, "Names above players", "Shows the other players' names above their heads."},
+    {R_PARTY, COOP_PAGE_MARKS, COOP_ROW_TOGGLE, "Party panel", "Shows the other players' hearts and stamina at the left of the screen."},
     {R_NAME_SIZE, COOP_PAGE_MARKS, COOP_ROW_CHOICE, "Name size",
      "Text size of the other players' nameplates above their heads."},
     {R_PARTNER_ARROW, COOP_PAGE_MARKS, COOP_ROW_CHOICE, "Partner arrow",
@@ -159,6 +160,7 @@ const CoopMenuRow k_rows[] = {
     {R_MARKS, COOP_PAGE_MARKS, COOP_ROW_CHOICE, "Shared map markers",
      "Which markers you place on the map the others get too. Pins only: pins are shared, stamps stay yours."},
     {R_NAMES_L, COOP_PAGE_MARKS, COOP_ROW_TOGGLE, "Names above players", "Shows the other players' names above their heads."},
+    {R_PARTY_L, COOP_PAGE_MARKS, COOP_ROW_TOGGLE, "Party panel", "Shows the other players' hearts and stamina at the left of the screen."},
     {R_NAME_SIZE_L, COOP_PAGE_MARKS, COOP_ROW_CHOICE, "Name size",
      "Text size of the other players' nameplates above their heads."},
     {R_PARTNER_ARROW_L, COOP_PAGE_MARKS, COOP_ROW_CHOICE, "Partner arrow",
@@ -672,7 +674,7 @@ extern "C" int coop_menu_count(int id) {
     if (id == R_DISH_PICK) return g_ndishes > 0 ? g_ndishes : 1;
     if (id == R_SAVE && !g_saves.empty()) return (int)g_saves.size();
     if (id == R_TINT || id == R_TINT_L) return COOP_TINT_COUNT;
-    if (id == R_NAMES || id == R_NAMES_L || id == R_UPNP || tpbuddy_row(id)) return 2;
+    if (id == R_NAMES || id == R_NAMES_L || id == R_PARTY || id == R_PARTY_L || id == R_UPNP || tpbuddy_row(id)) return 2;
     if (id == R_MARKS || id == R_MARKS_L) return 3;
     if (ehp_row(id)) return EHP_COUNT;
     if (revive_row(id)) return COOP_REVIVE_MODES;
@@ -707,6 +709,7 @@ extern "C" int coop_menu_get(int id) {
     if (id == R_SAVE) return g_selected_save;
     if (id == R_MODE) return g_settings.coop_mode >= 0 && g_settings.coop_mode <= 2 ? g_settings.coop_mode : 0;
     if (id == R_NAMES || id == R_NAMES_L) return g_settings.coop_names ? 1 : 0;
+    if (id == R_PARTY || id == R_PARTY_L) return g_settings.coop_party_hud ? 1 : 0;
     if (tpbuddy_row(id)) return g_settings.coop_tpbuddy ? 1 : 0;
     if (id == R_UPNP) return g_settings.coop_upnp ? 1 : 0;
     if (id == R_MARKS || id == R_MARKS_L) return g_settings.coop_sharemarks >= 0 && g_settings.coop_sharemarks <= 2 ? g_settings.coop_sharemarks : 1;
@@ -802,6 +805,7 @@ extern "C" void coop_menu_set(int id, int v) {
         g_error[0] = 0;
     }
     if (id == R_NAMES || id == R_NAMES_L) g_settings.coop_names = v ? 1 : 0;
+    if (id == R_PARTY || id == R_PARTY_L) g_settings.coop_party_hud = v ? 1 : 0;
     if (tpbuddy_row(id)) g_settings.coop_tpbuddy = v ? 1 : 0;
     if (id == R_UPNP) g_settings.coop_upnp = v ? 1 : 0;
     if ((id == R_MARKS || id == R_MARKS_L) && v >= 0 && v <= 2) g_settings.coop_sharemarks = v;
@@ -1637,6 +1641,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
 
         opt_section("Partner markers");
         draw_coop_row(R_NAMES_L, need_setup);
+        draw_coop_row(R_PARTY_L, need_setup);
         draw_coop_row(R_NAME_SIZE_L, need_setup);
         draw_coop_row(R_PARTNER_ARROW_L, need_setup);
         draw_coop_row(R_ARROW_SIZE_L, need_setup);
@@ -1712,6 +1717,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
 
         opt_section("Partner markers");
         draw_coop_row(R_NAMES, need_setup);
+        draw_coop_row(R_PARTY, need_setup);
         draw_coop_row(R_NAME_SIZE, need_setup);
         draw_coop_row(R_PARTNER_ARROW, need_setup);
         draw_coop_row(R_ARROW_SIZE, need_setup);

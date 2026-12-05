@@ -15,7 +15,7 @@
 // SAVAGEWIND_COOP_KOROKAPPEAR=0 turns it off (both sides).
 #define KOR_MO_LINKS 0x40
 #define KOR_MO_ACTOR 0x38
-#define KOR_MAX_ACT 96
+#define KOR_MAX_ACT 160  // (PR 60: was 96)
 #define KOR_TRY_NS 4000000000ull
 static bool korok_appear_on(void) {
     static int on = -1;
@@ -84,7 +84,7 @@ static uint64_t korok_actor_here(Cpu *c, uint32_t hash) {
 // test; 12-02 plateau dump: only the rock's and the Area's links showed), so the search follows the links: from the
 // placed actors within 30 m, through each link's destination map object and its own links (up to 6 steps), until a
 // map object links to the Korok: the creator. Its inputs are the reached objects that link to it.
-#define KOR_NODES 160
+#define KOR_NODES 256  // (PR 60: was 160)
 static const char *korok_mo_name(uint64_t mo, char *buf, size_t cap) {
     uint64_t a = in_guest(mo) ? LD64(mo + KOR_MO_ACTOR) : 0;
     if (in_guest(a)) snprintf(buf, cap, "%.39s", (const char *)(uintptr_t)(a + 0x1c));
@@ -106,7 +106,7 @@ static int korok_make(Cpu *c, uint32_t hash, const float pos[3], bool dump) {
     static struct KorokScan s;
     memset(&s, 0, sizeof s);
     memcpy(s.pos, pos, sizeof s.pos);
-    s.radius = 30.0f;
+    s.radius = 50.0f;  // (PR 60: was 30 m)
     if (walk_actors(c, NULL, korok_scan_fn, &s) < 0) return -1;
     int nn = 0;
     for (int i = 0; i < s.n && nn < KOR_NODES; i++) {
@@ -260,10 +260,15 @@ static void korok_frame(Cpu *c) {
         // (the hidden Korok's actor may exist here already, from the load: still under its rock; drive its creator's
         // input once either way: the game's own link logic makes it come out)
         int r = korok_make(c, k->hashid, k->pos, false);
-        LOG("[coop] korok: Korok %u from player's find: %s (its actor %s here)\n", k->hashid,
-            r > 0 ? "creator's input switched on" : r == 0 ? "no creator found" : "no world",
+        LOG("[coop] korok: Korok %u from player's find (try %d): %s (its actor %s here)\n", k->hashid,
+            kor_in[i].tries + 1, r > 0 ? "creator's input switched on" : r == 0 ? "no creator found" : "no world",
             korok_actor_here(c, k->hashid) ? "is" : "is not");
-        kor_in[i].used = false;
+        // (issue #38, PR 60 by ryanharbaoui24-svg) no creator yet: the map actors near it may still be streaming in;
+        // up to 4 tries, 0.5 s apart
+        if (r > 0 || ++kor_in[i].tries >= 4)
+            kor_in[i].used = false;
+        else
+            kor_in[i].next_ns = now + 500000000ull;
     }
 }
 

@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-04-lookdye'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-05-alldye'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1489,6 +1489,105 @@ def anim_copy(src, dst, new_name, keep_disabled=False):
     return ok
 
 
+# (2026-12-05, GitHub #53) A model whose material's shader asks for a sampler the material does not have crashes the
+# game when it is drawn (Linkle 3.0.1's Fierce Deity chest, Armor_225: its Upper materials point the shader at "_gn0" /
+# "_gn1", which they lack; FUN_7100f9d474 reads past the material's texture list -> read at 0x2090). On the Switch the
+# stray read happens to land on something harmless. SWMM repairs this when it installs a mod (it points such a sampler
+# at the material's first one), but the co-op looks and per-mod layers are built from the mod's own package, so they
+# kept the broken file: the player wearing the armor as a co-op look crashed (2026-12-05 probe_fiercel4.sh), with
+# plain SWMM it did not. Same rule here (own code; BFRES Switch v0.5 layout). SAVAGEWIND_COOP_SAMPLERFIX=0: off.
+SAMPLER_FIX = os.environ.get('SAVAGEWIND_COOP_SAMPLERFIX') != '0'
+
+
+def repair_dangling_samplers(raw):
+    """Decompressed BFRES bytes -> (fixed bytes, [what]) when some shader sampler pointed at a sampler its material
+    lacks (now the material's first sampler), else None."""
+    import struct
+    if raw[:4] != b'FRES' or raw[0xc:0xe] != b'\xff\xfe' or len(raw) < 0xc0:
+        return None
+    n = len(raw)
+
+    def u16(o):
+        return struct.unpack_from('<H', raw, o)[0] if 0 <= o <= n - 2 else None
+
+    def u32(o):
+        return struct.unpack_from('<I', raw, o)[0] if 0 <= o <= n - 4 else None
+
+    def u64(o):
+        return struct.unpack_from('<Q', raw, o)[0] if 0 <= o <= n - 8 else None
+
+    def string(o):
+        ln = u16(o)
+        return None if ln is None or o + 2 + ln > n else bytes(raw[o + 2:o + 2 + ln])
+
+    def dict_keys(o):  # the name pointers of a _DIC (entry 0 is the root)
+        if not o:
+            return []
+        cnt = u32(o + 4)
+        if cnt is None or cnt > 4096:
+            return None
+        keys = [u64(o + 8 + 16 * k + 8) for k in range(1, cnt + 1)]
+        return None if any(k is None for k in keys) else keys
+
+    out = None
+    what = []
+    models, nmodels = u64(0x28), u16(0xbc)
+    if not models or not nmodels:
+        return None
+    for mi in range(nmodels):
+        m = models + 0x78 * mi
+        mats, nmats = u64(m + 0x40), u16(m + 0x6c)
+        if not mats or not nmats:
+            continue
+        for i in range(nmats):
+            o = mats + 0xb8 * i
+            names = dict_keys(u64(o + 0x50) or 0)
+            if not names:
+                continue
+            have = {string(p) for p in names}
+            sa = u64(o + 0x28)
+            if not sa:
+                continue
+            keys = dict_keys(u64(sa + 0x28) or 0)
+            values = u64(sa + 0x20)
+            if not keys or not values:
+                continue
+            for j, key in enumerate(keys):
+                slot = values + 8 * j
+                target = u64(slot)
+                if target is None or string(target) in have:
+                    continue
+                if out is None:
+                    out = bytearray(raw)
+                struct.pack_into('<Q', out, slot, names[0])
+                what.append(f'{(string(key) or b"?").decode("ascii", "replace")} -> '
+                            f'{(string(names[0]) or b"?").decode("ascii", "replace")} '
+                            f'(was {(string(target) or b"?").decode("ascii", "replace")})')
+    return (bytes(out), what) if out is not None else None
+
+
+def sampler_fixed_file(raw, label):
+    """A model file's bytes (Yaz0 or not) with repair_dangling_samplers applied, or None when nothing changed."""
+    import struct
+    import oead
+    if not SAMPLER_FIX:
+        return None
+    yaz = raw[:4] == b'Yaz0'
+    try:
+        d = bytes(oead.yaz0.decompress(raw)) if yaz else bytes(raw)
+    except Exception:
+        return None
+    r = repair_dangling_samplers(d)
+    if r is None:
+        return None
+    fixed, what = r
+    print(f'{label}: material samplers that do not exist pointed at ones that do (#53): {", ".join(what[:6])}'
+          f'{" ..." if len(what) > 6 else ""}')
+    if yaz:
+        return bytes(oead.yaz0.compress(fixed, data_alignment=struct.unpack_from('>I', raw, 8)[0], level=6))
+    return fixed
+
+
 def look_copy(src, dst, prefix, tex=None, extra_renames=None):
     """(mod looks) Write a CoopV_/CoopM_ model copy with its INNER name renamed the same length (Armor_001 ->
     CoopV_001, Armor_001.Tex -> CoopV_001.Tex, Link -> LnkV): the game keeps loaded models by the name inside the
@@ -1532,6 +1631,12 @@ def look_copy(src, dst, prefix, tex=None, extra_renames=None):
                 for xnames, old_pfx, new_pfx in extra_renames:
                     if xnames and base_b != old_pfx:
                         bfres_rename.rename(d, xnames, old_pfx, new_pfx)
+    if SAMPLER_FIX and not dst.endswith('.Tex.sbfres'):
+        r = repair_dangling_samplers(bytes(d))
+        if r is not None:
+            d = bytearray(r[0])
+            print(f'{os.path.basename(dst)}: material samplers that do not exist pointed at ones that do (#53): '
+                  f'{", ".join(r[1][:6])}{" ..." if len(r[1]) > 6 else ""}')
     if yaz:
         align = struct.unpack_from('>I', raw, 8)[0]
         d = oead.yaz0.compress(bytes(d), data_alignment=align, level=6)
@@ -1924,11 +2029,20 @@ def link_mods(layers, out):
                     f.write(merged)
                 copied += 1
                 continue
+        is_model = rel.endswith('.sbfres') and not rel.endswith('.Tex.sbfres') and '/Model/' in '/' + rel
         if isinstance(src, (bytes, bytearray)):  # (2026-12-01) a model the game keeps inside a pack (bytes)
+            fixed = sampler_fixed_file(bytes(src), rel) if is_model else None
             with open(dst, 'wb') as f:
-                f.write(bytes(src))
+                f.write(fixed or bytes(src))
             copied += 1
             continue
+        if is_model and isinstance(src, str):  # (#53) a mod model whose materials point at samplers they lack
+            fixed = sampler_fixed_file(open(src, 'rb').read(), rel)
+            if fixed is not None:
+                with open(dst, 'wb') as f:
+                    f.write(fixed)
+                copied += 1
+                continue
         if rel == f'{LINK_DIR}/Model/Player_Animation.sbfres' and not isinstance(src, tuple):  # (a loose look animation)
             with open(dst, 'wb') as f:
                 raw = open(src, 'rb').read()
@@ -1944,16 +2058,42 @@ def link_mods(layers, out):
     return linked, copied, kept
 
 
-DYE_LIST = 'coop_dye_files.txt'  # (the files armor_dye_files wrote, removed before each build)
+DYE_LIST = 'coop_dye_files.txt'  # (the files armor_dye_files / look_dye_models wrote, removed before each build)
+DYE_ARMOR_RE = re.compile(r'^(Armor|Coop[A-Z]+)_(\d+)$')
+
+
+def dye_switches(args):
+    """(twilight, all): the Twilight set's dye data (2026-12-04; off: --no-twilight-dye or
+    SAVAGEWIND_COOP_TWILIGHTDYE=0) and every other undyeable armor's (2026-12-05; off: --no-all-dye or
+    SAVAGEWIND_COOP_ALLDYE=0)."""
+    twilight = not (args.no_twilight_dye or os.environ.get('SAVAGEWIND_COOP_TWILIGHTDYE') == '0')
+    alldye = not (args.no_all_dye or os.environ.get('SAVAGEWIND_COOP_ALLDYE') == '0')
+    return twilight, alldye
+
+
+def dye_wanted(stem, twilight, alldye):
+    """Whether the model <stem> (Armor_NNN, Coop<tag>_NNN) is one to give dye data."""
+    m = DYE_ARMOR_RE.match(stem)
+    if not m:
+        return False
+    return twilight if m.group(2) == '210' else alldye
+
+
+def _dye_list_add(paths):
+    lst = os.path.join(OUT, DYE_LIST)
+    with open(lst, 'a') as f:
+        for p in paths:
+            f.write(os.path.relpath(p, OUT).replace(os.sep, '/') + '\n')
 
 
 def armor_dye_files(args):
-    """(2026-12-04, twilight dye) The Twilight set (Armor_210) has no dye animations, so a co-op tunic colour could
-    only multiply its green (muddy brown for red). Give its model the game's kind of dye data (armor_dye.py: Head/
-    Upper/Lower_ftp animations + 15 recoloured albedos per part in its .Tex) so runtime/coop/avatar.inc
-    armor_native_dye dyes it like any dyeable armor. Built from the player's own files, never when a world mod
-    replaces either file (the mod's model wins then, as before). Off: --no-twilight-dye or
-    SAVAGEWIND_COOP_TWILIGHTDYE=0 (the runtime then cloth-tints the set as before)."""
+    """(2026-12-04, twilight dye; 2026-12-05 all-dye: every undyeable armor, on every character look) An armor the game cannot dye (no *_ftp material animations: the Twilight
+    set, the amiibo/DLC sets, the Champion's Tunic, masks...) could only get a cloth tint that multiplies its colour
+    (muddy). Give its model the game's kind of dye data (armor_dye.py: Head/Upper/Lower_ftp animations + 15 recoloured
+    copies of each part's cloth albedo in its .Tex; the cloth is found per texture, a part with no clear cloth is left
+    alone) so runtime/coop/avatar.inc armor_native_dye dyes it like any dyeable armor. Built from the player's own
+    files, never when a world mod replaces the model or its .Tex (the mod's wins then, as before). Off: see
+    dye_switches (the runtime then cloth-tints those sets as before)."""
     lst = os.path.join(OUT, DYE_LIST)
     if os.path.isfile(lst):  # (an earlier build's files go first: switched off, or a mod now replaces them)
         for rel in open(lst).read().split():
@@ -1961,108 +2101,199 @@ def armor_dye_files(args):
             if os.path.isfile(p):
                 os.remove(p)
         os.remove(lst)
-    if args.no_twilight_dye or os.environ.get('SAVAGEWIND_COOP_TWILIGHTDYE') == '0':
-        print('dye: Twilight set dye data off')
+    twilight, alldye = dye_switches(args)
+    if not twilight and not alldye:
+        print('dye: dye data for undyeable armors off')
         return
     import struct
+    import time
     import armor_dye
-    model = game_file('Model', armor_dye.ARMOR + '.sbfres')
-    tex = game_file('Model', armor_dye.ARMOR + '.Tex.sbfres')
-    game = os.path.join(GAME, 'Model', armor_dye.ARMOR + '.sbfres')
-    if os.path.normcase(model) != os.path.normcase(game) or os.path.normcase(tex) != os.path.normcase(game[:-7] + '.Tex.sbfres'):
-        print(f'dye: {armor_dye.ARMOR} comes from a mod; left as it is')
-        return
-    if not (os.path.isfile(model) and os.path.isfile(tex)):
-        print(f'dye: no {armor_dye.ARMOR} model in the game files; skipped')
-        return
-    try:
-        paths = armor_dye.build(model, tex, OUT)
-    except (ValueError, KeyError, IndexError, struct.error, RuntimeError, OSError) as e:
-        print(f'dye: WARNING: {armor_dye.ARMOR} dye data not built ({e}); the set keeps its cloth tint')
-        return
-    paths += armor_dye_actors(armor_dye.ARMOR)
-    with open(lst, 'w') as f:
-        f.write('\n'.join(os.path.relpath(p, OUT).replace(os.sep, '/') for p in paths) + '\n')
+    t0 = time.time()
+    mdir = os.path.join(GAME, 'Model')
+    stems = sorted(f[:-7] for f in os.listdir(mdir) if f.endswith('.sbfres') and not f.endswith('.Tex.sbfres')
+                   and dye_wanted(f[:-7], twilight, alldye))
+    done, skipped, paths, parts_of = [], [], [], {}
+    for stem in stems:
+        model = game_file('Model', stem + '.sbfres')
+        tex = game_file('Model', stem + '.Tex.sbfres')
+        game = os.path.join(mdir, stem + '.sbfres')
+        if os.path.normcase(model) != os.path.normcase(game) or os.path.normcase(tex) != os.path.normcase(game[:-7] + '.Tex.sbfres'):
+            print(f'dye: {stem} comes from a mod; left as it is')
+            continue
+        if not os.path.isfile(tex):
+            continue
+        info = {}
+        try:
+            paths += armor_dye.build(model, tex, OUT, armor=stem, info=info)
+        except ValueError as e:
+            if 'already has material animations' not in str(e):  # (the game's dyeable armors: nothing to do)
+                skipped.append(stem)
+                if 'no cloth found' not in str(e):
+                    print(f'dye: WARNING: {stem} dye data not built ({e}); the set keeps its cloth tint')
+            continue
+        except (KeyError, IndexError, struct.error, RuntimeError, OSError) as e:
+            print(f'dye: WARNING: {stem} dye data not built ({e}); the set keeps its cloth tint')
+            skipped.append(stem)
+            continue
+        done.append(stem)
+        parts_of[stem] = info.get('parts', [])
+    paths += armor_dye_actors(parts_of)
+    _dye_list_add(paths)
+    print(f'dye: {len(done)} undyeable armor models given dye data ({", ".join(done)}); no clear cloth, left with '
+          f'the cloth tint: {", ".join(skipped) or "none"} ({time.time() - t0:.1f} s)')
 
 
 def look_dye_models(args, out):
-    """(2026-12-04, twilight dye 3; user: Linkle's Twilight tunic was not really dyed) A character look brings its own
-    copy of the Twilight set: its own Link's (coop_look*/Model/Armor_210.sbfres) and the partner's figure of it
-    (Model/Coop<tag>_210.sbfres, albedos Coop<tag>_210_<part>_Alb). armor_dye_files only did the game's model, so
-    those had no dye anims and the runtime fell back to the cloth tint. Give each the same dye data, written as new
-    files (armor_dye.build: temp file + replace, so a linked mod file is never changed). Runs before
-    patch_look_rstb, which then sizes the bigger files. Same off switches as armor_dye_files."""
-    if args.no_twilight_dye or os.environ.get('SAVAGEWIND_COOP_TWILIGHTDYE') == '0':
+    """(2026-12-04, twilight dye 3; 2026-12-05 all-dye) A character look brings its own copies of the armor models:
+    its own Link's (coop_look*/Model/Armor_NNN.sbfres) and the partner's figures (Model/Coop<tag>_NNN.sbfres, albedos
+    Coop<tag>_NNN_*). armor_dye_files only did the game's models, so give each undyeable one the same dye data,
+    written as new files (armor_dye.build: temp file + replace, so a linked mod file is never changed); the look's own
+    armor actor packs get the dye AS lists too. Runs before patch_look_rstb, which then sizes the bigger files. Same
+    off switches as armor_dye_files."""
+    twilight, alldye = dye_switches(args)
+    if not twilight and not alldye:
         return
     import struct
+    import time
     import armor_dye
+    t0 = time.time()
     jobs = []
     for sub in sorted(os.listdir(out)) if os.path.isdir(out) else ():
-        if sub.startswith('coop_look'):
-            jobs.append((os.path.join(out, sub), armor_dye.ARMOR))
+        md = os.path.join(out, sub, 'Model')
+        if sub.startswith('coop_look') and os.path.isdir(md):
+            for f in sorted(os.listdir(md)):
+                if f.endswith('.sbfres') and not f.endswith('.Tex.sbfres') and f.startswith('Armor_'):
+                    jobs.append((os.path.join(out, sub), f[:-7]))
     mdir = os.path.join(out, 'Model')
     for f in sorted(os.listdir(mdir)) if os.path.isdir(mdir) else ():
-        m = re.match(r'^(Coop[A-Z]_210)\.sbfres$', f)
-        if m:
-            jobs.append((out, m.group(1)))
+        if f.startswith('Coop') and f.endswith('.sbfres') and not f.endswith('.Tex.sbfres'):
+            jobs.append((out, f[:-7]))
+    n_done, look_parts, root_written = 0, {}, []
     for base, armor in jobs:
+        if not dye_wanted(armor, twilight, alldye):
+            continue
         model = os.path.join(base, 'Model', armor + '.sbfres')
         tex = os.path.join(base, 'Model', armor + '.Tex.sbfres')
         if not (os.path.isfile(model) and os.path.isfile(tex)):
             continue
         where = os.path.relpath(model, out).replace(os.sep, '/')
+        info = {}
         try:
-            armor_dye.build(model, tex, base, armor=armor, log=lambda s: print(f'{s} ({where})'))
+            armor_dye.build(model, tex, base, armor=armor, log=lambda s: print(f'{s} ({where})'), info=info)
         except ValueError as e:
-            if 'already has material animations' not in str(e):
+            if 'already has material animations' in str(e) and base != out and info.get('parts'):
+                look_parts.setdefault(base, {})[armor] = info['parts']  # (built before, or the mod's own dye anims)
+            elif 'already has material animations' not in str(e) and 'no cloth found' not in str(e):
                 print(f'dye: WARNING: {where} dye data not built ({e}); it keeps its cloth tint')
+            continue
         except (KeyError, IndexError, struct.error, RuntimeError, OSError) as e:
             print(f'dye: WARNING: {where} dye data not built ({e}); it keeps its cloth tint')
+            continue
+        n_done += 1
+        if base != out:  # (the look's own Link: its armor actors need animation slots for the dye)
+            look_parts.setdefault(base, {})[armor] = info.get('parts', [])
+    for base, parts_of in look_parts.items():
+        armor_dye_actors(parts_of, pack_dir=os.path.join(base, 'Actor', 'Pack'))
+        # (the look's Link may use the game's pack of that armor, which may not be patched yet: the game's model had no
+        # clear cloth. A slot without dye anims is harmless: the runtime then cloth-tints as before.)
+        root_written += armor_dye_actors(parts_of, skip_done=True)
+    _dye_list_add(root_written)
+    print(f'dye: looks: {n_done} model copies given dye data ({time.time() - t0:.1f} s)')
 
 
-def armor_dye_actors(armor):
-    """(2026-12-04, twilight dye 2) A model's animation slots come from its actor's AS list: the Twilight hood and
-    trousers have none (ASUser Dummy), so their dye animations had no slot to play in (0 slots, runtime log) and only
-    the tunic (which has Upper_SkinColorOnly) took the real dye. Give them the lists the dyeable Hylian hood/trousers
-    use (Head_ColorChangeOnly / Lower_ColorChangeOnly, copied from Armor_001_Head/Lower, which play the "Head"/"Lower"
-    dye animation). Only the game's own packs, only when ASUser is still Dummy. Returns the written paths."""
-    written = []
-    for part in ('Head', 'Lower'):
-        name, donor = f'{armor}_{part}', f'Armor_001_{part}'
-        src = game_file('Actor', 'Pack', name + '.sbactorpack')
-        dsrc = game_file('Actor', 'Pack', donor + '.sbactorpack')
-        if os.path.normcase(src) != os.path.normcase(os.path.join(GAME, 'Actor', 'Pack', name + '.sbactorpack')):
-            print(f'dye: {name} comes from a mod; its actor left as it is')
+_ARMOR_ACTORS = []  # (cache) [(actor name, model folder, part, ASUser)] of the game's Armor_* actor packs
+
+# The animation-slot lists a part gets when its ASUser is Dummy (no slots: the dye anims could not play): names the game
+# already has, so their table entries exist. Head/Lower: the dyeable Hylian hood's/trousers'; Upper: the Twilight
+# tunic's (Upper_SkinColorOnly, which already took the Twilight dye).
+DYE_AS_DONORS = {'Head': ('Armor_001_Head', 'Head_ColorChangeOnly'),
+                 'Lower': ('Armor_001_Lower', 'Lower_ColorChangeOnly'),
+                 'Upper': ('Armor_210_Upper', 'Upper_SkinColorOnly')}
+
+
+def _armor_actors():
+    if _ARMOR_ACTORS:
+        return _ARMOR_ACTORS
+    import armor_dye
+    pdir = os.path.join(GAME, 'Actor', 'Pack')
+    for f in sorted(os.listdir(pdir)):
+        if not (f.startswith('Armor_') and f.endswith('.sbactorpack')) or f.startswith('Armor_Default'):
+            continue
+        name = f[:-len('.sbactorpack')]
+        m = armor_dye.PART_RE.search(name)
+        if not m:
             continue
         try:
+            pack = oead.Sarc(unyaz(open(os.path.join(pdir, f), 'rb').read()))
+            t = aamp(pack, f'Actor/ActorLink/{name}.bxml').objects['LinkTarget']
+            mu = str(t.params['ModelUser'].v)
+            ml = aamp(pack, f'Actor/ModelList/{mu}.bmodellist')
+            folder = str(ml.lists['ModelData'].lists['ModelData_0'].objects['Base'].params['Folder'].v)
+        except (OSError, KeyError, AttributeError, RuntimeError, ValueError):
+            continue
+        _ARMOR_ACTORS.append((name, folder, m.group(1), str(t.params['ASUser'].v)))
+    return _ARMOR_ACTORS
+
+
+def _dye_donor(part):
+    actor, aslist = DYE_AS_DONORS[part]
+    dpack = oead.Sarc(unyaz(open(game_file('Actor', 'Pack', actor + '.sbactorpack'), 'rb').read()))
+    files = {f.name: bytes(f.data) for f in dpack.get_files()
+             if f.name == f'Actor/ASList/{aslist}.baslist' or f.name.startswith('Actor/AS/')}
+    return aslist, files
+
+
+def armor_dye_actors(parts_of, pack_dir=None, skip_done=False):
+    """(2026-12-04, twilight dye 2; 2026-12-05 every armor) A model's animation slots come from its actor's AS list:
+    many undyeable armors' parts have none (ASUser Dummy), so their dye animations had no slot to play in (0 slots,
+    runtime log) and kept the cloth tint. Give every actor of a dyed model folder (all upgrade levels) whose part got
+    a dye animation the donor list of DYE_AS_DONORS, only when its ASUser is still Dummy. parts_of: {model folder
+    (Armor_NNN): [parts]}. pack_dir: a look's own Actor/Pack (only the packs it has; otherwise the game's packs, written
+    to the overlay). Returns the written paths."""
+    written, donors = [], {}
+    for name, folder, part, asuser in _armor_actors():
+        if part not in parts_of.get(folder, ()) or asuser != 'Dummy':
+            continue
+        if pack_dir:
+            src = dst = os.path.join(pack_dir, name + '.sbactorpack')
+            if not os.path.isfile(src):
+                continue
+        else:
+            src = game_file('Actor', 'Pack', name + '.sbactorpack')
+            dst = os.path.join(OUT, 'Actor', 'Pack', name + '.sbactorpack')
+            if os.path.normcase(src) != os.path.normcase(os.path.join(GAME, 'Actor', 'Pack', name + '.sbactorpack')):
+                print(f'dye: {name} comes from a mod; its actor left as it is')
+                continue
+            if skip_done and os.path.isfile(dst):
+                continue
+        try:
+            if part not in donors:
+                donors[part] = _dye_donor(part)
+            aslist, files = donors[part]
             raw = open(src, 'rb').read()
             pack = oead.Sarc(unyaz(raw))
-            dpack = oead.Sarc(unyaz(open(dsrc, 'rb').read()))
             link_rel = f'Actor/ActorLink/{name}.bxml'
             link = aamp(pack, link_rel)
             t = link.objects['LinkTarget']
             if str(t.params['ASUser'].v) != 'Dummy':
-                print(f'dye: {name} already has an AS list; left as it is')
                 continue
-            aslist = f'{part}_ColorChangeOnly'
-            as_rel, list_rel = f'Actor/AS/{part}_Common_ColorChange.bas', f'Actor/ASList/{aslist}.baslist'
             w = oead.SarcWriter.from_sarc(pack)
-            w.files[as_rel] = bytes(dpack.get_file(as_rel).data)
-            w.files[list_rel] = bytes(dpack.get_file(list_rel).data)
+            for rel, data in files.items():
+                w.files[rel] = data
             setp(t, 'ASUser', aslist)
             w.files[link_rel] = link.to_binary()
             out = bytes(w.write()[1])
             if raw[:4] == b'Yaz0':
                 out = bytes(oead.yaz0.compress(out))
-            p = os.path.join(OUT, 'Actor', 'Pack', name + '.sbactorpack')
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, 'wb') as f:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst + '.tmp', 'wb') as f:  # (temp + replace: a look's pack may be a link to the mod's file)
                 f.write(out)
-            written.append(p)
+            os.replace(dst + '.tmp', dst)
+            written.append(dst)
         except (OSError, KeyError, AttributeError, RuntimeError, ValueError) as e:
             print(f'dye: WARNING: {name} actor not given a dye list ({e}); it keeps the cloth tint')
     if written:
-        print('dye: ' + ', '.join(os.path.basename(p) for p in written) + ' given the Hylian set\'s dye AS lists')
+        print(f'dye: {len(written)} armor actors given dye AS lists' + (f' in {pack_dir}' if pack_dir else ''))
     return written
 
 
@@ -2250,6 +2481,7 @@ def main():
     ap.add_argument('--no-arm-wait', action='store_true')  # (see ARM_WAIT)
     ap.add_argument('--no-weapon-elink', action='store_true')  # (2026-11-16: weapon puppets without effect sets)
     ap.add_argument('--no-twilight-dye', action='store_true')  # (see armor_dye_files)
+    ap.add_argument('--no-all-dye', action='store_true')  # (2026-12-05: only the Twilight set gets dye data; see dye_switches)
     ap.add_argument('--looks-only', action='store_true')  # (2026-11-30) take only character-look files from the mods
     ap.add_argument('--look', action='append', default=[], metavar='NAME=DIR')  # (2026-12-01) one character look per dir
     # (2026-12-01, per-mod looks) a world-only mod folder (no character look): applied in full beside the --look dirs

@@ -208,9 +208,53 @@ static bool lookvoice_play_key(const char *key, float dist, int look_override) {
     size_t n = 0;
     // (2026-12-01) a bank names the voice variants PV403_00, _01... (the SLink key is just PV403): first that decodes
     // (2026-12-04) a Face* key names its variant already (PV000_03): that one, else the first variant the bank has
+    // (2026-12-05, GitHub #62) The game picks one of a key's variants at random each time (a push makes several
+    // different grunts); we always played the first one, so a modded partner pushing a crate repeated the same moan the
+    // whole time. Now: which variants the bank has (cached per look and key), then a random one, not the last one
+    // played for that key unless it is the only one. A Face* key that names its variant (PV000_03) still plays that one.
     int16_t *samples = NULL;
     char cand[16], base[12];
     snprintf(base, sizeof base, "%.5s", key);
+    bool named = strlen(key) > 5 && key[5] == '_';
+    static struct { int look; char key[12]; uint16_t mask; int8_t last; } vc[48];
+    static int vc_n;
+    int ci = -1;
+    for (int i = 0; i < vc_n; i++)
+        if (vc[i].look == look && !strcmp(vc[i].key, base)) ci = i;
+    if (ci < 0) {
+        uint16_t mask = 0;
+        for (int v = 0; v < 10; v++) {
+            snprintf(cand, sizeof cand, "%s_%02d", base, v);
+            int r2 = 0;
+            size_t n2 = 0;
+            int16_t *s2 = ach_bars_sound(lookvoice_bank_data, lookvoice_bank_size, cand, &r2, &n2);
+            if (s2) mask |= (uint16_t)(1u << v), free(s2);
+        }
+        ci = vc_n < 48 ? vc_n++ : (int)(plat_now_ns() % 48);
+        vc[ci].look = look, vc[ci].mask = mask, vc[ci].last = -1;
+        snprintf(vc[ci].key, sizeof vc[ci].key, "%s", base);
+        static int said_v;
+        if (said_v++ < 20) LOG("[coop] look voice: look %d %s has variants mask %03x\n", look, base, mask);
+    }
+    int pick = -1;
+    if (!named && vc[ci].mask) {
+        int cnt = __builtin_popcount(vc[ci].mask);
+        static uint32_t rnd = 0x2545f491u;
+        rnd ^= (uint32_t)plat_now_ns(), rnd ^= rnd << 13, rnd ^= rnd >> 17, rnd ^= rnd << 5;
+        if (!rnd) rnd = 0x2545f491u;
+        for (int tries = 0; tries < 4; tries++) {
+            int k = (int)(rnd % (uint32_t)cnt);
+            for (int v = 0; v < 10; v++)
+                if (vc[ci].mask & (1u << v) && k-- == 0) pick = v;
+            if (pick != vc[ci].last || cnt == 1) break;
+            rnd ^= rnd << 13, rnd ^= rnd >> 17, rnd ^= rnd << 5;
+        }
+    }
+    if (pick >= 0) {
+        snprintf(cand, sizeof cand, "%s_%02d", base, pick);
+        samples = ach_bars_sound(lookvoice_bank_data, lookvoice_bank_size, cand, &rate, &n);
+        if (samples) vc[ci].last = (int8_t)pick;
+    }
     for (int v = -1; v < 6 && !samples; v++) {
         if (v < 0) snprintf(cand, sizeof cand, "%s", key);
         else snprintf(cand, sizeof cand, "%s_%02d", base, v);
@@ -251,7 +295,7 @@ static bool lookvoice_play_key(const char *key, float dist, int look_override) {
     free(samples);
     static int said;
     if (said++ < 40)
-        LOG("[coop] look voice: look %d %s from %s (%zu samples at %d Hz, %.1f m, gain %.2f)\n", look, key,
+        LOG("[coop] look voice: look %d %s from %s (%zu samples at %d Hz, %.1f m, gain %.2f)\n", look, cand,
             lookvoice_bank_path, n, rate, dist, gain);
     return true;
 }

@@ -669,6 +669,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/korok.inc"  // (110, KOROKAPPEAR) a Korok found by one player appears for the close partners too
 #include "coop/lynel.inc"  // (111, #23 LYNELARENA) the Coliseum Lynel: the host's level in every game
 #include "coop/bullet.inc"  // (BULLETTIME, issue #43) slow motion shared with the close partners
+#include "coop/party.inc"  // (114, PARTYHUD, issue #42) partners' hearts and stamina panel
 #include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
 #include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
 
@@ -792,6 +793,7 @@ void rt_coop_game_frame(void) {
         korok_frame(gc);  // (110, KOROKAPPEAR)
         lynel_frame(gc);  // (111, LYNELARENA)
         bullet_frame(gc);  // (113, BULLETTIME, issue #43)
+        party_frame(gc);  // (114, PARTYHUD, issue #42)
         korok_dev_frame(gc);
         bodyfind_frame();
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)
