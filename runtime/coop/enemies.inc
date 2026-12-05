@@ -673,6 +673,7 @@ static bool enemy_set_up(uint64_t a) {  // (LYNELTWIN) past the game's dormant f
 }
 
 static void enemy_death_share(Cpu *c, struct Enemy *e);  // (DEADSAVE: enemies_frame.inc)
+static bool beam_guardian_aiming(uint32_t hash);  // (issue #34: beams.inc)
 static int gdt_get_bool(const char *name);
 static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     (void)ctx;
@@ -2268,6 +2269,20 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
             }
             return;
         }
+        // (issue #34) Lynels freeze during standoff/battle transitions when ENEMY_TARGET_LINK is overwritten with
+        // Dm_CoopAvatar every TGT_RESET_NS: mirror GUARDIANAIM so Lynels target the owning player's real Link and
+        // switch targets via ownership hand-over instead of avatar injection. SAVAGEWIND_COOP_LYNELAIM=0: off.
+        static int lynelaim = -1;
+        if (lynelaim < 0) lynelaim = getenv("SAVAGEWIND_COOP_LYNELAIM") ? atoi(getenv("SAVAGEWIND_COOP_LYNELAIM")) : 1;
+        if (lynelaim && !strncmp(e->name, "Enemy_Lynel", 11)) {
+            if (e->tgt_partner || rav_has(enemy_target_actor(e->actor))) {
+                e->tgt_partner = false;
+                e->tgt_ns = now;
+                enemy_set_target(c, e->actor, 0);
+                LOG("[coop] enemy %s %u: Lynel not steered at the avatar (own Link only)\n", e->name, e->hash);
+            }
+            return;
+        }
     }
     // (n4, 2026-11-17) The other player is the remote avatar nearest to it: the partner's, or with MULTITARGET an extra
     // player's (rav: multi.inc; the one it targets now counts TGT_AV_STICK m nearer, no ping-pong between two).
@@ -2593,6 +2608,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
                 stal_lock = true;
             }
         }
+        // (issue #34) Lock Guardian ownership while its targeting laser is charging so hand-over never aborts the shot.
+        if (!stal_lock && !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash)) stal_lock = true;
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         if (!stal_lock && aggro_on()) {
             // Combat (2026-11-14): the enemy fights whoever hit it last (within AGGRO_NS, hitter within
