@@ -593,6 +593,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/avatar.inc"  // the other player's avatar: local state sent, animation states, death rule, gear and armor puppets
 #include "coop/magbeam.inc"  // the native Magnesis beam on each remote avatar
 
+#include "coop/reload.inc"  // (RELOADGUARD) loading a save sends nothing to the other game
 #include "coop/enemies.inc"  // shared enemies: actor list, one health bar, run-time enemies, thaw, hit reaction
 
 #include "coop/horse.inc"  // (2026-11-14) the other player's horse under the riding avatar; ours sent
@@ -729,6 +730,7 @@ void rt_coop_game_frame(void) {
         spawn_hold_frame(plat_now_ns());  // (first: no creations while an event / load runs, crash report 21)
         bloodmoon_frame(gc);
         publish_local(gc);
+        reload_guard_frame(plat_now_ns());  // (after publish_local: local_in_world current)
         splithud_frame();  // (split map: after publish_local, which keeps local_in_world current)
         coop_weather_frame(gc);
         lightning_frame(gc);

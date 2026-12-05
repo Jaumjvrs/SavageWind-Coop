@@ -150,6 +150,9 @@ static struct Obj {
     // breakables (2026-11-12)
     uint64_t driven_ns;     // when we last put it where the other player has it (following)
     uint64_t kill_ns;       // broken because the other player's broke: removed by force if still here then
+    uint64_t life_at;       // (FARBREAK_HIT) a breakable's life address (0: none), its first value, and whether it
+    int32_t life_first;     // went down here (a break, not an unload)
+    bool life_tried, hit;
     // Stasis (2026-11-14, protocol 43; runes.inc)
     bool stasis;            // our Stasis holds it (we own it and send COOP_OBJ_STASIS)
     bool frozen_there;      // the other player's Stasis holds it: our copy is fixed at their pose
@@ -589,6 +592,10 @@ static int brk_pend_n, brk_pend_over;
 static void brk_vanished(uint32_t hash, uint16_t gen, const char *name, const float pos[3], uint64_t now,
                          const char *why) {
     if (!hash) return;
+    if (reload_guard()) {  // (RELOADGUARD: the save's teardown, not a break)
+        LOG("[coop] break: %s %u vanished while a save loads: not sent\n", name, hash);
+        return;
+    }
     if (brk_pend_n > BRK_MASS - 1) { brk_pend_over++; return; }
     brk_pend[brk_pend_n].hash = hash, brk_pend[brk_pend_n].gen = gen, brk_pend[brk_pend_n].at_ns = now;
     memcpy(brk_pend[brk_pend_n].pos, pos, 12);
@@ -602,6 +609,7 @@ static void brk_pend_drop(const char *why) {
     brk_pend_n = brk_pend_over = 0;
 }
 static void brk_pend_flush(uint64_t now) {
+    if (reload_guard()) { brk_pend_drop("a save loads"); return; }
     if (brk_pend_over) { brk_pend_drop("too many at once: a load or an unload"); return; }
     for (int i = 0; i < brk_pend_n; i++) {
         if (now - brk_pend[i].at_ns < BRK_WAIT_NS) continue;
@@ -617,16 +625,21 @@ static void brk_pend_flush(uint64_t now) {
     }
 }
 // The game's own break on our copy: its life to 0 (true), or false when it has no life to take (then delete it).
-static bool brk_kill(Cpu *c, uint64_t a) {
-    if (!brk_loot_on()) return false;
+// The address of a breakable's life (0: none / unknown: not inside the actor).
+static uint64_t brk_life_addr(Cpu *c, uint64_t a) {
     uint64_t vt = LD64(a), fn = in_guest(vt) ? LD64(vt + A_ACTOR_LIFE_VF) : 0;
-    if (fn < 0x7000000000ull || fn >= 0x7003000000ull) return false;
+    if (fn < 0x7000000000ull || fn >= 0x7003000000ull) return 0;
     Cpu saved = *c;
     c->x[0] = a;
     guest_call(c, fn);
     uint64_t life = c->x[0];
     *c = saved;
-    if (life < a || life >= a + 0x2000 || (int32_t)LD32(life) <= 0) return false;  // (not inside the actor: unknown)
+    return life >= a && life < a + 0x2000 ? life : 0;
+}
+static bool brk_kill(Cpu *c, uint64_t a) {
+    if (!brk_loot_on()) return false;
+    uint64_t life = brk_life_addr(c, a);
+    if (!life || (int32_t)LD32(life) <= 0) return false;
     ST32(life, 0);
     return true;
 }
@@ -752,7 +765,21 @@ static struct FbW {
     char name[40];
     float pos[3];
     bool quiet;  // (its vanishing is our own removal or the partner's break: not ours to send)
+    uint64_t life_at;  // (FARBREAK_HIT) its life's address (0: none)
+    int32_t life_first;
+    bool life_tried, hit;  // hit: its life went down here (a break, not an unload)
 } fbw[FB_WATCH];
+// (FARBREAK_HIT, split test 2026-12-02: a camp's barrel and two boxes nobody touched were sent as "broken here (gone,
+// partner not near)" when the map around our Link reloaded - its enemies were attached again in the same second - and
+// the partner's game then removed its barrel "silently", which left it there without a body: walked through.) A
+// vanish is a break only if its life went down before (a breakable without a life: as before).
+// SAVAGEWIND_COOP_FARBREAK_HIT=0: every vanish near us counts (as before).
+#define FB_HIT_M 4.0f
+static bool farbrk_hit_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARBREAK_HIT") && !strcmp(getenv("SAVAGEWIND_COOP_FARBREAK_HIT"), "0"));
+    return on;
+}
 static int fbw_n;
 static bool fbw_alive(const struct FbW *w) {
     return in_guest(w->actor) && in_guest(w->unit) && LD32(w->unit + UNIT_ID) == w->unit_id &&
@@ -780,22 +807,47 @@ static void farbrk_found(Cpu *c, uint64_t a, const char *name, void *ctx) {
 }
 static void farbrk_frame(Cpu *c, uint64_t now, const float me[3], bool together) {
     static uint64_t scan_ns;
+    // (FARBREAK_HIT, split test 2026-12-03: a barrel our player broke read "life untouched": its life and its removal
+    // came in the same frame.) The life is read once more as it goes, while its unit still holds it (being deleted);
+    // and a lone vanish within FB_HIT_M of our Link (no other watched thing gone this frame: an unload takes several)
+    // is a break too.
+    int gone_n = 0;
+    for (int i = 0; i < fbw_n; i++) gone_n += !fbw_alive(&fbw[i]);
     for (int i = 0; i < fbw_n; i++) {
         struct FbW *w = &fbw[i];
         if (!fbw_alive(w)) {
             bool fresh = now - w->seen_ns < 500000000ull && now - w->first_ns > 1000000000ull;
-            if (!together && !w->quiet && w->hash && fresh && dist3(w->pos, me) < BRK_NEAR_M)
-                brk_vanished(w->hash, 0, w->name, w->pos, now, "gone, partner not near");
+            int32_t life_now = w->life_first;
+            if (w->life_at && in_guest(w->unit) && LD32(w->unit + UNIT_ID) == w->unit_id &&
+                LD64(w->unit + UNIT_ACTOR) == w->actor) {
+                life_now = (int32_t)LD32(w->life_at);
+                if (life_now < w->life_first) w->hit = true;
+            }
+            float dm = dist3(w->pos, me);
+            bool by_us = gone_n == 1 && dm < FB_HIT_M;
+            bool unhurt = farbrk_hit_on() && w->life_at && !w->hit && !by_us;
+            if (!together && !w->quiet && w->hash && fresh && dm < BRK_NEAR_M) {
+                if (!unhurt) brk_vanished(w->hash, 0, w->name, w->pos, now,
+                                          w->hit || !w->life_at ? "gone, partner not near" : "gone right by our Link");
+                else LOG("[coop] farbreak: %s %u gone with its life untouched (%d -> %d, %.1f m from us, %d gone at once): "
+                         "an unload, not a break\n", w->name, w->hash, w->life_first, life_now, dm, gone_n);
+            }
             fbw[i--] = fbw[--fbw_n];
             continue;
         }
         w->seen_ns = now;
+        if (!w->life_tried && farbrk_hit_on()) {
+            w->life_tried = true, w->life_at = brk_life_addr(c, w->actor);
+            if (w->life_at) w->life_first = (int32_t)LD32(w->life_at);
+        }
+        if (w->life_at && (int32_t)LD32(w->life_at) < w->life_first) w->hit = true;
         actor_dist(w->actor, me, w->pos);
         if (dist3(w->pos, me) > 220.0f) { fbw[i--] = fbw[--fbw_n]; continue; }
         if (w->hash && now - w->first_ns > 500000000ull && fb_has(w->hash)) {
             static int fb_said;
-            if (coop_log_detail() || fb_said++ < 30) LOG("[coop] farbreak: %s %u was broken in the other game: removed here, silently (no drops)\n", w->name,
-                w->hash);
+            if (coop_log_detail() || fb_said++ < 30)
+                LOG("[coop] farbreak: %s %u was broken in the other game: removed here, silently (no drops)\n", w->name,
+                    w->hash);
             uint64_t a = w->actor;
             uint32_t h = w->hash;
             fbw[i--] = fbw[--fbw_n];
@@ -976,7 +1028,18 @@ static void objects_frame(Cpu *c) {
             if (o->kill_ns || o->parked || !brk_on()) {
                 // (nothing new to share; the protocol 30 rule below, unchanged, when breakables are off)
             } else if (fresh && near && (obj_breakable(o->name) || released)) {
-                if (driven && !released)
+                // (FARBREAK_HIT, sims 2026-12-05, either player: our Link walked ~38 m off a camp with its partner
+                // there; 4 crates seen alive just before, no enemy left, "broke here (gone)" at once and were
+                // removed from the partner's world.) Together too, a vanish is a break only if its life went down
+                // (read once more as it goes) or it went right by our Link.
+                if (o->life_at && in_guest(o->unit) && LD32(o->unit + UNIT_ID) == o->unit_id &&
+                    LD64(o->unit + UNIT_ACTOR) == o->actor && (int32_t)LD32(o->life_at) < o->life_first)
+                    o->hit = true;
+                bool unhurt = farbrk_hit_on() && o->life_at && !o->hit && !released && dist3(o->last, me) >= FB_HIT_M;
+                if (unhurt)
+                    LOG("[coop] break: %s %u vanished with its life untouched (%.1f m from us): an unload, not sent\n",
+                        o->name, o->hash, dist3(o->last, me));
+                else if (driven && !released)
                     LOG("[coop] break: %s %u vanished while our following drove it (our Link %.1f m away): not sent\n",
                         o->name, o->hash, dist3(o->last, me));
                 else
@@ -1340,6 +1403,13 @@ static void objects_frame(Cpu *c) {
             if (sp > ICECHEST_VEL_MAX) for (int k = 0; k < 3; k++) o->vel[k] *= ICECHEST_VEL_MAX / sp;
         }
         memcpy(o->last, pos, 12), o->last_ns = now;
+        if (obj_breakable(o->name) && farbrk_hit_on()) {  // (FARBREAK_HIT: an unload is not a break)
+            if (!o->life_tried) {
+                o->life_tried = true, o->life_at = brk_life_addr(c, o->actor);
+                if (o->life_at) o->life_first = (int32_t)LD32(o->life_at);
+            }
+            if (o->life_at && (int32_t)LD32(o->life_at) < o->life_first) o->hit = true;
+        }
         if (o->owner == 1 && dist3(o->vel, zero) > 0.05f) o->moved_ns = now;
         // Three frames after our player let go of it: its release pose and velocity (a throw's velocity shows in
         // the samples only two frames after the hold ended - probe 2026-11-11).

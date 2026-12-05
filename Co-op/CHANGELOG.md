@@ -43,6 +43,16 @@ Changes on top of 0.4.1. **Co-op protocol 116** (everyone in a room needs the sa
   player's outfit as their target and then stood there (a lookout kept its stance and never rang its bell). Such a
   target is replaced by the player of that game (`SAVAGEWIND_COOP_ARMORAIM=0`).
 
+#### Fixed (world)
+- A barrel or box nobody touched is no longer sent as broken when the map around a player reloads, or when one player
+  walks away from a camp while the other stays there: a vanish counts as a break only if its life went down first
+  (`SAVAGEWIND_COOP_FARBREAK_HIT=0`).
+- Materials a far partner dropped no longer vanish at once: they appear once you come within 25 m
+  (`SAVAGEWIND_COOP_FARDROP=0`).
+- Loading a save no longer changes the partner's world: the boxes, dropped items, map flags and enemy weapons that
+  vanish or change while the save loads are not sent as broken, picked up or destroyed
+  (`SAVAGEWIND_COOP_RELOADGUARD=0`).
+
 ## 0.4.1 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.1** (co-op protocol 115; it does not connect to

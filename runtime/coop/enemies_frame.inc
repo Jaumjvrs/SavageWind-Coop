@@ -10,7 +10,7 @@ static void world_flags(uint64_t now, const float *me) {
     for (uint32_t i = 0; i < count; i++) {
         uint64_t f = LD64(ptrs + 8ull * i);
         uint8_t v = in_guest(f) ? (LD8(f + 0xb) & 1) : 0;
-        if (!baseline && v && !flag_val[i]) {
+        if (!baseline && v && !flag_val[i] && !reload_guard()) {  // (RELOADGUARD: the save's flags)
             uint32_t crc = LD32(f + 0xc);
             bool ours = true;
             for (int k = 0; k < 64; k++)

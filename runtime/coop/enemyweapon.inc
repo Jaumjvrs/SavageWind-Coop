@@ -152,6 +152,7 @@ static void enemyweapon_event(const uint8_t *data, int len) {
 }
 
 static void ew_send(struct Enemy *e, struct EwState *s, int k, const char *name, uint32_t taken) {
+    if (reload_guard()) return;  // (RELOADGUARD: slots emptied by the save's teardown; sent again after it if changed)
     CoopEnemyWeapon ev = {0};
     ev.hash = e->hash, ev.slot = (uint8_t)k;
     memcpy(ev.name, name, strlen(name));
