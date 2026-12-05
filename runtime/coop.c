@@ -12,6 +12,7 @@
 //   params: {vtable = *(0x7001d664b0) + 0x10, 0, buffer[0xc4]}; buffer cleared by 0x700112615c(buffer) and filled by
 //     0x7001126168(buffer, value *, key SafeString *, size, type): key "@P" (0x7001632442), vec3 (size 12, type 4).
 //   SafeString: {vtable = *(0x7001d66260) + 0x10, const char *}.
+#include <ctype.h>
 #include <math.h>
 #include <zlib.h>
 #include <stdio.h>
@@ -23,6 +24,7 @@
 #include "control_cells.h"
 #include "control_mem.h"
 #include "coop_net.h"
+#include "coop_steam.h"
 #include "coop_split.h"
 #include "coop_split_hud.h"
 #include "coop_voice.h"
@@ -654,6 +656,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/evcalm.inc"  // (2026-11-18) the avatars during our events: animated, no pushing, hidden in shared cutscenes
 
 #include "coop/npc.inc"  // (2026-11-20) townspeople in the same places for both players (rides in the enemy packet)
+#include "coop/roadnpc.inc"  // (2026-12-04, ROADNPC) the host's road travellers and donkeys for both players
 #include "coop/enemies_frame.inc"  // per-frame work of the shared enemies (uses the world and gate code above)
 #include "coop/fauna.inc"  // (2026-11-19, protocol 80) birds, fish, insects: the host's are the guest's while close
 #include "coop/wildlife.inc"
@@ -665,6 +668,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/rest.inc"  // (107, REST) campfire / inn rest vote & shared clock advance
 #include "coop/korok.inc"  // (110, KOROKAPPEAR) a Korok found by one player appears for the close partners too
 #include "coop/lynel.inc"  // (111, #23 LYNELARENA) the Coliseum Lynel: the host's level in every game
+#include "coop/bullet.inc"  // (BULLETTIME, issue #43) slow motion shared with the close partners
 #include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
 #include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
 
@@ -677,6 +681,8 @@ void rt_coop_game_frame(void) {
         if (coop_net_on() && !getenv("SAVAGEWIND_COOP_NAME") && g_settings.coop_name[0]) coop_net_set_name(g_settings.coop_name);
         multi_snapshot();  // (multi: the avatar state as at start)
     }
+    coop_steam_idle();  // (Steam started only for the co-op menu's host list: shut down when unused)
+    bt_trace_frame();  // (dev, SAVAGEWIND_COOP_BTTRACE=1)
     lookapply_frame();  // (LOOKAPPLY) after a restart to apply the look: co-op and split-screen players come back
     puppet_frame();
     Cpu *gc = kernel_current_cpu();
@@ -785,6 +791,7 @@ void rt_coop_game_frame(void) {
         rest_frame(gc);
         korok_frame(gc);  // (110, KOROKAPPEAR)
         lynel_frame(gc);  // (111, LYNELARENA)
+        bullet_frame(gc);  // (113, BULLETTIME, issue #43)
         korok_dev_frame(gc);
         bodyfind_frame();
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)

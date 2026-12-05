@@ -217,16 +217,25 @@ static void spawned_frame(Cpu *c, uint64_t now) {
     if (peer_here && !coop_net_is_host() && coop_net_partner_id() == 0)
         wildlife_guest_population(c, me, rs.pos);
     CoopSpawnName names[COOP_SPAWN_NAMES];
-    int nn = 0, natives = 0;
+    // (ROADNPC, roadnpc.inc) the host's run-time road travellers' names take turns with the run-time enemies'
+    static CoopSpawnName road_names[ROAD_MAX];
+    int road_n = road_native_names(road_names, ROAD_MAX);
+    int nn = 0, natives = road_n;
     for (int i = 0; i < enemy_count; i++)
         if (enemies[i].spawned && enemies[i].native && enemies[i].actor) natives++;
-    for (int i = 0, j = 0; i < enemy_count && nn < COOP_SPAWN_NAMES; i++) {
-        const struct Enemy *e = &enemies[i];
-        if (!(e->spawned && e->native && e->actor)) continue;
+    for (int i = 0, j = 0; i < enemy_count + road_n && nn < COOP_SPAWN_NAMES; i++) {
+        if (i < enemy_count) {
+            const struct Enemy *e = &enemies[i];
+            if (!(e->spawned && e->native && e->actor)) continue;
+        }
         int turn = j++;
         if (natives > COOP_SPAWN_NAMES && (turn - name_turn + natives) % natives >= COOP_SPAWN_NAMES) continue;
-        names[nn] = (CoopSpawnName){.id = e->hash};
-        snprintf(names[nn].name, sizeof names[nn].name, "%s", e->name);
+        if (i < enemy_count) {
+            names[nn] = (CoopSpawnName){.id = enemies[i].hash};
+            snprintf(names[nn].name, sizeof names[nn].name, "%s", enemies[i].name);
+        } else {
+            names[nn] = road_names[i - enemy_count];
+        }
         nn++;
     }
     name_turn = natives ? (name_turn + COOP_SPAWN_NAMES) % natives : 0;
@@ -485,7 +494,7 @@ static void spawned_frame(Cpu *c, uint64_t now) {
 // frame the way pvp.inc sweeps the enemies' blades) is tested against the skull copy (a short upright capsule over its
 // origin); a touch is our hit: its life goes to 0 and the "hit here" path below counts it (sent: the runner's skull
 // dies too) and removes our copy. One skull per swing. SAVAGEWIND_COOP_STALSKULLHIT=0: off.
-#define SKULL_HIT_R 0.55f   // blade (with the game's hit margin) to the skull capsule's axis
+#define SKULL_HIT_R 0.7f    // blade (with the game's hit margin) to the skull capsule's axis (2026-12-04: 0.55 missed real swings at 0.56-0.78 m in the user's split test)
 #define SKULL_HIT_LO -0.1f  // capsule axis from origin + LO to origin + HI (the skull lies on the ground)
 #define SKULL_HIT_HI 0.6f
 static struct {
@@ -610,8 +619,11 @@ static void enemies_frame(Cpu *c) {
         } else LOG("[coop] flinch (dev): no enemy\n");
     }
     // (2026-11-20, coop/npc.inc) townspeople: owners and followers first; our entries go into this packet
-    CoopEnemyDamage npc_out[NPC_SEND_MAX];
-    int npc_n = npc_frame(c, plat_now_ns(), npc_out, NPC_SEND_MAX);
+    // (2026-12-04, coop/roadnpc.inc) the host's road travellers first, then the townspeople
+    CoopEnemyDamage npc_out[ROAD_SEND_MAX + NPC_SEND_MAX];
+    int npc_n = road_frame(c, plat_now_ns(), npc_out, ROAD_SEND_MAX);
+    int road_keep = npc_n < 3 ? npc_n : 3;  // (packet slots kept for the nearest travellers, see below)
+    npc_n += npc_frame(c, plat_now_ns(), npc_out + npc_n, NPC_SEND_MAX);
     char area[96];
     uint32_t here = local_area(area, sizeof area);
     // Only a load or an area change drops the pointers (the totals stay). Not the avatar's settle timer: that once
@@ -866,7 +878,8 @@ static void enemies_frame(Cpu *c) {
             // (then base rises and the totals apply). SAVAGEWIND_COOP_DORMANT=0: off.
             static int dormant_c = -1;
             if (!settling && !e->spawned && !e->animal && e->base <= 1 && life <= 1 && !chuchu_name(e->name) &&
-                !strstr(e->name, "_Bone") && env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body(e->actor)) {
+                !stal_body_name(e->name) && !stal_head_name(e->name) &&
+                env_on("SAVAGEWIND_COOP_DORMANT", &dormant_c) && !enemy_body(e->actor)) {
                 settling = true;
                 uint32_t rd = coop_net_remote_damage(e->hash);
                 // (DORMANTKILL, 2026-12-02, 3-player split playtest: player 3 killed a camp Bokoblin, 13 damage, that
@@ -1038,6 +1051,25 @@ static void enemies_frame(Cpu *c) {
                             e->hash, t);
                     }
                     if (!e->apart_pending && stal_busy_as(las)) e->apart_took = true;
+                    // (STALAPARTRETRY, 2026-12-04; user's split test 2026-12-03: twice the copy's own AS stayed
+                    // DoubleAttack / Catch and the knock never took) Not taken yet: the same hit again every 0.25 s up
+                    // to 1.2 s, never once the body is in pieces (a second knock on a pile kills it). The receiver
+                    // words are logged per try (what the game left there). SAVAGEWIND_COOP_STALAPARTRETRY=0: off.
+                    static int retry_c = -1;
+                    if (!e->apart_pending && !e->apart_took && t < 1.2 && !stal_busy_as(las) && life > 0 &&
+                        now - e->apart_try_ns > 250000000ull && env_on("SAVAGEWIND_COOP_STALAPARTRETRY", &retry_c)) {
+                        uint64_t rcv = LD64(e->actor + ENEMY_RECEIVER);
+                        if (!e->apart_try_ns) {
+                            e->apart_try_ns = now;  // (the first try was the hit itself: wait 0.25 s from here)
+                        } else if (in_guest(rcv)) {
+                            LOG("[coop] enemy %s %u: apart here: knock not taken after %.2f s (AS %s; receiver +44 %u "
+                                "+48 %u +54 %#x +5c %u +7c %u +8c %#x): again\n", e->name, e->hash, t, las,
+                                LD32(rcv + 0x44), LD32(rcv + 0x48), LD32(rcv + 0x54), LD32(rcv + 0x5c),
+                                LD32(rcv + 0x7c), LD32(rcv + 0x8c));
+                            enemy_inject_knock(e->actor, 5);
+                            e->apart_try_ns = now;
+                        }
+                    }
                     const char *end = NULL;
                     if (life <= 0)
                         end = "its life is 0 here";
@@ -1097,7 +1129,7 @@ static void enemies_frame(Cpu *c) {
                         }
                         enemy_ai(e, true);  // (STALPAD: its real life back first)
                         e->following = false;
-                        e->apart_ns = now, e->apart_took = false, e->apart_as[0] = 0;
+                        e->apart_ns = now, e->apart_took = false, e->apart_as[0] = 0, e->apart_try_ns = 0;
                         e->apart_pending = !enemy_inject_knock(e->actor, 5);
                         LOG("[coop] enemy %s %u: the other side's fell apart: the real knock-apart hit here too (%s; "
                             "skull %u %s)\n", e->name, e->hash, e->apart_pending ? "waits for its damage receiver" : "in",
@@ -1107,6 +1139,40 @@ static void enemies_frame(Cpu *c) {
             }
             static int stalhit_c = -1;
             bool advance_applied = true;
+            // (STALPILEHIT, 2026-12-04, user's split test 2026-12-03 round 2) A partner's hit on a body we run that lies in
+            // pieces, is getting up, dies, or still has a hit of the game's own waiting in its receiver (+0x44 is reset
+            // by the game the frame after a hit), or whose skull broke a moment ago: no injected knock-apart hit. A swing
+            // that broke a skull also struck its bone pile, and that injected hit replaced the game's own "skull died"
+            // hit, so the body got up headless and fought on. A hit on a pile only hurries its getting up in the game
+            // (STALPILE, removed), so it is dropped; a pending game hit is waited for (the next frame tries again).
+            // SAVAGEWIND_COOP_STALPILEHIT=0: off.
+            static int pilehit_c = -1;
+            if (stal_body && e->mine && stalknock_on() && !settling && life > 0 && remote > e->applied_remote &&
+                env_on("SAVAGEWIND_COOP_STALPILEHIT", &pilehit_c)) {
+                char pas[64] = "";
+                player_as_name(c, e->actor, pas, sizeof pas);
+                uint64_t rcv = LD64(e->actor + ENEMY_RECEIVER);
+                bool pending = in_guest(rcv) && LD32(rcv + 0x44) != 0;
+                bool broke = false;
+                uint32_t hid = stal_head_id(e->hash);
+                uint64_t held = stal_linked_head(c, e->actor);
+                for (int h = 0; h < enemy_count; h++)
+                    if (stal_head_name(enemies[h].name) && enemies[h].skullbroke_ns &&
+                        now - enemies[h].skullbroke_ns < 3000000000ull &&
+                        (enemies[h].hash == hid || (held && enemies[h].actor == held)))
+                        broke = true;
+                if (stal_busy_as(pas) || broke) {
+                    LOG("[coop] enemy %s %u hit by the other player while %s (AS %s): not passed on (the game's own "
+                        "rule)\n", e->name, e->hash, broke ? "its skull just broke" : "in pieces or busy", pas);
+                    e->applied_remote = remote;
+                } else if (pending) {
+                    static uint64_t said;
+                    if (now - said > 1000000000ull)
+                        said = now, LOG("[coop] enemy %s %u hit by the other player: waits, the game's own hit is still "
+                                        "pending\n", e->name, e->hash);
+                    remote = e->applied_remote;  // (this frame: nothing new; the next one tries again)
+                }
+            }
             if (stal_body && e->mine) {
                 if (!settling && life > 0 && e->last > 0 && remote > e->applied_remote &&
                     enemy_body(e->actor) && env_on("SAVAGEWIND_COOP_STALHIT", &stalhit_c)) {
@@ -1317,7 +1383,9 @@ static void enemies_frame(Cpu *c) {
     int unloaded_hurt = 0;
     for (int i = 0; i < enemy_count; i++)
         if (!enemies[i].actor && enemies[i].own && !sent[i]) unloaded_hurt++;
-    int loaded_max = COOP_ENEMY_MAX - (unloaded_hurt < ENEMY_KEEP_SLOTS ? unloaded_hurt : ENEMY_KEEP_SLOTS);
+    // (2026-12-04) The unloaded hurt ones filled every slot the animals left: the travellers, last in line, got none.
+    int slots = COOP_ENEMY_MAX - road_keep;
+    int loaded_max = slots - (unloaded_hurt < ENEMY_KEEP_SLOTS ? unloaded_hurt : ENEMY_KEEP_SLOTS);
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
     for (int i = 0; i < enemy_count; i++)
         if (enemies[i].actor && !sent[i]) {
@@ -1336,14 +1404,14 @@ static void enemies_frame(Cpu *c) {
         enemy_entry(c, &enemies[order[j]], &out[picked++]);
         sent[order[j]] = true;
     }
-    for (int j = 0; j < enemy_count && picked < COOP_ENEMY_MAX; j++) {
+    for (int j = 0; j < enemy_count && picked < slots; j++) {
         rotate = (rotate + 1) % enemy_count;
         struct Enemy *e = &enemies[rotate];
         if (e->actor || !e->own || sent[rotate]) continue;
         enemy_entry(c, e, &out[picked++]);
         sent[rotate] = true;
     }
-    for (int j = 0; j < n && picked < COOP_ENEMY_MAX; j++)  // (slots left over: more loaded ones)
+    for (int j = 0; j < n && picked < slots; j++)  // (slots left over: more loaded ones)
         if (!sent[order[j]] && !(enemies[order[j]].animal && picked >= animal_max)) {
             enemy_entry(c, &enemies[order[j]], &out[picked++]);
             sent[order[j]] = true;

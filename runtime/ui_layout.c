@@ -141,6 +141,19 @@ bool rt_ui_layout_pane_draw(Cpu *c, void (*native)(Cpu *)) {
     bool elem_on = hud_elem_enabled();
     if ((layout_kind == UI_LAYOUT_HUD && ui_champion_row(name)) || (layout_kind == UI_LAYOUT_DIALOGUE && ui_dpad_guide(name)))
         return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, -1, 1) | (elem_on ? hud_elem_tag(HUD_ELEM_DPAD) : 0));  // (both under the hearts, in their corner)
+    // (coop, 2026-12-04, user in split screen: the stamina wheel "glitches slightly in position, moves a few inches to
+    // the left, above") The wheel floats next to Link, so its centre wanders across the screen's three-by-three zones;
+    // each time it crossed a zone line its anchor flipped from the middle to an edge, and on a tall window (a split
+    // screen half, HUD at edges) the edge move shifted it at once. It now always takes the middle's anchor (a part
+    // kept whole). SAVAGEWIND_COOP_STAMINAANCHOR=0: the zone of its centre again.
+    static int stam_anchor = -1;
+    if (stam_anchor < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_STAMINAANCHOR");
+        stam_anchor = !(e && e[0] == '0' && !e[1]);
+    }
+    if (layout_kind == UI_LAYOUT_HUD && stam_anchor && (ui_pane_is(name, "Pa_Ganbari_00") || ui_pane_is(name, "Pa_GanbariEx_00")))
+        return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, 0, 0) | layout_scope_flags |
+                                        (elem_on ? hud_elem_tag(HUD_ELEM_STAMINA) : 0));
     if (layout_kind == UI_LAYOUT_HUD && elem_on) {
         if (ui_pane_is(name, "Pa_HeartGauge_00") && (g_settings.hud_size_hearts != 100 || g_settings.hud_size != 100))
             return ui_pane_scope(c, native, hud_group_kind(UI_LAYOUT_HUD, -1, 1) | hud_elem_tag(HUD_ELEM_HEARTS));

@@ -258,6 +258,7 @@ typedef struct {
     char code[64];       // the join code ("" none)
     char name[COOP_NAME_LEN];  // this player's name shown to the others ("" none)
     bool loopback;       // host a room reachable only from this PC
+    bool steam;          // (coop-steam) over Steam's relay network (join: peer "steam:<SteamID64>"; runtime/coop_steam.h)
 } CoopNetConfig;
 bool coop_net_env_config(CoopNetConfig *out);  // false: no SAVAGEWIND_COOP_PORT / _PEER (menu decides)
 bool coop_net_start(const CoopNetConfig *cfg);  // false: not started (coop_net_error says why); already on: false
@@ -766,9 +767,10 @@ typedef struct {
     uint32_t area;   // crc of the sender's area, not 0
     float pos[3];    // the object; finite, |x| <= 100000
     uint8_t on;      // 1 lit, 0 put out
-    uint8_t flags;   // 0 (reserved)
+    uint8_t flags;   // COOP_FIRE_BLUE or 0 (protocol 112; was reserved 0)
     uint8_t pad[2];  // 0
 } CoopFire;
+#define COOP_FIRE_BLUE 0x01  // (protocol 112, #37) lit with a blue flame (the Hateno lanterns)
 bool coop_fire_ok(const CoopFire *e);  // (the receiver's validation; tests)
 // (protocol 83, coop-grassfire) Grass caught fire in the sender's game away from any fire it already had (a new fire,
 // not its spread; runtime/coop/grassfire.inc): the other games set their grass there on fire with the game's own grass
@@ -1040,6 +1042,18 @@ typedef struct {
     uint8_t pad[3];   // 0
 } CoopKorok;
 bool coop_korok_ok(const CoopKorok *e);  // (the receiver's validation; tests)
+// (113, BULLETTIME, issue #43) The sender's game runs in slow motion (Flurry Rush, bow aimed in mid-air): its clock's
+// time speed (runtime/coop/bullet.inc). Sent when it starts, changes and ends, and every 0.5 s while it lasts; a close
+// partner in the same area runs at the same speed (an event older than 1 s no longer counts).
+#define COOP_EV_BULLET 44
+typedef struct {
+    uint32_t area;    // the sender's area (non-zero)
+    float pos[3];     // the sender's Link: finite, |x|, |y|, |z| <= 10000
+    float speed;      // the time speed: 0.02..1 (1: slow motion ended)
+    uint8_t seq;      // counts the sends (any value)
+    uint8_t pad[3];   // 0
+} CoopBullet;
+bool coop_bullet_ok(const CoopBullet *e);  // (the receiver's validation; tests)
 // (DISHINV, more than two players) A dish goes to one player only (the nearest one within 10 m): sent with
 // coop_net_send_event_to(to_pid) (guest -> guest through the host); never broadcast (coop_net_send_event refuses it).
 // Only player to_pid takes it: every receiver checks to_pid / to against itself, from_pid against the sender.

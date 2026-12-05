@@ -26,6 +26,18 @@ bool split_audio_default_name(char *out, int cap);      // the device the defaul
 // runtime/services/audio.c: the output's fade (1 audible, 0 silent), over SPLIT_AUDIO_FADE_S
 void split_audio_duck(bool quiet);
 float split_audio_level(void);
+// (2026-12-04: a changed player 2 sound setting waited for a restart.) Player 2 sound changes live: player 1
+// writes the choice to <data root>/split-player2/split_audio.txt (at player 2's start and whenever the menu changes
+// it); player 2's game reads it about once a second, sets its own environment as player 1 would have started it, and
+// bumps this number. Whatever read that environment once reads it again when the number moves (the sound output is
+// opened again, on the new device or not at all; its gain, the music, the look voices, the fade near player 1).
+// SAVAGEWIND_COOP_SPLITAUDIOLIVE=0: as before (the next start).
+int split_audio_generation(void);
+void split_audio_guest_poll(void);  // runtime/coop_split.cpp: player 2, each frame
+void split_audio_publish(void);     // runtime/coop_split.cpp: player 1, after the menu changed Player 2 sound
+// runtime/services/audio.c: the game's output gain now (volume setting x SAVAGEWIND_AUDIO_GAIN x the fade above, 0
+// while muted unfocused). Sound we play outside the game's mixer (co-op look voices) is scaled by it.
+float audio_output_gain(void);
 
 #ifdef __cplusplus
 }

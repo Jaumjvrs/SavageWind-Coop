@@ -665,6 +665,7 @@ bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, 
         snprintf(gain, sizeof gain, "%.3f", (base && *base ? atof(base) : 1.0) * SPLIT_SHARED_VOLUME);
         env_set(env, "SAVAGEWIND_AUDIO_GAIN", gain);
     }
+    if (!banner && slot == 1) split_audio_publish();  // (what this game starts with; later changes go live)
     if (!banner) fprintf(stderr, "[split] Player %d sound: %s%s%s%s\n", slot + 1,
             audio == SPLIT_AUDIO_SHARED ? "shared speakers" : audio == SPLIT_AUDIO_DEVICE ? "own device " : "off",
             audio == SPLIT_AUDIO_DEVICE ? "\"" : "", audio == SPLIT_AUDIO_DEVICE ? g_settings.split_audio_device : "",
@@ -1088,6 +1089,7 @@ void coop_split_poll(SDL_Window *window) {
             fflush(nullptr);  // shader threads: lavapipe crashed in LLVM during teardown)
             _exit(0);
         }
+        split_audio_guest_poll();  // (Player 2 sound changed by player 1: runtime/split_audio.h)
         if (g_child) focus_state();
         return;
     }

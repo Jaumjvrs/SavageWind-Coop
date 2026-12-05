@@ -34,6 +34,7 @@
 #include "../settings.h"
 #include "../shrine_sensor.h"
 #include "../music_volume.h"
+#include "../split_audio.h"
 #include "archive.h"
 #include "fs_layout.h"
 #include "save_profiles.h"
@@ -2397,11 +2398,14 @@ static MuteFile *g_mute;
 static pthread_mutex_t g_mute_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static bool no_music(void) {
-    static int on = -1;
-    if (on < 0) {
+    static int on = -1, gen;
+    if (on < 0 || gen != split_audio_generation()) {  // (Player 2 sound changed live: runtime/split_audio.h)
+        gen = split_audio_generation();
         const char *v = getenv("SAVAGEWIND_NO_MUSIC");
+        int was = on;
         on = v && *v && strcmp(v, "0");
-        if (on) LOG("[fs] no music (SAVAGEWIND_NO_MUSIC): music files read as silence\n");
+        if (on && was != 1) LOG("[fs] no music (SAVAGEWIND_NO_MUSIC): music files read as silence\n");
+        else if (!on && was == 1) LOG("[fs] music files read as they are again (Player 2 sound changed)\n");
     }
     return on;
 }

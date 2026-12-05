@@ -116,7 +116,7 @@ static struct {
     struct {
         uint64_t actor, model;
         uint32_t id;
-        bool native_dyed, cloth_tinted;
+        bool native_dyed, cloth_tinted, undyeable;  // (undyeable: no dye anims, armor_dye_missing)
     } slot[COOP_ARMOR_SLOTS];
 } own_tint;
 
@@ -134,6 +134,16 @@ static uint64_t own_tint_model(uint64_t actor) {
     return in_guest(m) && in_guest(LD64(m + 0x40)) && (int)LD32(m + 0x38) > 0 ? m : 0;
 }
 
+// (2026-12-04 twilight) An armor the game never dyes (StainColor -1, e.g. Twilight Armor_210) can still get the real
+// dye when a look mod gave its model the dye anims (armor_dye.py): use frame 0 as its own colour. When the model has
+// no dye anims armor_native_dye fails with armor_dye_missing and the cloth tint is used as before.
+// Off: SAVAGEWIND_COOP_DYE_NOSTAIN=0. Returns the base frame, or -1 = no native dye.
+static int dye_base_stain(int original) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_DYE_NOSTAIN");
+    if (original >= 0 && original <= 15) return original;
+    return original < 0 && on ? 0 : -1;
+}
 static void own_tint_frame(Cpu *c) {
     // A temporary pause in placement/model updates need not replace the actor or its armor.
     if (!own_tint_on() || !local_in_world() || framepace_loading_ui()) return;
@@ -197,7 +207,7 @@ static void own_tint_frame(Cpu *c) {
             if (own_tint.slot[i].model != models[i]) continue;
             if (own_tint.slot[i].native_dyed) {
                 // The co-op dye only changes the model. The actor still holds the game's real dye.
-                int st = (int)LD32(armors[i] + ARMOR_STAIN_COLOR);
+                int st = dye_base_stain((int)LD32(armors[i] + ARMOR_STAIN_COLOR));
                 if (st >= 0 && st <= 15 && armor_native_dye(c, armors[i], i, st, anames[i], st)) {
                     if (coop_look_log())
                         LOG("[coop] looks: own %s restored StainColor %d\n", anames[i], st);
@@ -235,6 +245,7 @@ static void own_tint_frame(Cpu *c) {
             own_tint.slot[i].model = models[i];
             own_tint.slot[i].native_dyed = false;
             own_tint.slot[i].cloth_tinted = false;
+            own_tint.slot[i].undyeable = false;
         }
     }
     bool mats_req = plat_now_ns() < looks_mats_until && own_tint.mats_seq != looks_mats_seq;
@@ -250,10 +261,12 @@ static void own_tint_frame(Cpu *c) {
     if (need_dye) {
         for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
             if (!models[i]) continue;
-            int original = (int)LD32(armors[i] + ARMOR_STAIN_COLOR);
+            int original = dye_base_stain((int)LD32(armors[i] + ARMOR_STAIN_COLOR));
             if (original >= 0 && original <= 15 &&
                 armor_native_dye(c, armors[i], i, stain, anames[i], original))
                 own_tint.slot[i].native_dyed = true;
+            else if (original >= 0 && original <= 15)
+                own_tint.slot[i].undyeable = armor_dye_missing;
             if (own_tint.slot[i].native_dyed) native_n++;
         }
     } else {
@@ -268,7 +281,9 @@ static void own_tint_frame(Cpu *c) {
             if (own_tint.slot[i].native_dyed) {
                 if (own_tint.slot[i].cloth_tinted) model_damage_color(c, armors[i], zero, false, anames[i]);
                 own_tint.slot[i].cloth_tinted = false;
-            } else if ((int)LD32(armors[i] + ARMOR_STAIN_COLOR) < 0) {
+            } else if ((int)LD32(armors[i] + ARMOR_STAIN_COLOR) < 0 || own_tint.slot[i].undyeable) {
+                // (2026-12-04: an undyeable set such as Twilight, Armor_210, has StainColor 0 on some saves: it got
+                // no colour at all; now the cloth tint like the partner's figure)
                 model_damage_color(c, armors[i], tcol, true, anames[i]);
                 own_tint.slot[i].cloth_tinted = true;
                 cloth_n++;
@@ -773,9 +788,93 @@ static void looks_tags_frame(Cpu *c) {
     looks_parrows_store(parrows, narr);
 }
 
+// ---- the inventory screen's Link figure in our colour (2026-12-04: the inventory screen's
+// character did not wear the chosen colour). 1.9.0: the pause menu's figure is its own actor
+// ("PauseMenuPlayer", FUN_7100d41598) whose manager singleton is *0x7001e15fb8; mgr+0x90 = its equipment object (the
+// player's class, slots equip+0x10+i*0x10, A_EQUIP_GET). Its armor pieces are real Armor_* actors that the menu spawns
+// with ArmorDyeColor = the pouch item's dye and respawns when the name or +0x858 (FUN_7101174b68) differs, so +0x858
+// is left alone: the models get the same native dye / cloth tint as our own Link. SAVAGEWIND_COOP_FIGTINT=0: off.
+#define A_PAUSE_PLAYER_MGR 0x7001e15fb8ull
+#define FIGURE_EQUIP 0x90
+static struct {
+    uint64_t actor[COOP_ARMOR_SLOTS], model[COOP_ARMOR_SLOTS];
+    uint32_t id[COOP_ARMOR_SLOTS];
+    int tint[COOP_ARMOR_SLOTS], frames;
+    bool logged;
+} fig_tint;
+static void figure_tint_frame(Cpu *c) {
+    static int on_c = -1;
+    if (!own_tint_on() || !env_on("SAVAGEWIND_COOP_FIGTINT", &on_c) || !local_paused()) {
+        fig_tint.logged = false;
+        return;
+    }
+    uint64_t mgr = LD64(A_PAUSE_PLAYER_MGR);
+    uint64_t equip = in_guest(mgr) ? LD64(mgr + FIGURE_EQUIP) : 0;
+    if (!in_guest(equip) || !in_guest(equip + 0x10 + COOP_ARMOR_SLOTS * 0x10)) return;
+    float tcol[4] = {0, 0, 0, 0};
+    int want = g_settings.coop_tint >= 0 && g_settings.coop_tint < COOP_TINT_COUNT ? g_settings.coop_tint : 0;
+    int tint = looks_tint_color(want, tcol) ? want : 0;
+    bool refresh = ++fig_tint.frames >= TINT_REFRESH;
+    if (refresh) fig_tint.frames = 0;
+    if (!outfit_out) outfit_out = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!outfit_out) return;
+    static const float zero[4] = {0, 0, 0, 0};
+    int stain = looks_stain_color(tint), native_n = 0, cloth_n = 0, worn = 0;
+    bool changed = false;
+    Cpu saved = *c;
+    for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
+        memset((void *)(uintptr_t)outfit_out, 0, 0x20);
+        *c = saved;
+        c->x[0] = equip + 0x10 + (uint64_t)i * 0x10;
+        c->x[1] = outfit_out;
+        guest_call(c, A_EQUIP_GET);
+        uint64_t it = LD64(outfit_out + 8);
+        *c = saved;
+        c->x[0] = outfit_out;
+        guest_call(c, A_HANDLE_RELEASE);
+        *c = saved;
+        if (!in_guest(it) || !in_guest(it + 0x900) || LD8(it + PROC_STATE) == 3) continue;
+        const char *in = (const char *)(uintptr_t)(it + 0x1c);
+        if (strncmp(in, "Armor_", 6) || !strncmp(in, "Armor_Default", 13)) continue;
+        uint64_t model = own_tint_model(it);
+        if (!model) continue;
+        worn++;
+        uint32_t id = LD32(it + PROC_ID);
+        bool fresh = it != fig_tint.actor[i] || id != fig_tint.id[i] || model != fig_tint.model[i];
+        // (a fresh actor already shows its real dye: nothing to do in the default colour)
+        if (!fresh && !refresh && fig_tint.tint[i] == tint) continue;
+        if (fresh && !tint) {
+            fig_tint.actor[i] = it, fig_tint.id[i] = id, fig_tint.model[i] = model, fig_tint.tint[i] = 0;
+            continue;
+        }
+        if (fresh || fig_tint.tint[i] != tint) changed = true;
+        char name[32];
+        snprintf(name, sizeof name, "%.31s", in);
+        int raw_stain = (int)LD32(it + ARMOR_STAIN_COLOR), original = dye_base_stain(raw_stain);
+        int st = tint ? stain : original;  // (back to the default colour: the item's own dye)
+        bool dyed = original >= 0 && original <= 15 && st >= 0 && st <= 15 &&
+                    armor_native_dye(c, it, i, st, name, original);
+        if (dyed) {
+            native_n++;
+            model_damage_color(c, it, zero, false, name);
+        } else if (armor_dye_missing || original < 0 || raw_stain < 0) {
+            model_damage_color(c, it, tint ? tcol : zero, tint != 0, name);
+            if (tint) cloth_n++;
+        } else {
+            continue;  // (its dye textures not ready yet: try again next frame)
+        }
+        fig_tint.actor[i] = it, fig_tint.id[i] = id, fig_tint.model[i] = model, fig_tint.tint[i] = tint;
+    }
+    if (changed || !fig_tint.logged)
+        LOG("[coop] looks: inventory figure (mgr %llx, equip %llx) in colour %d: %d worn, %d native-dyed + %d cloth-tinted\n",
+            (unsigned long long)mgr, (unsigned long long)equip, tint, worn, native_n, cloth_n);
+    fig_tint.logged = true;
+}
+
 static void looks_frame(Cpu *c) {
     looks_publish();
     own_tint_frame(c);
+    figure_tint_frame(c);
     looks_tags_frame(c);
 }
 

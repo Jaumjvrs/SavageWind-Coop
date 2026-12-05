@@ -159,8 +159,18 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
                     snprintf(name + strlen(name), sizeof name - strlen(name), "%s%s", i > 4 ? " " : "", argv[i]);
                 snprintf(g_settings.split_audio_device, sizeof g_settings.split_audio_device, "%s", name);
             }
+            split_audio_publish();  // (2026-12-04: a player 2 who plays gets it at once)
             control_field_int(r, "audio", mode);
             control_field_str(r, "audio_device", g_settings.split_audio_device);
+            return;
+        }
+        // (dev, 2026-12-04) this game quits as its menus' Quit to Desktop does (an SDL quit event)
+        if (argc == 3 && !strcmp(argv[2], "quit")) {
+            LOG("[split] dev: this game quits as Quit to Desktop does\n");
+            SDL_Event q = {0};
+            q.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&q);
+            control_field_str(r, "state", "quitting");
             return;
         }
         bool add = argc >= 3 && !strcmp(argv[2], "add");
@@ -855,8 +865,8 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
             else if (!strcmp(argv[3], "blue")) mode = FIRE_HELD_BLUE;
             else if (!strcmp(argv[3], "status")) mode = FIRE_HELD_STATUS;
             else { control_fail(r, "Usage: coop fire held on|off|blue|status"); return; }
-        } else if (argc == 4) {
-            mode = !strcmp(argv[2], "on") ? FIRE_ON : FIRE_OFF;
+        } else if (argc == 4) {  // coop fire on|blue|off <hash> (blue: light it with a blue flame)
+            mode = !strcmp(argv[2], "on") ? FIRE_ON : !strcmp(argv[2], "blue") ? FIRE_ON_BLUE : FIRE_OFF;
         }
         fire_dev.mode = mode;
         fire_dev.hash = argc == 4 ? (uint32_t)strtoul(argv[3], NULL, 10) : 0;
@@ -1109,6 +1119,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         stalpart_hash = (uint32_t)strtoul(argv[2], NULL, 10);
         stalpart_op = !strcmp(argv[3], "off") ? 1 : !strcmp(argv[3], "on") ? 2 : 3;
         control_field_str(r, "state", "queued (see the log: [coop] stalpart)");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "road") && !strcmp(argv[2], "near")) {  // every actor within 40 m (dev)
+        road_report = 2;
+        control_field_str(r, "state", "queued (see the log: [coop] roadnear ...)");
+        return;
+    }
+    if (argc == 2 && !strcmp(argv[1], "road")) {  // (roadnpc.inc) the road travellers, to the log
+        road_report = 1;
+        control_field_str(r, "state", "queued (see the log: [coop] roadpos ... / road: N tracked)");
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "npc")) {  // (npc.inc) the shared townspeople, to the log

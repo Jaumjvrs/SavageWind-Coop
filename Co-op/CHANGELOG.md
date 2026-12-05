@@ -1,5 +1,52 @@
 # Savage Wind Co-op - changelog
 
+## 0.4.0 (2026-12-05)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.0** (co-op protocol 113; it does not connect to
+0.3.5 or older). The first launch rebuilds the co-op files once.
+
+#### New
+- **Shared slow motion** (GitHub #43): aiming your bow in mid-air or a Flurry Rush slows the game for partners within
+  50 m too, and they speed up with you. Off switch: `SAVAGEWIND_COOP_BULLETTIME=0`.
+- **Optional Steam connection, EXPERIMENTAL** (GitHub #29): connect through Steam instead of an IP address and port
+  (see the guide's Steam section). **Not working yet:** in the first real test between two PCs the guest saw the host
+  and pressed join, but the connection never opened. Please try it and send your logs (lines starting with
+  `steam:`), but use Direct (IP and port) to play.
+- **Hateno's lanterns** (GitHub #37): lighting or putting out a blue-flame lantern shows for your partner, and the
+  flame stays blue.
+- **You hear your partner's grunts** (swings, jumps, hurt cries) between two plain-Link players.
+- **Twilight set in your co-op colour** with the game's real dye (hood, tunic; the trousers keep their colour).
+  Other outfits the game can't dye get a colour tint; the inventory figure wears your colour.
+  Works with the character looks too (Linkle, Zelda), on your own figure and on how your partner sees you.
+
+#### Fixed
+- **Spirit Orbs counted twice** with Shared inventory when both players cleared the same shrine (GitHub #39/#31).
+- **SWMM+ mods missing in co-op** (GitHub #44): `.7z` and `.zip` mod packages are now unpacked (install 7-Zip for
+  `.7z`; the setup log names any mod it still can't unpack).
+- **Crash with some character-mod armour** (GitHub #45, e.g. Linkle with the Climbing Headgear).
+- **Road travellers** are the same people for both players: player 2 can talk to them (before, the talk ended at once),
+  a traveller stops for both players while one of them talks to it, and a traveller only player 2's game made now
+  shows for player 1 too. Close to a player (about 10-15 m) a traveller walks on its own on that player's screen, so
+  the two screens can differ a little there. Travellers on horseback are not shared yet.
+- **Donkeys** near travellers no longer flicker or jump for player 2.
+- Pausing near NPCs no longer freezes them for your partner; rain starts at the same time for both.
+- Split screen: player 2's sound setting applies at once; removing player 2 no longer leaves player 1's window
+  hidden; character voices play at the game's volume.
+- Community fixes, thank you: Stalnox guards (PR #46), torches that wouldn't light for the partner (PR #47), reviving
+  in a shrine no longer drops you through the floor (PR #48), a look mod's own voice file (PR #50), a mod-loading tip
+  in the guide (PR #52).
+
+- Steam: setup now finds Steam's network library in more games (Unreal Engine games keep it deeper in their folders).
+
+#### What we know works, and what doesn't
+- **Tested with two games on one PC and in split screen:** joining by IP, shared world, enemies, items and chests,
+  shrines, slow motion, lanterns, travellers and donkeys, the Twilight dye, character looks.
+- **Steam connection:** not working yet between two real PCs (see above). Use Direct.
+- **Linux:** the package builds and starts its tools, but has not been played on a real Linux PC by us yet.
+- **Known open problems** (GitHub issues): enemy positions and targeting can drift (#33), Lynels and Guardians (#34),
+  bosses for the guest (#35), weapon effects and the partner's arrows (#36), Koroks (#38), item pickups lag or fail
+  (#40), players invisible to each other on some setups (#28), Linux split screen black screen (#14).
+
 ## 0.3.5 (2026-12-03)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.3.5** (co-op protocol 111; it does not connect to

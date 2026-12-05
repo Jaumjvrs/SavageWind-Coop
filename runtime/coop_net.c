@@ -37,10 +37,11 @@ typedef int CoopSocket;
 
 #include "coop_net.h"
 #include "coop_upnp.h"
+#include "coop_steam.h"
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 111 // (111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 113 // (113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -196,6 +197,9 @@ typedef int CoopSocket;
                         // 111: (#22/#23, coop-lynel) CoopNamePacket.revive's high byte carries more host options:
                         //      COOP_HOST_OPT2_* (shared cutscenes off, player damage off) and the host's Coliseum
                         //      Lynel level (BattleArena_Level1..4, bits 3..5); same datagram sizes
+                        // 112: (2026-12-04) CoopFire.flags bit 0 COOP_FIRE_BLUE (#37: Hateno blue-flame lanterns lit
+                        //      blue on the other side); road travellers + run-time donkeys share the run-time enemy
+                        //      entries (ROADNPC, Npc_Road_ spawn names); same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -549,12 +553,18 @@ static void code_key_derive(const char *code, uint64_t *out0, uint64_t *out1) {
 }
 static void code_key_init(const char *code) { code_key_derive(code, &code_k0, &code_k1); }
 static void tag_put(unsigned char *p, uint64_t t) { for (int i = 0; i < 8; i++) p[i] = (unsigned char)(t >> (8 * i)); }
+// (coop-steam) the session runs over Steam too: peers at a fake 240.0.0.<n> address are Steam users (coop_steam.h)
+static volatile bool steam_on;
 // Send one datagram with its tag (the size seen by the receiver: len + COOP_TAG).
 static int coop_sendto(CoopSocket s, const void *buf, int len, const struct sockaddr_in *to) {
     unsigned char w[2048];
     if (len < 0 || len + COOP_TAG > (int)sizeof w) return -1;
     memcpy(w, buf, (size_t)len);
     tag_put(w + len, siphash24(code_k0, code_k1, w, (size_t)len));
+    if (steam_on && coop_steam_is_fake(ntohl(to->sin_addr.s_addr))) {
+        int r = coop_steam_send(ntohl(to->sin_addr.s_addr), w, len + COOP_TAG);
+        return r == len + COOP_TAG ? len : r;
+    }
     int r = (int)sendto(s, (const char *)w, len + COOP_TAG, 0, (const struct sockaddr *)to, sizeof *to);
     return r == len + COOP_TAG ? len : r;
 }
@@ -1198,8 +1208,9 @@ void coop_net_set_spawn_names(const CoopSpawnName *n, int count) {
 
 // Actor names: "Enemy_" (or, protocol 55, "Animal_": SPAWNANIMALS) and the actor-name alphabet, terminated within
 // the field. (Probe 2026-11-16: animal names were dropped here, so no run-time animal copy was ever made.)
+// (2026-12-04, ROADNPC) also "Npc_Road_": the host's run-time road travellers (coop/roadnpc.inc; no layout change).
 static bool spawn_name_ok(const char *s) {
-    if (strncmp(s, "Enemy_", 6) && strncmp(s, "Animal_", 7)) return false;
+    if (strncmp(s, "Enemy_", 6) && strncmp(s, "Animal_", 7) && strncmp(s, "Npc_Road_", 9)) return false;
     for (int i = 0; i < COOP_SPAWN_NAME_LEN; i++) {
         char ch = s[i];
         if (!ch) return i > 6;
@@ -1653,7 +1664,7 @@ bool coop_fauna_gone_ok(const CoopFaunaGone *e) {
     return true;
 }
 bool coop_fire_ok(const CoopFire *e) {
-    if (!e->area || e->on > 1 || e->flags || e->pad[0] || e->pad[1]) return false;
+    if (!e->area || e->on > 1 || (e->flags & ~COOP_FIRE_BLUE) || e->pad[0] || e->pad[1]) return false;
     for (int k = 0; k < 3; k++)
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 100000.0f) return false;
     return true;
@@ -1797,6 +1808,13 @@ bool coop_rest_ok(const CoopRest *e) {
 _Static_assert(sizeof(CoopKorok) == 24 && sizeof(CoopKorok) <= COOP_EVENT_DATA, "co-op korok layout (110)");
 bool coop_korok_ok(const CoopKorok *e) {
     if (!e->hashid || !e->area || e->kind != COOP_KOROK_APPEAR || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
+    return true;
+}
+bool coop_bullet_ok(const CoopBullet *e) {
+    if (!e->area || e->pad[0] || e->pad[1] || e->pad[2] || !isfinite(e->speed) || e->speed < 0.02f || e->speed > 1.0f)
+        return false;
     for (int k = 0; k < 3; k++)
         if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
     return true;
@@ -2384,6 +2402,32 @@ static void sim_release(void) {
     }
 }
 
+// One received datagram (UDP or Steam), n bytes with its tag: checked, then handled (or held by the simulation)
+static void take_wire(unsigned char *wire, int n, struct sockaddr_in from) {
+    int m = n > 0 ? tag_check(wire, n) : -1;
+    if (n > 0 && m < 0) {
+        // (protocol 53) not our join code: dropped. An older build (no tag) is still told apart by its
+        // protocol number (handle_datagram only logs that and returns); anything else gets one line per 10 s.
+        code_rejected++;
+        uint32_t magic;
+        if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC ||
+                       magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC ||
+                       magic == COOP_POSE_MAGIC) && wire[4] != COOP_VERSION && wire[4] < 53)
+            handle_datagram(wire, n, from);
+        else {
+            static uint64_t said_ns;
+            uint64_t t = plat_now_ns();
+            if (!said_ns || t - said_ns > 10000000000ull) {
+                said_ns = t;
+                char ip[INET_ADDRSTRLEN];
+                ip_masked(&from.sin_addr, ip);
+                LOG("[coop] ignored messages from %s:%u: not the same join code (both players must type the "
+                    "same code, or both none) (%u so far)\n", ip, (unsigned)ntohs(from.sin_port), code_rejected);
+            }
+        }
+    } else if (n > 0 && !sim_hold(wire, m, &from)) handle_datagram(wire, m, from);
+}
+
 static void *net_thread(void *arg) {
     (void)arg;
     uint32_t seq = 0;
@@ -2393,38 +2437,30 @@ static void *net_thread(void *arg) {
         uint64_t now = plat_now_ns(), until = next_send, held = sim_next();
         if (held && held < until) until = held;
         long wait_ms = until > now ? (long)((until - now + 999999) / 1000000) : 0;
+        if (steam_on && wait_ms > 2) wait_ms = 2;  // (coop-steam) Steam's messages are polled: wait at most ~2 ms
         fd_set fds;
         FD_ZERO(&fds);
         FD_SET(sock, &fds);
         struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
+        // An extra byte distinguishes an oversized UDP datagram on POSIX too.
+        unsigned char wire[MAX_DATAGRAM + COOP_TAG + 1];  // (the largest kind + its tag; +1 spots an oversized one)
         if (select((int)sock + 1, &fds, NULL, NULL, &tv) > 0) {
-            // An extra byte distinguishes an oversized UDP datagram on POSIX too.
-            unsigned char wire[MAX_DATAGRAM + COOP_TAG + 1];  // (the largest kind + its tag; +1 spots an oversized one)
             struct sockaddr_in from;
             socklen_t fl = sizeof from;
             int n = (int)recvfrom(sock, (char *)wire, sizeof wire, 0, (struct sockaddr *)&from, &fl);
-            int m = n > 0 ? tag_check(wire, n) : -1;
-            if (n > 0 && m < 0) {
-                // (protocol 53) not our join code: dropped. An older build (no tag) is still told apart by its
-                // protocol number (handle_datagram only logs that and returns); anything else gets one line per 10 s.
-                code_rejected++;
-                uint32_t magic;
-                if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC ||
-                               magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC ||
-                               magic == COOP_POSE_MAGIC) && wire[4] != COOP_VERSION && wire[4] < 53)
-                    handle_datagram(wire, n, from);
-                else {
-                    static uint64_t said_ns;
-                    uint64_t t = plat_now_ns();
-                    if (!said_ns || t - said_ns > 10000000000ull) {
-                        said_ns = t;
-                        char ip[INET_ADDRSTRLEN];
-                        ip_masked(&from.sin_addr, ip);
-                        LOG("[coop] ignored messages from %s:%u: not the same join code (both players must type the "
-                            "same code, or both none) (%u so far)\n", ip, (unsigned)ntohs(from.sin_port), code_rejected);
-                    }
-                }
-            } else if (n > 0 && !sim_hold(wire, m, &from)) handle_datagram(wire, m, from);
+            take_wire(wire, n, from);
+        }
+        if (steam_on) {
+            coop_steam_poll();
+            uint32_t ip;
+            int n;
+            for (int k = 0; k < 256 && (n = coop_steam_recv(wire, (int)sizeof wire, &ip)) >= 0; k++) {
+                struct sockaddr_in from = {0};
+                from.sin_family = AF_INET;
+                from.sin_addr.s_addr = htonl(ip);
+                from.sin_port = htons(COOP_STEAM_FAKE_PORT);
+                take_wire(wire, n > (int)sizeof wire ? (int)sizeof wire : n, from);
+            }
         }
         sim_release();
         now = plat_now_ns();
@@ -3578,6 +3614,8 @@ bool coop_net_env_config(CoopNetConfig *c) {
     c->mode = join ? COOP_MODE_JOIN : COOP_MODE_HOST;
     c->port = port_s && *port_s ? atoi(port_s) : (join ? 0 : 47000);
     if (join) snprintf(c->peer, sizeof c->peer, "%s", peer_s);
+    // (coop-steam) SAVAGEWIND_COOP_STEAM=1, or a "steam:<id>" peer: over Steam (=0 forces it off: coop_net_start)
+    c->steam = coop_steam_env() == 1 || (join && !strncmp(peer_s, "steam:", 6));
     const char *code = getenv("SAVAGEWIND_COOP_CODE"), *name = getenv("SAVAGEWIND_COOP_NAME");
     if (code) snprintf(c->code, sizeof c->code, "%s", code);
     if (name) snprintf(c->name, sizeof c->name, "%s", name);
@@ -3648,7 +3686,7 @@ static bool resolve_v4(const char *host, struct in_addr *out) {
     return true;
 }
 
-bool coop_net_start(const CoopNetConfig *cfg) {
+static bool net_start(const CoopNetConfig *cfg) {
     start_error[0] = 0;
     if (running) { snprintf(start_error, sizeof start_error, "already started"); return false; }
     if (!cfg || (cfg->mode != COOP_MODE_HOST && cfg->mode != COOP_MODE_JOIN)) {
@@ -3676,7 +3714,33 @@ bool coop_net_start(const CoopNetConfig *cfg) {
 #endif
     int port = cfg->port;
     have_peer = false;
-    if (*peer_s) {
+    // (coop-steam) Steam: started once per process (the library from a Steam game the player has, coop_steam.h)
+    bool use_steam = cfg->steam || !strncmp(peer_s, "steam:", 6);
+    if (use_steam && coop_steam_env() == 0) {
+        snprintf(start_error, sizeof start_error, "Steam connection is off (SAVAGEWIND_COOP_STEAM=0)");
+        return false;
+    }
+    if (use_steam) {
+        char why[120];
+        if (!coop_steam_init(why, sizeof why)) {
+            snprintf(start_error, sizeof start_error, "Steam unavailable: %s", why);
+            return false;
+        }
+        coop_steam_session_begin();
+    }
+    uint64_t steam_host = 0;
+    if (use_steam && *peer_s) {
+        if (!coop_steam_parse_peer(peer_s, &steam_host)) {
+            LOG("[coop] the Steam host is not a valid steam:<SteamID64>\n");
+            snprintf(start_error, sizeof start_error, "not a Steam host (steam:<id>)");
+            return false;
+        }
+        memset(&peer, 0, sizeof peer);
+        peer.sin_family = AF_INET;
+        peer.sin_addr.s_addr = htonl(coop_steam_addr_of(steam_host));
+        peer.sin_port = htons(COOP_STEAM_FAKE_PORT);
+        have_peer = true;
+    } else if (*peer_s) {
         char host[128];
         snprintf(host, sizeof host, "%s", peer_s);
         char *colon = strrchr(host, ':');
@@ -3731,7 +3795,13 @@ bool coop_net_start(const CoopNetConfig *cfg) {
     coop_net_set_name(cfg->name);
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == COOP_BAD_SOCKET) { LOG("[coop] no UDP socket\n"); snprintf(start_error, sizeof start_error, "no UDP socket"); return false; }
-    if (bind(sock, (struct sockaddr *)&a, sizeof a)) {
+    bool bound = !bind(sock, (struct sockaddr *)&a, sizeof a);
+    if (!bound && use_steam && port) {  // (Steam: the UDP side is only for LAN / split screen; any port does)
+        LOG("[coop] UDP port %d is in use: Steam goes on, the UDP side takes any free port\n", port);
+        a.sin_port = 0;
+        bound = !bind(sock, (struct sockaddr *)&a, sizeof a);
+    }
+    if (!bound) {
         LOG("[coop] cannot listen on UDP port %d\n", port);
         snprintf(start_error, sizeof start_error, "UDP port %d is in use", port);
         coop_close(sock);
@@ -3745,29 +3815,43 @@ bool coop_net_start(const CoopNetConfig *cfg) {
     split_room = cfg->loopback;
     stop_req = false;
     sent_weather = sent_moon_day = 0;
+    steam_on = use_steam;
     if (pthread_create(&net_tid, NULL, net_thread, NULL)) {
         LOG("[coop] no network thread\n");
         snprintf(start_error, sizeof start_error, "no network thread");
         coop_close(sock);
         sock = COOP_BAD_SOCKET;
+        steam_on = false;
         return false;
     }
     running = true;
     last_cfg = *cfg;
     last_cfg.port = port;  // (the one bound: a guest that comes back on it is "the same player, restarted")
+    last_cfg.steam = use_steam;
     snprintf(last_cfg.code, sizeof last_cfg.code, "%s", room_code);  // (a host's made-up code stays the same)
-    // (coop-upnp) a host others reach from the internet: the router is asked to forward the port (background)
-    if (host_mode && !split_room && (ntohl(a.sin_addr.s_addr) >> 24) != 127) coop_upnp_start(port);
+    // (coop-upnp) a host others reach from the internet: the router is asked to forward the port (background).
+    // Not with Steam: its relay network needs no open port.
+    if (host_mode && !split_room && !use_steam && (ntohl(a.sin_addr.s_addr) >> 24) != 127) coop_upnp_start(port);
+    if (host_mode && use_steam) coop_steam_set_hosting(true);  // (friends see it in their co-op menu)
     char peer_log[INET_ADDRSTRLEN + 8] = "(waiting for one)", peer_ip[INET_ADDRSTRLEN];
-    if (have_peer)
+    if (have_peer && use_steam)
+        snprintf(peer_log, sizeof peer_log, "steam peer #%u", (unsigned)(ntohl(peer.sin_addr.s_addr) & 0xFFu));
+    else if (have_peer)
         snprintf(peer_log, sizeof peer_log, "%s:%u", ip_masked(&peer.sin_addr, peer_ip), (unsigned)ntohs(peer.sin_port));
     LOG("[coop] UDP port %d, peer %s, %s\n", port, peer_log, room_code[0] ? "join code set" : "no join code");
+    if (use_steam) LOG("[coop] connection: Steam (relay network, app 480); the UDP port stays open for LAN\n");
     if (local_name[0] && coop_log_detail()) LOG("[coop] our name: \"%s\"\n", local_name);
     else if (local_name[0]) LOG("[coop] our name is set (%d letters)\n", (int)strlen(local_name));
     // (for bug reports) what kind of session this is; nothing about who or where
     LOG("[coop] session: protocol %d, %s, %s, world shared with %s\n", COOP_VERSION, host_mode ? "host" : "guest",
         split_room ? "split screen (one PC)" : "online", multiworld_on() ? "every player" : "the partner only");
     return true;
+}
+
+bool coop_net_start(const CoopNetConfig *cfg) {
+    bool was = running, ok = net_start(cfg);
+    if (!ok && !was) coop_steam_session_end();  // (Steam started, then e.g. the port was taken: not left running)
+    return ok;
 }
 
 // The thread ends, the socket closes, and every player is forgotten; a later coop_net_start begins a new session
@@ -3777,6 +3861,8 @@ void coop_net_stop(void) {
     coop_upnp_stop();
     stop_req = true;
     pthread_join(net_tid, NULL);
+    if (steam_on) coop_steam_session_end();  // (sessions closed, the host's rich presence cleared)
+    steam_on = false;
     pthread_mutex_lock(&lock);
     running = false, env_driven = false;
     coop_close(sock);

@@ -1878,6 +1878,23 @@ static bool model_dye_prepare(Cpu *c, uint64_t actor, uint64_t model, uint64_t m
             count && in_guest(LD64(names)) ? (const char *)(uintptr_t)LD64(names) : "-");
     if (!count) return true;
     if (!in_guest(cache)) return false;
+    // (2026-12-04 twilight) The original frame's textures belong to the model's own resource: a holder made by
+    // puppet_dye_holder (an armor the game never dyes) holds no reference to them, so look them up in the cache.
+    if (frame == 0) {
+        bool all = true;
+        for (unsigned i = 0; i < count && all; i++) {
+            uint64_t name = LD64(names + i * 8);
+            uint64_t tex = in_guest(name) ?
+                dye_call(c, A_DYE_TEX_LOOKUP, cache, (uint32_t)dye_call(c, A_DYE_NAME_HASH, name, 0, 0), 0) : 0;
+            all = dye_texture_ready(tex);
+            if (!all && coop_look_log())
+                LOG("[coop] looks: dye frame 0: %s not in the cache (%llx%s, holder %llx used %u)\n",
+                    in_guest(name) ? (const char *)(uintptr_t)name : "?", (unsigned long long)tex,
+                    tex == LD64(A_DYE_FALLBACK_TEX) ? " fallback" : tex == LD64(A_DYE_PENDING_TEX) ? " pending" : "",
+                    (unsigned long long)holder, LD32(holder + 0x10));
+        }
+        if (all) return true;
+    }
 
     uint64_t missing[128];
     unsigned needed = 0;
@@ -1895,20 +1912,32 @@ static bool model_dye_prepare(Cpu *c, uint64_t actor, uint64_t model, uint64_t m
             if (!in_guest(node)) return false;
             if (LD32(node) == hash) { retained = true; break; }
         }
-        if (retained && !dye_texture_ready(dye_call(c, A_DYE_TEX_LOOKUP, cache, hash, 0))) return false;
+        if (retained && !dye_texture_ready(dye_call(c, A_DYE_TEX_LOOKUP, cache, hash, 0))) {
+            if (coop_look_log()) LOG("[coop] looks: dye frame %.0f: a held texture is not ready yet\n", frame);
+            return false;
+        }
         if (!retained) missing[needed++] = name;
     }
     if (!needed) return true;
 
     uint64_t profile = LD64(actor + 0x570);
     uint64_t model_list = in_guest(profile) ? LD64(profile + 0x90) : 0;
-    if (!in_guest(model_list)) return false;
+    if (!in_guest(model_list)) {
+        if (coop_look_log()) LOG("[coop] looks: dye frame %.0f: no model list\n", frame);
+        return false;
+    }
     dye_call(c, A_DYE_MODEL_FILES, model_list, info, 0);
     uint64_t folder = LD64(info + 0x88);
-    if (!in_guest(folder) || !LD8(folder)) return false;
+    if (!in_guest(folder) || !LD8(folder)) {
+        if (coop_look_log()) LOG("[coop] looks: dye frame %.0f: no model folder\n", frame);
+        return false;
+    }
     int len = snprintf((char *)(uintptr_t)path, 0x80, "Model/%.100s.Tex.bfres", (const char *)(uintptr_t)folder);
     if (len <= 0 || len >= 0x80 ||
-        !dye_reserve_textures(c, holder, LD64(actor + 0x5b8), scratch, needed)) return false;
+        !dye_reserve_textures(c, holder, LD64(actor + 0x5b8), scratch, needed)) {
+        if (coop_look_log()) LOG("[coop] looks: dye frame %.0f: no room for %u textures\n", frame, needed);
+        return false;
+    }
 
     // The actor loader uses this short-lived archive object to open the model's
     // texture file. Each texture loaded through the holder keeps its own reference.
@@ -1989,15 +2018,38 @@ static bool puppet_dye_tex_on(void) {
 #define A_DYE_RES_CACHE    0x70015584c8ull  // (resource handle) -> texture cache or 0
 static uint64_t puppet_dye_holder(Cpu *c, uint64_t actor) {
     uint64_t holder = LD64(actor + 0x658);
-    if (holder) return holder;
+    // (2026-12-04 twilight) An armor without the ArmorDye tag (Twilight, Armor_210) has a holder that was constructed
+    // but never initialised (no texture cache, nothing held): initialise that one instead of making another.
+    bool bare = in_guest(holder) && !LD64(holder + 8) && !LD32(holder + 0x10);
+    if (holder && !bare) {
+        if (!in_guest(holder) || !in_guest(LD64(holder + 8))) {
+            static unsigned said;
+            if (coop_look_log() && said++ < 3)
+                LOG("[coop] looks: dye holder %llx not usable (cache %llx)\n", (unsigned long long)holder,
+                    in_guest(holder) ? (unsigned long long)LD64(holder + 8) : 0ull);
+        }
+        return holder;
+    }
     uint64_t heap = LD64(actor + 0x5b8), res = LD64(actor + 0x678);
-    if (!in_guest(heap) || !in_guest(res)) return 0;
+    if (!in_guest(heap) || !in_guest(res)) {
+        if (coop_look_log())
+            LOG("[coop] looks: no dye holder: heap %llx res %llx (count %u)\n", (unsigned long long)heap,
+                (unsigned long long)res, LD32(actor + 0x670));
+        return 0;
+    }
     uint64_t cache = dye_call(c, A_DYE_RES_CACHE, res + (LD32(actor + 0x670) > 1 ? 0x50 : 0), 0, 0);
     if (!in_guest(cache)) cache = dye_call(c, A_DYE_RES_CACHE, res, 0, 0);
-    if (!in_guest(cache)) return 0;
-    holder = dye_call(c, A_DYE_HEAP_ALLOC, 0x30, heap, 8);
-    if (!in_guest(holder)) return 0;
-    dye_call(c, A_DYE_HOLDER_CTOR, holder, 0, 0);
+    if (!in_guest(cache)) {
+        if (coop_look_log())
+            LOG("[coop] looks: no dye holder: res %llx (count %u) has no texture cache\n", (unsigned long long)res,
+                LD32(actor + 0x670));
+        return 0;
+    }
+    if (!bare) {
+        holder = dye_call(c, A_DYE_HEAP_ALLOC, 0x30, heap, 8);
+        if (!in_guest(holder)) return 0;
+        dye_call(c, A_DYE_HOLDER_CTOR, holder, 0, 0);
+    }
     static uint64_t args;
     if (!args) args = (uint64_t)(uintptr_t)hle_alloc(0x20);
     if (!args) return 0;
@@ -2010,11 +2062,18 @@ static uint64_t puppet_dye_holder(Cpu *c, uint64_t actor) {
     ST64(actor + 0x658, holder);
     return holder;
 }
+// (2026-12-04) Set by armor_native_dye: the model has no dye animations at all (a set the game cannot dye, e.g. the
+// Twilight set Armor_210), so the caller may cloth-tint it whatever its StainColor says.
+static bool armor_dye_missing;
 static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, const char *what, int original) {
+    armor_dye_missing = false;
     uint64_t model = in_guest(actor) ? LD64(actor + ACTOR_MODEL) : 0;
     uint64_t mgr = in_guest(model) ? LD64(model + 0xd0) : 0;
     int slots = in_guest(mgr) ? (int)LD32(mgr + 0x50) : 0;
-    if (slots <= 0 || slots > 16) return false;
+    if (slots <= 0 || slots > 16) {
+        if (plat_now_ns() < looks_mats_until) LOG("[coop] looks dye: %s: %d animation slots\n", what, slots);
+        return false;
+    }
     if (!dye_str_mem) {
         uint64_t svt = LD64(A_SAFESTRING_VT_PTR);
         if (!in_guest(svt)) return false;
@@ -2040,7 +2099,11 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
         has_fsp = fsp < 0xffff0000u && (fsp & 0xffffu) != 0xffffu;
         if (has_ftp || has_fsp) { matched = p; break; }
     }
-    if (!has_ftp && !has_fsp) return false;
+    if (!has_ftp && !has_fsp) {
+        armor_dye_missing = true;
+        if (plat_now_ns() < looks_mats_until) LOG("[coop] looks dye: %s has no dye anims (slots %d)\n", what, slots);
+        return false;
+    }
     float frame = (float)stain;
     bool equipped = original >= 0;
     // (2026-11-18 dyefix) A puppet had no texture holder, so its frame's textures were never loaded: its dyed cloth
@@ -2050,6 +2113,10 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
     // (2026-11-28) The original colour (stain 0) needs no holder: the model's resource already has the *.0 textures.
     uint64_t holder = LD64(actor + 0x658);
     if (!equipped && !holder && has_fsp && stain && puppet_dye_tex_on()) holder = puppet_dye_holder(c, actor);
+    // (2026-12-04 twilight) An equipped armor the game never dyes (no ArmorDye tag, e.g. Twilight Armor_210) got no
+    // holder from the loader either; a look mod gave it dye anims (armor_dye.py): make one like a puppet's.
+    if (equipped && (!holder || (in_guest(holder) && !LD64(holder + 8))) && has_fsp && puppet_dye_tex_on())
+        holder = puppet_dye_holder(c, actor);
     bool own_tex = equipped || (stain && puppet_dye_tex_on() && in_guest(holder) && in_guest(LD64(holder + 8)));
     bool fallback = !own_tex && puppet_dye_tex_on() && has_fsp && stain;
     if (fallback) frame = 0;  // (back to the original frame if it was dyed before)

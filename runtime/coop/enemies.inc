@@ -220,6 +220,7 @@ static struct Enemy {
     char apart_as[24];     // (STALAPART, log) our own AS while apart
     uint64_t apart_skip_ns;  // (STALAPART) the knock did not take here then: no new try for a while
     bool apart_took;       // (STALAPART) our own AS went to the falling-apart ones after the hit
+    uint64_t apart_try_ns; // (STALAPARTRETRY) the last knock-apart try (0: none yet since the apart began)
     bool skull_off;        // (STALSKULL) this head copy was unlinked from its body here (link saved in skull_link)
     uint8_t skull_link[16];
     uint64_t skull_body;   // (STALSKULL) the body actor it was unlinked from
@@ -326,17 +327,21 @@ static bool spawnanimals_on(void) {
     return on && animals_on();
 }
 static uint32_t spawn_counter;
-static void spawned_seen(uint64_t a, const char *name, int32_t life) {
-    if (!spawned_on()) return;
-    if (!strncmp(name, "Animal_", 7) && !(spawnanimals_on() && animal_name(name))) return;  // (each game's own)
-    for (int i = 0; i < enemy_count; i++)
-        if (enemies[i].actor == a) return;  // (known: one of ours, or a copy we made)
+// A new co-op id for a thing our game made at run time (enemies here; road travellers, roadnpc.inc).
+static uint32_t rt_new_id(void) {
     // (RTIDSEED, 2026-12-03 play session: the host restarted its game and numbered its run-time enemies from 1 again;
     // the guest still held its earlier c0000005 as dead, so the host's new skeleton c0000005 was never copied there)
     // Each launch starts at its own random-ish point of the 26-bit counter, so ids of two launches don't meet.
     if (!spawn_counter && look_on("SAVAGEWIND_COOP_RTIDSEED"))
         spawn_counter = ((uint32_t)time(NULL) * 2654435761u ^ (uint32_t)plat_now_ns()) & 0x03ffff00u;
-    uint32_t id = 0x80000000u | coop_net_id_tag() | (++spawn_counter & 0x03ffffffu);
+    return 0x80000000u | coop_net_id_tag() | (++spawn_counter & 0x03ffffffu);
+}
+static void spawned_seen(uint64_t a, const char *name, int32_t life) {
+    if (!spawned_on()) return;
+    if (!strncmp(name, "Animal_", 7) && !(spawnanimals_on() && animal_name(name))) return;  // (each game's own)
+    for (int i = 0; i < enemy_count; i++)
+        if (enemies[i].actor == a) return;  // (known: one of ours, or a copy we made)
+    uint32_t id = rt_new_id();
     int k = enemy_slot(id, name);
     if (k < 0) return;
     struct Enemy *e = &enemies[k];
@@ -603,6 +608,23 @@ static uint32_t stal_head_pair(Cpu *c, uint64_t a, const char *name) {
         bool taken = false;
         for (int k = 0; k < enemy_count && !taken; k++)
             taken = enemies[k].hash == id && enemies[k].actor && enemies[k].actor != a && enemy_alive(&enemies[k]);
+        // (STALPAIRDEAD, 2026-12-04, user's split test 2026-12-03 round 2) The skull of this body broke a moment ago
+        // (its id's entry is dead now, so it no longer counts as taken above) or the body is going (STALFATE): a new
+        // skull nearby (a re-made copy's own) took that dead id "nearest" and was then shared under it. Never pair a
+        // skull to a body whose skull broke in the last 10 s or that is being removed. SAVAGEWIND_COOP_STALPAIRDEAD=0: off.
+        static int pairdead_c = -1;
+        if (!taken && env_on("SAVAGEWIND_COOP_STALPAIRDEAD", &pairdead_c)) {
+            uint64_t tnow = plat_now_ns();
+            if (b->stalgone_ns) taken = true;
+            for (int k = 0; k < enemy_count && !taken; k++)
+                taken = enemies[k].hash == id && enemies[k].skullbroke_ns && tnow - enemies[k].skullbroke_ns < 10000000000ull;
+            if (taken) {
+                static uint64_t said;
+                if (tnow - said > 2000000000ull)
+                    said = tnow, LOG("[coop] enemy %s: not paired with %s %u (its skull just broke or it is going)\n",
+                                     name, b->name, b->hash);
+            }
+        }
         if (by_link && !taken && in_guest(b->actor)) {
             uint64_t held = stal_linked_head(c, b->actor);
             if (held == a) {
@@ -1498,8 +1520,8 @@ static void chuchu_rise(Cpu *c, struct Enemy *e, uint64_t now) {
 static bool swap_hold(struct Enemy *e, double pos_age) {
     static int c = -1;
     // (not Stal parts or Chuchus: their bodies come and go with their own rules, STALSYNC2 / CHUCHU)
-    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal || strstr(e->name, "_Bone") ||
-        chuchu_name(e->name))
+    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal ||
+        stal_body_name(e->name) || stal_head_name(e->name) || chuchu_name(e->name))
         return false;
     uint64_t now = plat_now_ns();
     bool hold;
@@ -2632,7 +2654,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             // there did not reach the host's copy). The nearer guest runs it, so its game sends where it is.
             // SAVAGEWIND_COOP_DORMANTHAND=0: off.
             static int dhand_c = -1;
-            bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) && !strstr(e->name, "_Bone") &&
+            bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) &&
+                                 !stal_body_name(e->name) && !stal_head_name(e->name) &&
                                  e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
                                  env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
             if (!e->guest_runs && dg + OWNER_MARGIN < dh && (body || chuchu_buried_guest || stal_buried_guest || dormant_guest))

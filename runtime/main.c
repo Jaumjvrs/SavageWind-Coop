@@ -10,6 +10,7 @@
 #include <unistd.h>
 #endif
 
+#include "coop_steam.h"
 #include "gamelib.h"
 #include "achievements.h"
 #include "paths.h"
@@ -374,6 +375,7 @@ bool launcher_game_ready(const char *root);
 int launcher_prepare(const char *root, const char *src);  // --prepare --game <folder>: the setup, without a window
 bool launcher_config_key_held(void);  // (macOS: Option held while the app opens)
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--coop-steam-helper")) return coop_steam_helper_main(argc, argv);  // (coop_steam.h)
     // SW Update asks this of a version it has just installed: getting here means every DLL loaded
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--update-health")) return POST_UPDATE_HEALTH_EXIT;

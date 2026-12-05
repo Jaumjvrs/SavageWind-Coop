@@ -869,6 +869,11 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_outline")) g_settings.coop_outline = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "coop_outline_width")) g_settings.coop_outline_width = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 1;
         else if (!strcmp(key, "coop_upnp")) g_settings.coop_upnp = atoi(val) != 0;
+        else if (!strcmp(key, "coop_conn")) g_settings.coop_conn = atoi(val) == 1 ? 1 : 0;
+        else if (!strcmp(key, "coop_steam_host")) {
+            size_t n = strspn(val, "0123456789");
+            if (!val[n] && n < sizeof g_settings.coop_steam_host) snprintf(g_settings.coop_steam_host, sizeof g_settings.coop_steam_host, "%s", val);
+        }
         else if (!strcmp(key, "coop_voice")) g_settings.coop_voice = atoi(val) != 0;
         else if (!strcmp(key, "coop_voice_mode")) g_settings.coop_voice_mode = atoi(val) == 1 ? 1 : 0;
         else if (!strcmp(key, "coop_voice_range")) g_settings.coop_voice_range = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 1;
@@ -1241,6 +1246,8 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_outline_width = %d\n", g_settings.coop_outline_width);
     fprintf(f, "coop_look = %d\n", g_settings.coop_look);
     fprintf(f, "coop_upnp = %d\n", g_settings.coop_upnp ? 1 : 0);
+    fprintf(f, "coop_conn = %d\n", g_settings.coop_conn == 1 ? 1 : 0);
+    if (g_settings.coop_steam_host[0]) fprintf(f, "coop_steam_host = %s\n", g_settings.coop_steam_host);
     fprintf(f, "coop_voice = %d\n", g_settings.coop_voice ? 1 : 0);
     fprintf(f, "coop_voice_mode = %d\n", g_settings.coop_voice_mode);
     fprintf(f, "coop_voice_range = %d\n", g_settings.coop_voice_range);

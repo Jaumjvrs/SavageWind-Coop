@@ -526,7 +526,7 @@ MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
 MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-03-deepmerge" ]]; then
+if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-04-lookdye" ]]; then
     STAMP_OK=1
 fi
 MODS_STAMP_OK=0
@@ -644,6 +644,8 @@ export SAVAGEWIND_GAME_LIB="$LIBRARY"
 export SAVAGEWIND_NO_LAUNCHER="1"
 export SAVAGEWIND_ROMFS_OVERLAY="$OVERLAY"
 export SAVAGEWIND_DLL_DIR="${SAVAGEWIND_DLL_DIR:-$COOP_DIR}"
+# (coop-steam) the optional Steam connection mode loads the libsteam_api.so that setup copied from the player's own Steam game
+[[ -f "$COOP_DIR/libsteam_api.so" && -z "${SAVAGEWIND_STEAM_DLL:-}" ]] && export SAVAGEWIND_STEAM_DLL="$COOP_DIR/libsteam_api.so"
 export SWMM_MODS="0"
 
 # Split screen puts every player's window into one X11 window: SDL on its x11 driver (XWayland on a Wayland desktop)

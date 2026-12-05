@@ -779,6 +779,63 @@ static void sinv_apply_rupee(Cpu *c, const CoopSharedInv *ev) {
         before, want, after);
 }
 
+// (2026-12-04, GitHub #39 / #31) Spirit orbs from a shared shrine clear counted twice. Both players in the same shrine
+// watch the monk scene (story.inc: the barrier signal starts it for the partner) and each game gives its own orb; with
+// Shared inventory each +1 was then also sent to the other: 2 orbs each (seen with test_monk.sh SINV=1: each game
+// queued the partner's +1 on top of its own). A twin rule pairs them: an orb gained while the partner is in the same
+// shrine cancels against the partner's orb within SINV_TWIN_NS, whichever comes first, so each player ends with one.
+// Only orbs: two Korok seeds close together can be two different Koroks. Off switch SAVAGEWIND_COOP_SINVTWIN=0.
+#define SINV_TWIN_NS 180000000000ull
+static struct { int32_t local_n, recv_n; uint64_t local_ns, recv_ns, together_ns; } sinv_twin;
+#define SINV_TWIN_TOGETHER_NS 60000000000ull  // (the orb can show in the pouch after the ride out of the shrine)
+static bool sinv_twin_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_SINVTWIN");
+    return on;
+}
+static bool sinv_twin_item(const char *name) { return sinv_twin_on() && !strcmp(name, "Obj_DungeonClearSeal"); }
+// The partner is in the same shrine as we are (fresh state, same area, a CDungeon area).
+static bool sinv_twin_partner_here(void) {
+    CoopState rs;
+    double age = 1e9;
+    char text[96];
+    if (!coop_net_get_remote(&rs, &age) || age > 5.0) return false;
+    uint32_t here = local_area(text, sizeof text);
+    return rs.area == here && !strncmp(text, "CDungeon", 8);
+}
+static void sinv_twin_watch(uint64_t now) {
+    if (sinv_twin_on() && sinv_twin_partner_here()) sinv_twin.together_ns = now;
+}
+static bool sinv_twin_together(uint64_t now) {
+    return sinv_twin.together_ns && now - sinv_twin.together_ns < SINV_TWIN_TOGETHER_NS;
+}
+// A partner's orb gain arriving: the part that pairs with our own recent orb is not applied. Returns what is left.
+static int32_t sinv_twin_incoming(const char *name, int32_t delta, uint64_t now) {
+    if (delta <= 0 || !sinv_twin_item(name)) return delta;
+    if (sinv_twin.local_n > 0 && now - sinv_twin.local_ns < SINV_TWIN_NS) {
+        int32_t k = delta < sinv_twin.local_n ? delta : sinv_twin.local_n;
+        sinv_twin.local_n -= k, delta -= k;
+        LOG("[coop] sharedinv: the other player's %s +%d is the same shrine clear as ours: not counted twice\n", name, k);
+    }
+    if (delta > 0 && sinv_twin_together(now)) sinv_twin.recv_n += delta, sinv_twin.recv_ns = now;
+    return delta;
+}
+// Our own orb gain: the part that pairs with a partner's orb already applied here is taken back and not sent.
+static int32_t sinv_twin_local(Cpu *c, const char *name, int32_t delta, uint64_t now) {
+    if (delta <= 0 || !sinv_twin_item(name)) return delta;
+    if (sinv_twin.recv_n > 0 && now - sinv_twin.recv_ns < SINV_TWIN_NS && !local_paused() && sinv_twin_together(now)) {
+        int32_t k = delta < sinv_twin.recv_n ? delta : sinv_twin.recv_n;
+        int32_t took = sinv_pouch_remove(c, name, k);
+        if (took > 0) {
+            sinv_twin.recv_n -= took, delta -= took;
+            LOG("[coop] sharedinv: our %s +%d is the same shrine clear the other player's already gave: taken back\n",
+                name, took);
+        }
+    }
+    if (delta > 0 && sinv_twin_together(now)) sinv_twin.local_n += delta, sinv_twin.local_ns = now;
+    return delta;
+}
+
 static void sinv_drain_in(Cpu *c, uint64_t now) {
     if (!sinv.in_n) { sinv.calm_ns = 0; return; }
     if (!local_in_world() || spawn_hold()) { sinv.calm_ns = 0; return; }
@@ -795,7 +852,8 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
                 if (shared_rupees_on()) sinv_apply_rupee(c, ev);
                 continue;
             }
-            if (ev->kind == COOP_SINV_ITEM && sharedinv_handles_name(ev->name)) {
+            if (ev->kind == COOP_SINV_ITEM && sharedinv_handles_name(ev->name) &&
+                !(ev->delta > 0 && sinv_twin_item(ev->name))) {  // (#39: orb gains wait for the unpaused pairing)
                 int32_t had = pouch_count_of(ev->name);
                 if (sinv_try_paused_stack_edit(c, ev->name, ev->delta)) {
                     int32_t now_has = pouch_count_of(ev->name);
@@ -827,13 +885,15 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
         const CoopSharedInv *ev = &batch[i];
         if (ev->kind == COOP_SINV_ITEM && shared_inv_on() && sharedinv_handles_name(ev->name)) {
             int32_t had = pouch_count_of(ev->name);
-            if (ev->delta > 0) sinv_pouch_add(c, ev->name, ev->delta);
-            else if (ev->delta < 0) sinv_pouch_remove(c, ev->name, -ev->delta);
+            int32_t delta = sinv_twin_incoming(ev->name, ev->delta, now);  // (#39: a shared shrine clear's twin orb)
+            if (!delta) continue;
+            if (delta > 0) sinv_pouch_add(c, ev->name, delta);
+            else if (delta < 0) sinv_pouch_remove(c, ev->name, -delta);
             int32_t now_has = pouch_count_of(ev->name);
             sinv_sync_other_baselines(ev->name, now_has);
-            if (ev->delta > 0 && now_has > had && pickup_toast_on() && getdemo_mode() >= 0)
+            if (delta > 0 && now_has > had && pickup_toast_on() && getdemo_mode() >= 0)
                 getdemo_push(ev->name);
-            LOG("[coop] sharedinv: applied %s %+d (pouch %d -> %d)\n", ev->name, ev->delta, had, now_has);
+            LOG("[coop] sharedinv: applied %s %+d (pouch %d -> %d)\n", ev->name, delta, had, now_has);
         } else if (ev->kind == COOP_SINV_ITEM_FLOOR && shared_inv_on() && sharedinv_handles_name(ev->name)) {
             int32_t had = pouch_count_of(ev->name);
             if (had >= 0 && ev->delta > had) {
@@ -1089,6 +1149,7 @@ static void sharedinv_frame(Cpu *c) {
     static uint64_t next_ns;
     if (now < next_ns) return;
     next_ns = now + 250000000ull;
+    sinv_twin_watch(now);  // (#39)
 
     // 1. Shared inventory delta poll
     bool inv_on = shared_inv_on();
@@ -1116,6 +1177,12 @@ static void sharedinv_frame(Cpu *c) {
                         if (!strcmp(sinv.prev[j].name, cur[i].name)) { before = sinv.prev[j].count; break; }
                     int32_t d = cur[i].count - before;
                     if (!d) continue;
+                    if (d > 0) {  // (#39) an orb paired with the partner's from the same shrine clear: not sent
+                        int32_t left = sinv_twin_local(c, cur[i].name, d, now);
+                        cur[i].count -= d - left;  // (taken back: the next poll's baseline)
+                        d = left;
+                        if (!d) continue;
+                    }
                     if (d > 999) d = 999;
                     if (d < -999) d = -999;
                     CoopSharedInv ev = {0};
@@ -1333,6 +1400,8 @@ static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
         control_field_num(r, "max_stamina", stam);
         control_field_num(r, "pi_max_stamina", pi_stam);
         control_field_int(r, "orbs", pouch_count_of("Obj_DungeonClearSeal"));
+        control_field_int(r, "queued", sinv.in_n);  // (2026-12-04, #39 probe) partner changes not applied yet
+        if (sinv.in_n) control_field_str(r, "queued_first", sinv.in_q[0].name);
         control_field_int(r, "korok_seeds", pouch_count_of("Obj_KorokNuts"));
         control_field_int(r, "korok_num", koroks);
         int32_t rupees = 0;

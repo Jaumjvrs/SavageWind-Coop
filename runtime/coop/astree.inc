@@ -17,7 +17,8 @@ static void fx_fill(uint64_t pa, CoopAsTree *t);          // (protocol 39, coop/
 static void fx_write(uint64_t actor, const CoopAsTree *t);
 static const char *xl_who = "frame";  // (ripple trace: which fx_write call changed a value)
 static void snd_write(uint64_t actor, const CoopAsTree *t);  // (2026-11-14, coop/avatarsnd.inc) the avatar's sound set
-static void lookvoice_play_as(const char *as);  // (2026-12-01, coop/voices.inc) the partner look's voice for a Voice AS
+static void lookvoice_play_as(Cpu *c, const char *as);  // (2026-12-01, coop/voices.inc) the partner's voice for a Voice / Face AS
+static bool lookvoice_link_partner(void);       // (2026-12-04, #30) a Link partner while we speak with a mod's bank
 #define ASIN_MAP 0xf0
 #define ACTOR_VEL 0x400
 
@@ -654,7 +655,11 @@ static bool puppet_as_same(const char *now, const char *want) {
 }
 
 static void astree_play_all(Cpu *c, const char *name, int s, int l) {
-    if (name && !strncmp(name, "Voice", 5)) lookvoice_play_as(name);  // (2026-12-01, coop/voices.inc)
+    if (name && !strncmp(name, "Face", 4)) lookvoice_play_as(c, name);  // (2026-12-04: its grunt; the face still plays)
+    if (name && !strncmp(name, "Voice", 5)) {
+        lookvoice_play_as(c, name);  // (2026-12-01, coop/voices.inc)
+        if (lookvoice_link_partner()) return;  // (#30: the figure's own Voice AS would speak with our mod's voice)
+    }
     if (name) name = avatar_as_alias(name);
     for (int k = 0; k < ASTREE_TARGETS; k++)
         if (astree.targets[k]) {

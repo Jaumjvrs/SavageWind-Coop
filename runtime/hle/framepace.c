@@ -685,7 +685,9 @@ int rt_actor_link_valid(uint64_t actor) {
 static uint64_t shown_frames;
 uint64_t framepace_shown_frame(void) { return __atomic_load_n(&shown_frames, __ATOMIC_RELAXED); }
 
+uint64_t g_vfr_obj;  // (co-op BULLETTIME, runtime/coop/bullet.inc) the game's ksys::VFR, set every frame
 void rt_vfr_update(uint64_t vfr) {
+    g_vfr_obj = vfr;
     __atomic_fetch_add(&game_frames, 1, __ATOMIC_RELAXED);
     gamelib_sync();
     extern void rt_coop_game_frame(void);  // (runtime/coop.c: co-op requests run here, on the game's main thread)

@@ -22,6 +22,7 @@ $romfs = Join-Path $game 'extracted\romfs'
 if (!(Test-Path -LiteralPath (Join-Path $romfs 'Pack\TitleBG.pack'))) {
     throw "No game files at $romfs. Put the coop-dev folder inside a Savage Wind folder whose game files are set up."
 }
+if (!$Out) { Copy-CoopSteamApi -CoopDir $coop | Write-Output }  # (optional Steam connection mode; never shipped)
 $done = 'Co-op setup done. Start "Savage Wind Co-op" to play.'
 $portable = Join-Path $coop 'py\python.exe'
 if (Test-Path -LiteralPath $portable) {

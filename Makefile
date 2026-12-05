@@ -828,6 +828,17 @@ test-control: $(B)/test_control
 
 .PHONY: test-control
 
+# (coop-steam) a stand-in for Valve's Steam library, for the two-instance test (coop-dev test_steam.sh): loaded with
+# SAVAGEWIND_STEAM_DLL=<this file>; never shipped, and never named so that the game would find it by itself
+STEAM_MOCK := $(B)/steam_mock/$(if $(filter windows,$(PLATFORM)),steam_api64.dll,libsteam_api.so)
+$(STEAM_MOCK): tests/steam_mock.c
+	@mkdir -p $(dir $@)
+	$(CC) -O1 -g -Wall -shared $(if $(filter windows,$(PLATFORM)),,-fPIC -fvisibility=hidden) -o $@ tests/steam_mock.c $(if $(filter windows,$(PLATFORM)),-lws2_32,-lpthread)
+
+steam-mock: $(STEAM_MOCK)
+
+.PHONY: steam-mock
+
 # the named places behind goto (shrine 5, korok H23, stable wetland ...)
 $(B)/test_places: tools/test_places.c runtime/control_places.c runtime/control_places.h runtime/control_places_data.inc
 	@mkdir -p $(B)

@@ -339,6 +339,8 @@ typedef struct {
     int coop_outline;    // (2026-12-01, issue #19) outline on the other players: 0 Off (default), 1 When hidden, 2 Always
     int coop_outline_width; // outline thickness: 0 Thin, 1 Normal (default), 2 Thick, 3 Extra thick
     int coop_upnp;       // (coop-upnp) host: ask the router (UPnP) to forward the port while hosting (default 1)
+    int coop_conn;       // (coop-steam) connection: 0 Direct (UDP, default), 1 Steam (relay network; runtime/coop_steam.h)
+    char coop_steam_host[24]; // (coop-steam) join over Steam: the host's SteamID64 picked in the menu ("": none)
     bool coop_voice;     // (coop-voice) proximity voice chat (off by default; SAVAGEWIND_COOP_VOICE=0 forces off)
     int coop_voice_mode; // 0 Push to talk (default), 1 Open mic (with silence level gate)
     int coop_voice_range; // 0: 15 m, 1: 30 m (default), 2: 60 m, 3: Everywhere (host-controlled)

@@ -69,6 +69,9 @@ uint64_t plat_now_ns(void) { return (uint64_t)GetTickCount64() * 1000000ull; }
 // Count calls to the router thread. The "upnp" tests use the real parsers,
 // mapping decisions and status text without sending anything to a router.
 #include "coop_upnp_logic.c"
+// (coop-steam) the Steam transport is linked in but stays off here (no SAVAGEWIND_COOP_STEAM, no "steam:" peer);
+// the two-instance test_steam.sh runs it against tests/steam_mock.c
+#include "coop_steam.c"
 static int upnp_starts, upnp_stops;
 void coop_upnp_start(int port) { (void)port; upnp_starts++; }
 void coop_upnp_stop(void) { upnp_stops++; }
@@ -552,7 +555,8 @@ static int events_main(void) {
       CoopFire b=f; b.hash=0; assert(coop_fire_ok(&b));
       b=f; b.area=0; assert(!coop_fire_ok(&b));
       b=f; b.on=2; assert(!coop_fire_ok(&b));
-      b=f; b.flags=1; assert(!coop_fire_ok(&b));
+      b=f; b.flags=COOP_FIRE_BLUE; assert(coop_fire_ok(&b));  // (protocol 112: blue flame)
+      b=f; b.flags=2; assert(!coop_fire_ok(&b));
       b=f; b.pad[1]=1; assert(!coop_fire_ok(&b));
       b=f; b.pos[2]=NAN; assert(!coop_fire_ok(&b));
       b=f; b.pos[0]=-200000; assert(!coop_fire_ok(&b)); }
@@ -675,7 +679,7 @@ static int events_main(void) {
       coop_net_set_share_rupees(true); assert(coop_net_share_rupees()==1);
       coop_net_set_share_rupees(false); assert(coop_net_share_rupees()==0); }
     { CoopShrineRide e={0xf7d0622fu,{-673.2f,173.1f,1513.0f}}, got;
-      assert(COOP_VERSION==111 && sizeof e==16 && coop_shrine_ride_ok(&e));
+      assert(COOP_VERSION>=111 && sizeof e==16 && coop_shrine_ride_ok(&e));
       assert(!coop_net_send_event(COOP_EV_SHRINE_RIDE,&e,sizeof e));
       p.seq++; deliver(sender,&target,&p,0);
       assert(coop_net_send_event_to(partner_pid,COOP_EV_SHRINE_RIDE,&e,sizeof e));
@@ -1009,6 +1013,15 @@ static int events_main(void) {
       kb=kk; kb.pad[1]=1; assert(!coop_korok_ok(&kb));
       kb=kk; kb.pos[1]=NAN; assert(!coop_korok_ok(&kb));
       kb=kk; kb.pos[2]=20000; assert(!coop_korok_ok(&kb));
+      CoopBullet bt={0}; bt.area=7; bt.pos[0]=-1000; bt.pos[1]=250; bt.pos[2]=1800; bt.speed=0.3f;
+      assert(sizeof bt==24 && COOP_EV_BULLET==44 && coop_bullet_ok(&bt));
+      CoopBullet bb=bt; bb.area=0; assert(!coop_bullet_ok(&bb));
+      bb=bt; bb.speed=1.0f; assert(coop_bullet_ok(&bb));
+      bb=bt; bb.speed=0.0f; assert(!coop_bullet_ok(&bb));
+      bb=bt; bb.speed=1.5f; assert(!coop_bullet_ok(&bb));
+      bb=bt; bb.speed=NAN; assert(!coop_bullet_ok(&bb));
+      bb=bt; bb.pad[2]=1; assert(!coop_bullet_ok(&bb));
+      bb=bt; bb.pos[0]=INFINITY; assert(!coop_bullet_ok(&bb));
       sv=sd; sv.dish.name[11]='/'; assert(!coop_shared_dish_ok(&sv));
       sv=sd; memset(sv.dish.name,'x',sizeof sv.dish.name); assert(!coop_shared_dish_ok(&sv));
       sv=sd; sv.dish.hearts=-1; assert(!coop_shared_dish_ok(&sv));

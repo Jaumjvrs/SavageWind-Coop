@@ -35,6 +35,7 @@ extern "C" {
 #include "../coop_net.h"
 #include "../coop_split.h"
 #include "../coop_upnp.h"
+#include "../coop_steam.h"
 #include "../coop_dish.h"
 #include "../coop_tpbuddy.h"
 #include "../coop_voice.h"
@@ -65,6 +66,8 @@ enum {
     R_TP_GO,
     // (HUDCOOP, GitHub #10) the game's HUD size rows, also on the Your player page (one row for setup and lobby)
     R_HUD_SIZE, R_HUD_HEARTS, R_HUD_STAMINA, R_HUD_MINIMAP, R_HUD_DPAD, R_HUD_SENSORS, R_HUD_PROMPTS,
+    // (coop-steam, GitHub #29) Online page: Connection (Direct / Steam) and, with Steam, the Steam host to join
+    R_CONN, R_STEAM_HOST,
     R_COUNT
 };
 
@@ -94,6 +97,11 @@ const CoopMenuRow k_rows[] = {
      "Play on this PC: layout, controllers, sound."},
     {R_START, COOP_PAGE_SETUP, COOP_ROW_BUTTON, "Start", "Starts co-op with these settings."},
 
+    {R_CONN, COOP_PAGE_ONLINE, COOP_ROW_CHOICE, "Connection",
+     "Direct: by IP address and port (the host may need an open port). Steam: through Steam's network, no port to open; "
+     "both players need Steam running and to be Steam friends."},
+    {R_STEAM_HOST, COOP_PAGE_ONLINE, COOP_ROW_CHOICE, "Steam host",
+     "Join: your Steam friends hosting Savage Wind co-op now. Left / right: pick one."},
     {R_HOST, COOP_PAGE_ONLINE, COOP_ROW_BUTTON, "Host address",
      "Join: the host's IP address or network name, no port. A: type it."},
     {R_PORT, COOP_PAGE_ONLINE, COOP_ROW_BUTTON, "Port",
@@ -283,6 +291,11 @@ const char *const k_split_zoom[3] = {"Near", "Normal", "Far"};
 bool split_pad(int id) { return id == R_SPLIT_PAD || id == R_SPLIT_PAD_L; }
 bool split_audio_row(int id) { return id == R_SPLIT_AUDIO || id == R_SPLIT_AUDIO_L; }
 bool split_device_row(int id) { return id == R_SPLIT_DEVICE || id == R_SPLIT_DEVICE_L; }
+// (2026-12-04) Player 2 sound applies at once to a player 2 who plays (runtime/split_audio.h) unless switched off
+bool split_audio_not_live() {
+    const char *v = getenv("SAVAGEWIND_COOP_SPLITAUDIOLIVE");
+    return v && !strcmp(v, "0");
+}
 // (split layout and player 2's controller: g_settings.split_layout / split_pad, saved since 0.1.1)
 // (coop-splitaudio) Player 2 sound (runtime/split_audio.h) and its device: the playback devices as the page opened
 const char *const k_split_audio[SPLIT_AUDIO_COUNT] = {"Off", "Own device", "Shared speakers"};
@@ -423,6 +436,29 @@ const char *const k_tints[COOP_TINT_COUNT] = {"Default", "Red", "Blue", "Green",
 const int DEFAULT_PORT = 47000;
 
 char g_error[160];  // why the last Start / entry failed ("": none)
+// (coop-steam) the Steam friends hosting now (listed when the Steam host row is shown; names for this menu only)
+CoopSteamFriend g_steam_hosts[32];
+int g_nsteam_hosts;
+// Steam chosen (Connection row), unless SAVAGEWIND_COOP_STEAM=0 forces it off
+bool steam_mode(void) { return coop_steam_env() != 0 && g_settings.coop_conn == 1; }
+void steam_hosts_update(void) {
+    static std::chrono::steady_clock::time_point next;  // (the page asks each frame on some screens: every 2 s)
+    auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(2);
+    g_nsteam_hosts = 0;
+    // (2026-12-04, user: Spacewar showed as the game opened) Only to join: hosting needs no list, and starts Steam itself.
+    if (steam_mode() && g_settings.coop_mode == COOP_MODE_JOIN && !coop_net_on())
+        g_nsteam_hosts = coop_steam_hosts(g_steam_hosts, (int)(sizeof g_steam_hosts / sizeof g_steam_hosts[0]));
+}
+int steam_host_index(void) {
+    for (int i = 0; i < g_nsteam_hosts; i++) {
+        char id[24];
+        snprintf(id, sizeof id, "%llu", (unsigned long long)g_steam_hosts[i].id);
+        if (!strcmp(id, g_settings.coop_steam_host)) return i;
+    }
+    return -1;
+}
 std::chrono::steady_clock::time_point g_leave_armed;  // Leave was pressed once: a second press within 5 s leaves
 std::chrono::steady_clock::time_point g_next_redraw;
 std::chrono::steady_clock::time_point g_copied_until;  // (coop-upnp) "Copy address" was pressed: shown for a while
@@ -555,6 +591,13 @@ extern "C" int coop_menu_target(int id) {
 }
 
 extern "C" bool coop_menu_shown(int id) {
+    if (id == R_CONN) return coop_steam_env() != 0;  // (SAVAGEWIND_COOP_STEAM=0: Direct only, no row)
+    if (id == R_STEAM_HOST) {
+        if (!steam_mode()) return false;
+        steam_hosts_update();  // (the list as the page opens)
+        return true;
+    }
+    if (id == R_HOST || id == R_PORT || id == R_UPNP) return !steam_mode();
     if (id == R_SUB_SPLIT || id == R_SUB_SPLIT_L) return split_menu_available();
     if (id == R_SUB_DISH) return coop_dish_enabled() && g_ndishes > 0;  // (listed when the lobby opened)
     if (id == R_TP_GO) return coop_menu_lobby() && coop_tpbuddy_enabled();
@@ -618,6 +661,8 @@ static int hud_index(const int *list, int n, int value) {  // (the nearest choic
 }
 
 extern "C" int coop_menu_count(int id) {
+    if (id == R_CONN) return 2;
+    if (id == R_STEAM_HOST) return g_nsteam_hosts > 0 ? g_nsteam_hosts : 1;
     if (hud_field(id)) return id == R_HUD_SIZE ? HUD_SIZES_N : HUD_ELEMS_N;
     if (split_layout(id)) return 2;
     if (split_map(id)) return 3;
@@ -649,6 +694,8 @@ extern "C" int coop_menu_count(int id) {
 }
 
 extern "C" int coop_menu_get(int id) {
+    if (id == R_CONN) return g_settings.coop_conn == 1 ? 1 : 0;
+    if (id == R_STEAM_HOST) return steam_host_index() >= 0 ? steam_host_index() : 0;
     if (int *f = hud_field(id))
         return id == R_HUD_SIZE ? hud_index(k_hud_sizes, HUD_SIZES_N, *f) : hud_index(k_hud_elems, HUD_ELEMS_N, *f);
     if (split_layout(id)) return g_settings.split_layout == 1;
@@ -738,12 +785,22 @@ extern "C" void coop_menu_set(int id, int v) {
     }
     if (split_device_row(id) && v >= 0 && v < g_ndevices)
         snprintf(g_settings.split_audio_device, sizeof g_settings.split_audio_device, "%s", g_devices[v]);
+    // (2026-12-04) a player 2 who plays now hears the change at once (runtime/split_audio.h), not at its next start
+    if ((split_audio_row(id) && v >= 0 && v < SPLIT_AUDIO_COUNT) || (split_device_row(id) && v >= 0 && v < g_ndevices))
+        split_audio_publish();
     if (id == R_DISH_PICK && v >= 0 && v < g_ndishes) g_dish = v;
     if (id == R_SAVE && v >= 0 && v < (int)g_saves.size()) {
         g_selected_save = v;
         g_save_error.clear();
     }
     if (id == R_MODE && v >= 0 && v <= 2) g_settings.coop_mode = v, g_error[0] = 0;
+    if (id == R_CONN && (v == 0 || v == 1)) {
+        g_settings.coop_conn = v, g_error[0] = 0;
+    }
+    if (id == R_STEAM_HOST && v >= 0 && v < g_nsteam_hosts) {
+        snprintf(g_settings.coop_steam_host, sizeof g_settings.coop_steam_host, "%llu", (unsigned long long)g_steam_hosts[v].id);
+        g_error[0] = 0;
+    }
     if (id == R_NAMES || id == R_NAMES_L) g_settings.coop_names = v ? 1 : 0;
     if (tpbuddy_row(id)) g_settings.coop_tpbuddy = v ? 1 : 0;
     if (id == R_UPNP) g_settings.coop_upnp = v ? 1 : 0;
@@ -795,6 +852,7 @@ extern "C" bool coop_menu_off(int id, int) {
     if (id == R_USE_SAVE)
         return g_saves.empty() || !strcmp(g_saves[g_selected_save].name, g_active_save);
     if (id == R_HOST) return g_settings.coop_mode != COOP_MODE_JOIN;
+    if (id == R_STEAM_HOST) return g_settings.coop_mode != COOP_MODE_JOIN || g_nsteam_hosts <= 0;
     if (ehp_row(id)) return ehp_guest() || (id == R_EHP && g_settings.coop_mode == COOP_MODE_JOIN);
     if (revive_row(id)) return ehp_guest() || (id == R_REVIVE && g_settings.coop_mode == COOP_MODE_JOIN);
     if (respawn_row(id)) return ehp_guest() || (id == R_RESPAWN && g_settings.coop_mode == COOP_MODE_JOIN);
@@ -875,6 +933,11 @@ extern "C" const char *coop_menu_label(int id, int v) {
     case R_USE_SAVE: return tr("Use");
     case R_NEW_SAVE: return tr("Create");
     case R_MODE: return tr(k_modes[v >= 0 && v < 3 ? v : 0]);
+    case R_CONN: return v == 1 ? tr("Steam") : tr("Direct");
+    case R_STEAM_HOST:
+        steam_hosts_update();  // (the list fills in while the page is open)
+        if (g_nsteam_hosts <= 0) return tr("(no friend is hosting)");
+        return g_steam_hosts[v >= 0 && v < g_nsteam_hosts ? v : 0].name;
     case R_MARKS: case R_MARKS_L: return tr(k_marks[v >= 0 && v <= 2 ? v : 1]);
     case R_EHP: case R_EHP_L: {
         if (ehp_guest() && coop_net_enemy_hp() < 0) return tr("(the host's)");
@@ -1046,7 +1109,7 @@ extern "C" const char *coop_menu_desc(int id) {
         o = tr(g_settings.split_audio == SPLIT_AUDIO_DEVICE ? "Player 2's full sound, music too, on another output such as headphones."
                : g_settings.split_audio == SPLIT_AUDIO_SHARED ? "Player 2's game on the same speakers: quieter, no music, silent while you are close together."
                : "Only player 1's game makes sound.");
-        if (coop_split_pid()) o = o + " " + tr("Applies the next time player 2 is added.");
+        if (coop_split_pid() && split_audio_not_live()) o = o + " " + tr("Applies the next time player 2 is added.");
         return o.c_str();
     }
     if (split_device_row(id)) {
@@ -1057,7 +1120,7 @@ extern "C" const char *coop_menu_desc(int id) {
         else if (g_ndevices == 1) o = tr("This is the only device: the same as player 1's.");
         else if (!strcmp(g_devices[k], g_default_device)) o = tr("The same device as player 1's (the default device).");
         else o = tr("The output device player 2's sound plays on.");
-        if (coop_split_pid()) o = o + " " + tr("Applies the next time player 2 is added.");
+        if (coop_split_pid() && split_audio_not_live()) o = o + " " + tr("Applies the next time player 2 is added.");
         return o.c_str();
     }
     if (id == R_VOICE_MODE) {
@@ -1099,7 +1162,7 @@ extern "C" const char *coop_menu_desc(int id) {
         if (coop_net_on()) return tr("Co-op is already running.");
         return nullptr;
     }
-    if ((id == R_NAME || id == R_HOST || id == R_PORT || id == R_CODE) && g_error[0]) {
+    if ((id == R_NAME || id == R_HOST || id == R_PORT || id == R_CODE || id == R_CONN || id == R_STEAM_HOST) && g_error[0]) {
         o = g_error;
         return o.c_str();
     }
@@ -1109,6 +1172,8 @@ extern "C" const char *coop_menu_desc(int id) {
         if (!coop_net_is_host()) snprintf(t, sizeof t, "%s", tr("In a host's game. Leave ends it for you."));
         else if (coop_net_env_driven())  // (started by the launcher: its port, not this page's)
             snprintf(t, sizeof t, "%s", tr("Hosting. The others join with your IP address and port."));
+        else if (steam_mode())
+            snprintf(t, sizeof t, "%s", tr("Hosting over Steam. Your Steam friends pick you under Online > Steam host."));
         else snprintf(t, sizeof t, tr("Hosting on UDP port %d. Others join with your IP and this port."), port());
         const char *code = coop_net_room_code();
         if (*code) {  // (the friends need the code too — host and guest can both copy/share it)
@@ -1222,7 +1287,17 @@ extern "C" int coop_menu_press(int id) {
         if (coop_menu_off(id, 0)) return COOP_PRESS_NONE;
         CoopNetConfig c = {};
         c.mode = g_settings.coop_mode;
-        if (c.mode == COOP_MODE_JOIN) {
+        c.steam = steam_mode();
+        if (c.mode == COOP_MODE_JOIN && c.steam) {
+            // (coop-steam) the friend picked on the Steam host row (shown hosting when the page opened)
+            if (steam_host_index() < 0 && g_nsteam_hosts > 0)
+                snprintf(g_settings.coop_steam_host, sizeof g_settings.coop_steam_host, "%llu", (unsigned long long)g_steam_hosts[0].id);
+            if (!g_settings.coop_steam_host[0]) {
+                snprintf(g_error, sizeof g_error, "%s", tr("pick a Steam host first (a Steam friend who is hosting)."));
+                return COOP_PRESS_REDRAW;
+            }
+            snprintf(c.peer, sizeof c.peer, "steam:%s", g_settings.coop_steam_host);
+        } else if (c.mode == COOP_MODE_JOIN) {
             if (!g_settings.coop_host[0]) {
                 snprintf(g_error, sizeof g_error, "%s", tr("type the host's address first."));
                 return COOP_PRESS_REDRAW;
@@ -1618,9 +1693,14 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         if (in_game) draw_coop_row(R_START, need_setup);
 
         opt_section("Online");
-        draw_coop_row(R_HOST, need_setup);
-        draw_coop_row(R_PORT, need_setup);
-        draw_coop_row(R_UPNP, need_setup);
+        if (coop_menu_shown(R_CONN)) draw_coop_row(R_CONN, need_setup);
+        if (steam_mode()) {
+            if (coop_menu_shown(R_STEAM_HOST)) draw_coop_row(R_STEAM_HOST, need_setup);
+        } else {
+            draw_coop_row(R_HOST, need_setup);
+            draw_coop_row(R_PORT, need_setup);
+            draw_coop_row(R_UPNP, need_setup);
+        }
         draw_coop_row(R_CODE, need_setup);
 
         opt_section("Your player");

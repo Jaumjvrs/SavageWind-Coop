@@ -124,12 +124,15 @@ static void npc_put(uint64_t a, uint64_t body, const float p[3], const float off
     }
     enemy_put_mtx(a, p, q);
 }
+static bool road_thawed(uint64_t a);  // (coop/roadnpc.inc: following road travellers)
+static void road_reapply(uint64_t a);
 static bool npc_thawed(uint64_t a) {
     for (int i = 0; i < NPC_SYNC_MAX; i++)
         if (npc_pub_actor[i] == a) return true;
-    return false;
+    return road_thawed(a);
 }
 static void npc_reapply(uint64_t a) {
+    if (road_thawed(a)) { road_reapply(a); return; }
     for (int i = 0; i < NPC_SYNC_MAX; i++)
         if (npc_pub_actor[i] == a) {
             npc_put(a, npc_pub_body[i], npc_pub_pos[i], npc_pub_off[i], npc_pub_rot[i]);
@@ -211,7 +214,7 @@ static void npc_scan(Cpu *c) {
 }
 
 // ---- who runs it
-static void npc_owner(struct Npc *n, const CoopState *rs, bool partner_here, bool in_event, uint64_t now) {
+static void npc_owner(struct Npc *n, const CoopState *rs, bool partner_here, bool in_event, bool paused, uint64_t now) {
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
     float p[3], dh = actor_dist(n->actor, me, p);
     n->dist = dh;
@@ -232,7 +235,8 @@ static void npc_owner(struct Npc *n, const CoopState *rs, bool partner_here, boo
     } else {
         float dg = actor_dist(n->actor, rs->pos, p);
         bool want = n->guest_runs, now_too = false;
-        if (dh < NPC_TALK_R && dh <= dg) want = false, now_too = true;       // (the host talks to it)
+        if (paused) want = true, now_too = true;  // (our game is paused: its NPCs stand frozen, see npc_frame)
+        else if (dh < NPC_TALK_R && dh <= dg) want = false, now_too = true;  // (the host talks to it)
         else if (dg < NPC_TALK_R && dg < dh) want = true, now_too = true;    // (the guest talks to it)
         else if (dg + NPC_MARGIN < dh) want = true;
         else if (dh + NPC_MARGIN < dg) want = false;
@@ -321,6 +325,16 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
     double rage = 99;
     bool partner_here = coop_net_get_remote(&rs, &rage) && rage < 1.0 && (rs.flags & COOP_FLAG_IN_WORLD);
     bool in_event = evcalm_held();
+    // (2026-12-04: NPCs froze for the other player while one player had the game paused nearby.) A paused game's NPCs stand frozen, and its owner kept sending that frozen pose, so the
+    // other player's copy stood still too. Now a paused player hands its NPCs over: the host gives them to the guest at
+    // once (npc_owner), a paused guest sends no NPC entries, so the host runs them again within NPC_MAX_AGE / 3 s.
+    // SAVAGEWIND_COOP_NPCPAUSE=0: as before.
+    static int pause_c = -1;
+    bool paused = env_on("SAVAGEWIND_COOP_NPCPAUSE", &pause_c) && local_paused();
+    static bool was_paused;
+    if (paused != was_paused) LOG("[coop] npc: %s (%d tracked)\n", paused ? "paused: the other player runs our NPCs" :
+                                  "unpaused", npc_count);
+    was_paused = paused;
     int pub = 0;
     for (int i = 0; i < npc_count; i++) {
         struct Npc *n = &npcs[i];
@@ -329,7 +343,7 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
             n->actor = 0, n->following = false;
             continue;
         }
-        npc_owner(n, &rs, partner_here, in_event, now);
+        npc_owner(n, &rs, partner_here, in_event, paused, now);
         if (n->mine) {
             if (n->following) npc_release(n, n->lock ? "our player is close / in an event" : "this side runs it now");
         } else {
@@ -346,6 +360,7 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
     for (int k = pub; k < NPC_SYNC_MAX; k++) npc_pub_actor[k] = 0;
     // packet entries: the nearest loaded NPCs (npcs[] is nearest first from the last scan)
     int m = 0;
+    if (paused && !coop_net_is_host()) max = 0;  // (a paused guest: the host runs them, see above)
     for (int i = 0; i < npc_count && m < max; i++) {
         struct Npc *n = &npcs[i];
         if (!n->actor) continue;

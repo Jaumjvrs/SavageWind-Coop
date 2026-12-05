@@ -9,16 +9,22 @@
 #define SPLITAUDIO_FAR_M 35.0f
 
 static void splitaudio_frame(void) {
-    static int on = -1;
-    if (on < 0) {
+    static int on = -1, gen;
+    static bool quiet;
+    if (on < 0 || gen != split_audio_generation()) {  // (Player 2 sound changed live: runtime/split_audio.h)
+        gen = split_audio_generation();
+        int was = on;
         on = split_audio_shared();
-        if (on) LOG("[splitaudio] shared speakers: fade out within %.0f m of player 1, back in past %.0f m\n",
+        if (was == 1 && !on && quiet) {  // (no longer shared: no fade)
+            quiet = false;
+            split_audio_duck(false);
+        }
+        if (on && was != 1) LOG("[splitaudio] shared speakers: fade out within %.0f m of player 1, back in past %.0f m\n",
                     SPLITAUDIO_NEAR_M, SPLITAUDIO_FAR_M);
     }
     if (!on) return;
     static uint64_t frame;
     if (frame++ % 6) return;  // (~10 times a second)
-    static bool quiet;
     static int shown = -1;  // the level last logged: 0 silent, 2 audible
     float d = -1;
     CoopState host;

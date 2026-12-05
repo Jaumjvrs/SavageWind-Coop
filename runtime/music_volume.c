@@ -14,6 +14,7 @@
 #include "music_volume.h"
 #include "hle.h"
 #include "settings.h"
+#include "split_audio.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -158,6 +159,11 @@ float music_gain(int volume_pct) {
     return powf(volume_pct / 100.0f, 1.5f);   // (perceptual, as the sensor's: 50 % sounds about half as loud)
 }
 
+// (2026-12-04) split screen's player 2 on shared speakers: player 1's game plays the music, so none here. Player 2's
+// game started that way also reads the music files as silence (services/fs.c SAVAGEWIND_NO_MUSIC); this gain is what
+// mutes it when Player 2 sound is switched to shared speakers while it plays (runtime/split_audio.h).
+static float music_gain_now(void) { return split_audio_shared() ? 0.0f : music_gain(g_settings.music_volume); }
+
 // ------------------------------------------------------------------ music voices
 // Every ADPCM voice the game acquires is kept with its coefficient table's hash, music or not: a stream's voices can be
 // acquired from its prefetch before the stream file is read, so a table noted later still turns its voices into music.
@@ -220,14 +226,14 @@ int music_voice_volume(uint64_t voice, float asked, float *out) {
         Voice *v = &g_voice[i];
         if (!v->music) v->music = (uint8_t)hash_known(v->hash);
         v->asked = asked;   // (set as asked when it is not music: the game's own volume)
-        if ((music = v->music)) v->applied = music_gain(g_settings.music_volume), *out = asked * v->applied;
+        if ((music = v->music)) v->applied = music_gain_now(), *out = asked * v->applied;
     }
     pthread_mutex_unlock(&g_lock);
     return music;
 }
 
 int music_voice_changed(uint64_t *voice, float *vol, int max) {
-    float g = music_gain(g_settings.music_volume);
+    float g = music_gain_now();
     // (read without the lock: a change is seen at a later update at worst)
     if (g == g_seen_gain && !__atomic_load_n(&g_dirty, __ATOMIC_RELAXED)) return 0;
     pthread_mutex_lock(&g_lock);

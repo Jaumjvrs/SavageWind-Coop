@@ -308,7 +308,13 @@ static void coop_weather_frame(Cpu *c) {
         // Use the native weather request for the sky/light and WeatherMgr's current condition.
         // Its short lifetime lets native weather resume when we stop refreshing it.
         *(volatile uint8_t *)(uintptr_t)(wm + WORLD_WEATHER_TYPE) = want - 1;
-        *(volatile uint8_t *)(uintptr_t)(wm + WORLD_WEATHER_BLEND) = 0;
+        // (2026-12-04: rain started on the guest's screen before the host's) +0x7d5 == 0 with an override makes the
+        // weather update (1.9.0 FUN_71014213b8) snap its rain/wet amount (+0x3f3c) to the new weather in one frame;
+        // the host's own forecast change eases into it. Snap only when we start following (join, back outdoors),
+        // then ease like the host. SAVAGEWIND_COOP_WEATHERBLEND=0: always snap (before).
+        static int blend_c = -1;
+        bool ease = weather_followed && env_on("SAVAGEWIND_COOP_WEATHERBLEND", &blend_c);
+        *(volatile uint8_t *)(uintptr_t)(wm + WORLD_WEATHER_BLEND) = ease ? 1 : 0;
         ST32(wm + WORLD_WEATHER_TIMER, 4);
         if (want != weather_followed || host.weather != weather_source)
             LOG("[coop] weather: guest applied type %u from host type %u (local climate %u)\n",

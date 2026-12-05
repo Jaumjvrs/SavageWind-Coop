@@ -26,6 +26,14 @@ import oead
 # (2026-11-30) The co-op launcher shows a determinate progress bar: every stage prints one machine-readable line
 # "PROGRESS <0..100> <text>" (flushed) that the launcher reads from the setup log. Human-readable output is unchanged.
 _PROGRESS_T0 = time.time()
+# (2026-12-04, GitHub #32: "Setting up stuck at 3%") the log is a file, so Python kept every other line in its buffer
+# until the next PROGRESS line: a setup stopped while it hung left nothing after "PROGRESS 3", not where it was. Each
+# line now goes to the log when printed.
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):
+    pass
 
 
 _PROGRESS_LAST = 0
@@ -53,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-03-deepmerge'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-04-lookdye'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -311,10 +319,13 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
                     # (2026-12-01, per-look voices) the SLink key a Voice AS fires (Player_VoiceJump -> PV405): the
                     # runtime plays the partner look's own bank for it (coop_voice_keys.txt)
                     fn = f.name.rsplit('/', 1)[-1]
+                    # (2026-12-04) the Face* AS too (FaceCut: PV000_00..PV004_03 swing grunts, FaceDamageS/M/L: hurt):
+                    # every key an AS can fire, in file order; the figure's renamed CoopX AS fire none themselves
+                    if fn.startswith(('Player_Voice', 'Player_Face')) and fn.endswith('.bas'):
+                        keys = list(dict.fromkeys(k.decode() for k in re.findall(rb'PV\d{3}(?:_\d\d)?', bytes(f.data))))
+                        if keys:
+                            VOICE_KEYS[fn[len('Player_'):-len('.bas')]] = keys
                     if fn.startswith('Player_Voice') and fn.endswith('.bas'):
-                        m = re.search(rb'PV\d{3}', bytes(f.data))
-                        if m:
-                            VOICE_KEYS[fn[len('Player_'):-len('.bas')]] = m.group(0).decode()
                         if is_mod_look and LOOK_BANK:
                             continue  # (the look has its own bank: coop/voices.inc plays it; the game's stays out)
                     w.files[f.name] = bytes(f.data)
@@ -439,11 +450,17 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         # Hair_Root): the hair puppet gets the same cloth so the fringe and pony tail sway instead of hanging stiff.
         # (2026-11-30, issue #16) Both vanilla (Dm_CoopA_) and mod-look (Dm_CoopM_) hair puppets get their own
         # PhysicsUser and cloth_setup_file_path so vanilla Link and modded Linkle/Zelda hair cloth never collide.
+        # (2026-12-04, issue #30) Mod looks whose pack overrides Armor_Default_Head cloth (Zelda's Ballad:
+        # Npc_Zelda_Miko.bphysics/.hkcl for Hair_1_C..Hair_5_C) use their own cloth merged over the game's pack.
         real = HAIR_ACTOR[len('Dm_CoopA_'):]
-        # (2026-11-30) always the GAME's armor pack: a mod's patch pack can hold a tiny placeholder entry for it
-        # (Zelda's Ballad does), which has no ActorLink record to read the hair cloth setup from
-        rp_path = os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack')
-        rp = oead.Sarc(oead.yaz0.decompress(open(rp_path, 'rb').read()))
+        if is_mod_look and LOOK_HAIR_CLOTH:
+            rp, custom = look_hair_pack(real)
+            if custom:
+                pu = str(aamp(rp, f'Actor/ActorLink/{real}.bxml').objects['LinkTarget'].params['PhysicsUser'].v)
+                print(f'look hair cloth: {name} uses {pu} from the look')
+        else:
+            rp_path = os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack')
+            rp = oead.Sarc(oead.yaz0.decompress(open(rp_path, 'rb').read()))
         own_phys = (('CoopM_Default_Head' if look <= 1 else f'Coop{look}_Default_Head')
                     if is_mod_look else 'CoopV_Default_Head')
         cloth_dir = (('CoopM_Default' if look <= 1 else f'Coop{look}_Default')
@@ -538,6 +555,9 @@ def horse_body_for(acc):
 HAIR_ACTOR = 'Dm_CoopA_Armor_Default_Head'  # (the avatar's hair: Link's bare-head 'armor')
 LOWER_DEFAULT_ACTOR = 'Dm_CoopA_Armor_Default_Lower'  # (the avatar's bare legs/shorts: 'no trousers' armor)
 HAIR_CLOTH = '--no-hair-cloth' not in sys.argv  # (off switch: hair puppet without its cloth sway)
+# (2026-12-04, issue #30) Mod-look hair puppets use the look's own Armor_Default_Head cloth (e.g. Zelda's Ballad:
+# Npc_Zelda_Miko.bphysics/.hkcl for Hair_1_C..Hair_5_C). Off: SAVAGEWIND_COOP_LOOKHAIRCLOTH=0 (use game's cloth).
+LOOK_HAIR_CLOTH = os.environ.get('SAVAGEWIND_COOP_LOOKHAIRCLOTH') != '0'
 # (2026-12-02 figures2) armor puppets with their armor's cloth (caps, hoods, capes): see make_pack
 ARMOR_CLOTH = '--no-armor-cloth' not in sys.argv and os.environ.get('SAVAGEWIND_COOP_ARMORCLOTH') != '0'
 ARM_WAIT = '--no-arm-wait' not in sys.argv  # (the armor puppets' "Wait" without the bone-tested transition)
@@ -601,6 +621,94 @@ def figure_as_files(player, is_mod_look, look):
 HORSE_CLOTH = '--no-horse-cloth' not in sys.argv  # (off switch: puppets without swaying hair/reins)
 
 
+def look_hair_pack(real):
+    """(2026-12-04, issue #30) The look's own hair actor pack (Armor_Default_Head) laid over the game's pack, plus any
+    BNP deepmerge patches or loose Actor/Physics / Physics/Cloth overrides. Returns (oead.Sarc, is_custom)."""
+    game_path = os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack')
+    game_raw = open(game_path, 'rb').read()
+    pack_raw = game_raw
+    custom = False
+    if LOOK_HAIR_CLOTH and LOOK_SRC_DIRS:
+        rel = f'Actor/Pack/{real}.sbactorpack'
+        mod_raw = None
+        for d in LOOK_SRC_DIRS:
+            p = os.path.join(d, 'Actor', 'Pack', f'{real}.sbactorpack')
+            if os.path.isfile(p):
+                mod_raw = open(p, 'rb').read()
+                break
+            pd = os.path.join(d, 'Pack')
+            if os.path.isdir(pd):
+                for fn in sorted(os.listdir(pd)):
+                    if not fn.endswith('.pack'):
+                        continue
+                    try:
+                        f = oead.Sarc(open(os.path.join(pd, fn), 'rb').read()).get_file(rel)
+                        if f is not None:
+                            mod_raw = bytes(f.data)
+                            break
+                    except (RuntimeError, ValueError, OSError):
+                        pass
+                if mod_raw is not None:
+                    break
+        if mod_raw is not None:
+            try:
+                pack_raw = _merge_sarc(game_raw, mod_raw)
+                custom = True
+            except (RuntimeError, ValueError):
+                pack_raw = game_raw
+        if DEEPMERGE and any(k[0] == rel for k in DEEPMERGE):
+            m2, _done = apply_deepmerge_sarc(pack_raw, DEEPMERGE, (rel,))
+            if m2 is not None:
+                pack_raw = m2
+                custom = True
+        try:
+            rp_chk = oead.Sarc(unyaz(pack_raw))
+            rl_f = rp_chk.get_file(f'Actor/ActorLink/{real}.bxml')
+            if rl_f is not None:
+                pu = str(oead.aamp.ParameterIO.from_binary(bytes(rl_f.data)).objects['LinkTarget'].params['PhysicsUser'].v)
+                w = oead.SarcWriter.from_sarc(rp_chk)
+                loose_changed = False
+                for d in LOOK_SRC_DIRS:
+                    bp = os.path.join(d, 'Actor', 'Physics', f'{pu}.bphysics')
+                    if os.path.isfile(bp):
+                        w.files[f'Actor/Physics/{pu}.bphysics'] = open(bp, 'rb').read()
+                        loose_changed = True
+                        break
+                bp_bytes = w.files.get(f'Actor/Physics/{pu}.bphysics')
+                if bp_bytes is not None:
+                    pio = oead.aamp.ParameterIO.from_binary(bytes(bp_bytes))
+                    cl = pio.lists['ParamSet'].lists.get('Cloth')
+                    if cl is not None and 'ClothHeader' in cl.objects and 'cloth_setup_file_path' in cl.objects['ClothHeader'].params:
+                        hp = str(cl.objects['ClothHeader'].params['cloth_setup_file_path'].v)
+                        for d in LOOK_SRC_DIRS:
+                            cp = os.path.join(d, 'Physics', 'Cloth', *hp.split('/'))
+                            if os.path.isfile(cp):
+                                w.files[f'Physics/Cloth/{hp}'] = open(cp, 'rb').read()
+                                loose_changed = True
+                                break
+                if loose_changed:
+                    out = bytes(w.write()[1])
+                    pack_raw = bytes(oead.yaz0.compress(out)) if bytes(pack_raw[:4]) == b'Yaz0' else out
+                    custom = True
+        except (RuntimeError, ValueError, KeyError, OSError):
+            pass
+    rp = oead.Sarc(unyaz(pack_raw))
+    if custom:
+        try:
+            rl_f = rp.get_file(f'Actor/ActorLink/{real}.bxml')
+            pu = str(oead.aamp.ParameterIO.from_binary(bytes(rl_f.data)).objects['LinkTarget'].params['PhysicsUser'].v)
+            bp_f = rp.get_file(f'Actor/Physics/{pu}.bphysics')
+            pio = oead.aamp.ParameterIO.from_binary(bytes(bp_f.data))
+            ps = pio.lists['ParamSet']
+            flags = next(iter(ps.objects.values()))
+            assert flags.params['use_cloth'].v and 'Cloth' in ps.lists
+            hp = str(ps.lists['Cloth'].objects['ClothHeader'].params['cloth_setup_file_path'].v)
+            assert rp.get_file(f'Physics/Cloth/{hp}') is not None
+        except Exception:
+            return oead.Sarc(unyaz(game_raw)), False
+    return rp, custom
+
+
 def cloth_physics(w, t, rp, rl, real, own=None, cloth_dir=None):
     """(2026-11-14) The mane (mane, forelock and tail: Horse_Link_Mane*), reins and some saddles sway with Havok cloth
     (Actor/Physics/<x>.bphysics 'Cloth' list + Physics/Cloth/<x>/<x>.hkcl). A puppet with PhysicsUser Dummy hangs
@@ -618,21 +726,31 @@ def cloth_physics(w, t, rp, rl, real, own=None, cloth_dir=None):
                  ('use_character_controller', False), ('use_contact_info', False), ('use_edge_rigid_body_num', 0)):
         if k in flags.params:
             setp(flags, k, v)
+    for k in list(ps.objects.keys()):
+        if k == oead.aamp.Name('SupportBone'):
+            del ps.objects[k]
     for k in list(ps.lists.keys()):
         if k != oead.aamp.Name('Cloth'):
             del ps.lists[k]
-    if cloth_dir and 'ClothHeader' in ps.lists['Cloth'].objects:
+    orig_hkcl = None
+    if 'ClothHeader' in ps.lists['Cloth'].objects:
         ch = ps.lists['Cloth'].objects['ClothHeader']
         if 'cloth_setup_file_path' in ch.params:
-            base_hkcl = str(ch.params['cloth_setup_file_path'].v).rsplit('/', 1)[-1]
-            setp(ch, 'cloth_setup_file_path', f'{cloth_dir}/{base_hkcl}')
+            orig_hkcl = str(ch.params['cloth_setup_file_path'].v)
+            if cloth_dir:
+                base_hkcl = orig_hkcl.rsplit('/', 1)[-1]
+                setp(ch, 'cloth_setup_file_path', f'{cloth_dir}/{base_hkcl}')
     own = own or f'CoopH_{pu}'
     setp(t, 'PhysicsUser', own)
     w.files[f'Actor/Physics/{own}.bphysics'] = pio.to_binary()
-    for f in rp.get_files():
-        if f.name.startswith('Physics/Cloth/'):
-            dst_f = f'Physics/Cloth/{cloth_dir}/{f.name.rsplit("/", 1)[-1]}' if cloth_dir else f.name
-            w.files[dst_f] = bytes(f.data)
+    ref_f = rp.get_file(f'Physics/Cloth/{orig_hkcl}') if (cloth_dir and orig_hkcl) else None
+    if ref_f is not None:
+        w.files[f'Physics/Cloth/{cloth_dir}/{orig_hkcl.rsplit("/", 1)[-1]}'] = bytes(ref_f.data)
+    else:
+        for f in rp.get_files():
+            if f.name.startswith('Physics/Cloth/'):
+                dst_f = f'Physics/Cloth/{cloth_dir}/{f.name.rsplit("/", 1)[-1]}' if cloth_dir else f.name
+                w.files[dst_f] = bytes(f.data)
 
 
 def make_horse_pack(stole, real, body):
@@ -1022,9 +1140,10 @@ def set_look_globals(p):
     LOOK_BANK = p.get('bank', False)
     ANIM_SETS = p.get('animsets')
     GLIDER = p.get('glider')
-    global GP_PATCH, DEEPMERGE
+    global GP_PATCH, DEEPMERGE, LOOK_SRC_DIRS
     GP_PATCH = p.get('gppatch')
     DEEPMERGE = p.get('deepmerge') or {}
+    LOOK_SRC_DIRS = [p['dir']] if p.get('dir') else list(p.get('dirs') or ())
 
 
 # (2026-12-03, user report: as Linkle, head spins and body sinks in every NPC talk)
@@ -1038,6 +1157,7 @@ GP_PATCH = None      # the current look's {'pack', 'gp' (stored bytes), 'gp_size
 GP_PATCHES_ALL = []  # every look's (patch_look_rstb)
 DEEPMERGE = {}       # (DEEPMERGE) the current look's BNP parameter patches (look_clips.bnp_deepmerge)
 DEEPMERGE_DONE = {}  # every patched inner file: name -> (new size, game size) (patch_look_rstb gives them room)
+LOOK_SRC_DIRS = []   # (2026-12-04, issue #30) source romfs dir(s) of the look being built (for look_hair_pack)
 
 
 def look_gp_patch(layer_dir, name):
@@ -1544,6 +1664,35 @@ def _tex_names_from(src):
     return bfres_rename.texture_names(unyaz(raw))
 
 
+MODS_MANIFEST = 'savagewind-mods.txt'  # (the game's list of the mods in an overlay; runtime/mods.c logs it)
+LAYER_EXCLUDE = {}  # (2026-12-04, #44) layer dir -> relative paths link_mods leaves out of that layer
+
+
+def tree_rels(d):
+    """Every file's path relative to d ('/' separators)."""
+    rels = set()
+    if d and os.path.isdir(d):
+        for root, dirs, files in os.walk(d):
+            for name in files:
+                rels.add(os.path.relpath(os.path.join(root, name), d).replace(os.sep, '/'))
+    return rels
+
+
+def write_mods_manifest(out, names):
+    """(2026-12-04, #44) savagewind-mods.txt in the overlay: one mod per line, highest priority first. Removed first so
+    a hard link left by an older build (a mod's own copy) is never written through."""
+    path = os.path.join(out, MODS_MANIFEST)
+    if os.path.lexists(path):
+        os.remove(path)
+    names = [' '.join(n.split()) for n in names if n and n.strip()]
+    if not names:
+        return
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        for n in names:
+            f.write(n + '\n')
+    print(f'mods: {MODS_MANIFEST}: {len(names)} mod(s): {"; ".join(names)}')
+
+
 def link_mods(layers, out):
     """Hard-link (or copy) every mod file the overlay doesn't have yet across all layers (highest priority first);
     returns (linked, copied, kept co-op). The list is written BEFORE linking: the next run removes every listed link
@@ -1551,6 +1700,7 @@ def link_mods(layers, out):
     import shutil
     todo, kept, seen_rel = [], 0, set()
     for layer_dir, skip_top, _label in layers:
+        excl = LAYER_EXCLUDE.get(layer_dir, ())
         for root, dirs, files in os.walk(layer_dir):
             dirs[:] = [d for d in sorted(dirs) if not d.startswith('.')]
             at_top = (root == layer_dir)
@@ -1561,7 +1711,9 @@ def link_mods(layers, out):
                     continue
                 src = os.path.join(root, name)
                 rel = os.path.relpath(src, layer_dir).replace(os.sep, '/')
-                if rel.startswith('coop_') or rel == MOD_LIST:
+                if rel.startswith('coop_') or rel == MOD_LIST or rel == MODS_MANIFEST:
+                    continue
+                if rel in excl:
                     continue
                 if rel in seen_rel:
                     continue
@@ -1722,6 +1874,10 @@ def link_mods(layers, out):
                         os.makedirs(vd, exist_ok=True)
                         with open(os.path.join(vd, 'PlayerVoice.bars'), 'wb') as vh:
                             vh.write(bytes(vf.data))
+                        # (PR #50, ryanharbaoui24-svg) listed, so the next build removes it: a look without a voice
+                        # bank must not keep the previous look's voices
+                        with open(os.path.join(out, LINK_LIST), 'a', encoding='utf-8') as lf:
+                            lf.write(f'{LINK_DIR}/Sound/Resource/PlayerVoice.bars\n')
                 continue
             if src[0] == 'plain':  # ('plain', mods' pack, rel): the mods' pack with the game's look files
                 w = oead.SarcWriter.from_sarc(oead.Sarc(open(src[1], 'rb').read()))
@@ -1786,6 +1942,128 @@ def link_mods(layers, out):
             shutil.copy2(src, dst)
             copied += 1
     return linked, copied, kept
+
+
+DYE_LIST = 'coop_dye_files.txt'  # (the files armor_dye_files wrote, removed before each build)
+
+
+def armor_dye_files(args):
+    """(2026-12-04, twilight dye) The Twilight set (Armor_210) has no dye animations, so a co-op tunic colour could
+    only multiply its green (muddy brown for red). Give its model the game's kind of dye data (armor_dye.py: Head/
+    Upper/Lower_ftp animations + 15 recoloured albedos per part in its .Tex) so runtime/coop/avatar.inc
+    armor_native_dye dyes it like any dyeable armor. Built from the player's own files, never when a world mod
+    replaces either file (the mod's model wins then, as before). Off: --no-twilight-dye or
+    SAVAGEWIND_COOP_TWILIGHTDYE=0 (the runtime then cloth-tints the set as before)."""
+    lst = os.path.join(OUT, DYE_LIST)
+    if os.path.isfile(lst):  # (an earlier build's files go first: switched off, or a mod now replaces them)
+        for rel in open(lst).read().split():
+            p = os.path.join(OUT, *rel.split('/'))
+            if os.path.isfile(p):
+                os.remove(p)
+        os.remove(lst)
+    if args.no_twilight_dye or os.environ.get('SAVAGEWIND_COOP_TWILIGHTDYE') == '0':
+        print('dye: Twilight set dye data off')
+        return
+    import struct
+    import armor_dye
+    model = game_file('Model', armor_dye.ARMOR + '.sbfres')
+    tex = game_file('Model', armor_dye.ARMOR + '.Tex.sbfres')
+    game = os.path.join(GAME, 'Model', armor_dye.ARMOR + '.sbfres')
+    if os.path.normcase(model) != os.path.normcase(game) or os.path.normcase(tex) != os.path.normcase(game[:-7] + '.Tex.sbfres'):
+        print(f'dye: {armor_dye.ARMOR} comes from a mod; left as it is')
+        return
+    if not (os.path.isfile(model) and os.path.isfile(tex)):
+        print(f'dye: no {armor_dye.ARMOR} model in the game files; skipped')
+        return
+    try:
+        paths = armor_dye.build(model, tex, OUT)
+    except (ValueError, KeyError, IndexError, struct.error, RuntimeError, OSError) as e:
+        print(f'dye: WARNING: {armor_dye.ARMOR} dye data not built ({e}); the set keeps its cloth tint')
+        return
+    paths += armor_dye_actors(armor_dye.ARMOR)
+    with open(lst, 'w') as f:
+        f.write('\n'.join(os.path.relpath(p, OUT).replace(os.sep, '/') for p in paths) + '\n')
+
+
+def look_dye_models(args, out):
+    """(2026-12-04, twilight dye 3; user: Linkle's Twilight tunic was not really dyed) A character look brings its own
+    copy of the Twilight set: its own Link's (coop_look*/Model/Armor_210.sbfres) and the partner's figure of it
+    (Model/Coop<tag>_210.sbfres, albedos Coop<tag>_210_<part>_Alb). armor_dye_files only did the game's model, so
+    those had no dye anims and the runtime fell back to the cloth tint. Give each the same dye data, written as new
+    files (armor_dye.build: temp file + replace, so a linked mod file is never changed). Runs before
+    patch_look_rstb, which then sizes the bigger files. Same off switches as armor_dye_files."""
+    if args.no_twilight_dye or os.environ.get('SAVAGEWIND_COOP_TWILIGHTDYE') == '0':
+        return
+    import struct
+    import armor_dye
+    jobs = []
+    for sub in sorted(os.listdir(out)) if os.path.isdir(out) else ():
+        if sub.startswith('coop_look'):
+            jobs.append((os.path.join(out, sub), armor_dye.ARMOR))
+    mdir = os.path.join(out, 'Model')
+    for f in sorted(os.listdir(mdir)) if os.path.isdir(mdir) else ():
+        m = re.match(r'^(Coop[A-Z]_210)\.sbfres$', f)
+        if m:
+            jobs.append((out, m.group(1)))
+    for base, armor in jobs:
+        model = os.path.join(base, 'Model', armor + '.sbfres')
+        tex = os.path.join(base, 'Model', armor + '.Tex.sbfres')
+        if not (os.path.isfile(model) and os.path.isfile(tex)):
+            continue
+        where = os.path.relpath(model, out).replace(os.sep, '/')
+        try:
+            armor_dye.build(model, tex, base, armor=armor, log=lambda s: print(f'{s} ({where})'))
+        except ValueError as e:
+            if 'already has material animations' not in str(e):
+                print(f'dye: WARNING: {where} dye data not built ({e}); it keeps its cloth tint')
+        except (KeyError, IndexError, struct.error, RuntimeError, OSError) as e:
+            print(f'dye: WARNING: {where} dye data not built ({e}); it keeps its cloth tint')
+
+
+def armor_dye_actors(armor):
+    """(2026-12-04, twilight dye 2) A model's animation slots come from its actor's AS list: the Twilight hood and
+    trousers have none (ASUser Dummy), so their dye animations had no slot to play in (0 slots, runtime log) and only
+    the tunic (which has Upper_SkinColorOnly) took the real dye. Give them the lists the dyeable Hylian hood/trousers
+    use (Head_ColorChangeOnly / Lower_ColorChangeOnly, copied from Armor_001_Head/Lower, which play the "Head"/"Lower"
+    dye animation). Only the game's own packs, only when ASUser is still Dummy. Returns the written paths."""
+    written = []
+    for part in ('Head', 'Lower'):
+        name, donor = f'{armor}_{part}', f'Armor_001_{part}'
+        src = game_file('Actor', 'Pack', name + '.sbactorpack')
+        dsrc = game_file('Actor', 'Pack', donor + '.sbactorpack')
+        if os.path.normcase(src) != os.path.normcase(os.path.join(GAME, 'Actor', 'Pack', name + '.sbactorpack')):
+            print(f'dye: {name} comes from a mod; its actor left as it is')
+            continue
+        try:
+            raw = open(src, 'rb').read()
+            pack = oead.Sarc(unyaz(raw))
+            dpack = oead.Sarc(unyaz(open(dsrc, 'rb').read()))
+            link_rel = f'Actor/ActorLink/{name}.bxml'
+            link = aamp(pack, link_rel)
+            t = link.objects['LinkTarget']
+            if str(t.params['ASUser'].v) != 'Dummy':
+                print(f'dye: {name} already has an AS list; left as it is')
+                continue
+            aslist = f'{part}_ColorChangeOnly'
+            as_rel, list_rel = f'Actor/AS/{part}_Common_ColorChange.bas', f'Actor/ASList/{aslist}.baslist'
+            w = oead.SarcWriter.from_sarc(pack)
+            w.files[as_rel] = bytes(dpack.get_file(as_rel).data)
+            w.files[list_rel] = bytes(dpack.get_file(list_rel).data)
+            setp(t, 'ASUser', aslist)
+            w.files[link_rel] = link.to_binary()
+            out = bytes(w.write()[1])
+            if raw[:4] == b'Yaz0':
+                out = bytes(oead.yaz0.compress(out))
+            p = os.path.join(OUT, 'Actor', 'Pack', name + '.sbactorpack')
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'wb') as f:
+                f.write(out)
+            written.append(p)
+        except (OSError, KeyError, AttributeError, RuntimeError, ValueError) as e:
+            print(f'dye: WARNING: {name} actor not given a dye list ({e}); it keeps the cloth tint')
+    if written:
+        print('dye: ' + ', '.join(os.path.basename(p) for p in written) + ' given the Hylian set\'s dye AS lists')
+    return written
 
 
 def patch_look_rstb(out):
@@ -1892,6 +2170,34 @@ def patch_look_rstb(out):
             ge = game_entry(name) or 0
             need = max(size + LOOK_RSTB_KB * 1024, ge * size // game_size + 4096 if game_size else 0)
             want[name] = max(want.get(name, 0), need)
+    # (2026-12-04, GitHub #45) the look's own actor packs (coop_look*/Actor/Pack/Armor_*.sbactorpack): a file inside
+    # one that is bigger than the game's own file of that name (Linkle's Climbing Headgear cloth
+    # Physics/Cloth/Armor_014/Armor_014_Head.hkcl: 56,704 B against 39,600 B, entry 80,600 B) kept the game's entry,
+    # so its parse heap could not even hold a copy of the file: equipping it crashed (c0000005 write at 0,
+    # FUN_71015795e8). The game's entry scaled by the growth (SWMM+'s merged table: 119,840 B), at least size + 64 KB.
+    game_inner = {}
+    for sub in sorted(os.listdir(out)):
+        packs = os.path.join(out, sub, 'Actor', 'Pack')
+        if not sub.startswith('coop_look') or not os.path.isdir(packs):
+            continue
+        for f in sorted(os.listdir(packs)):
+            gp = os.path.join(GAME, 'Actor', 'Pack', f)
+            if not f.endswith('.sbactorpack') or not os.path.isfile(gp):
+                continue
+            try:
+                mine = oead.Sarc(unyaz(open(os.path.join(packs, f), 'rb').read()))
+                if f not in game_inner:
+                    game_inner[f] = {n.name: len(unyaz(bytes(n.data)))
+                                     for n in oead.Sarc(unyaz(open(gp, 'rb').read())).get_files()}
+            except (OSError, RuntimeError, ValueError):
+                continue
+            theirs = game_inner[f]
+            for n in mine.get_files():
+                size, game_size = len(unyaz(bytes(n.data))), theirs.get(n.name, 0)
+                ge = game_entry(n.name)
+                if not ge or not game_size or size <= game_size:
+                    continue
+                want[n.name] = max(want.get(n.name, 0), ge * size // game_size + 4096, size + 64 * 1024)
     # (DEEPMERGE) each patched parameter file (cloth/physics entries added): the game's entry scaled by its growth
     for name, (size, game_size) in DEEPMERGE_DONE.items():
         ge = game_entry(name) or 0
@@ -1943,6 +2249,7 @@ def main():
     ap.add_argument('--no-armor-cloth', action='store_true')  # (see ARMOR_CLOTH)
     ap.add_argument('--no-arm-wait', action='store_true')  # (see ARM_WAIT)
     ap.add_argument('--no-weapon-elink', action='store_true')  # (2026-11-16: weapon puppets without effect sets)
+    ap.add_argument('--no-twilight-dye', action='store_true')  # (see armor_dye_files)
     ap.add_argument('--looks-only', action='store_true')  # (2026-11-30) take only character-look files from the mods
     ap.add_argument('--look', action='append', default=[], metavar='NAME=DIR')  # (2026-12-01) one character look per dir
     # (2026-12-01, per-mod looks) a world-only mod folder (no character look): applied in full beside the --look dirs
@@ -1952,6 +2259,11 @@ def main():
     ap.add_argument('--split-mods', action='store_true')
     # (2026-12-02) a ticked SWMM option of the --look of that NAME (its options/<x>/.../romfs folder), laid over it in order
     ap.add_argument('--look-option', action='append', default=[], metavar='NAME=DIR')
+    # (2026-12-04, #44) SWMM's merged overlay as the LAST world layer when some enabled mods had no usable package:
+    # it brings those mods' files, minus every file the --look mods ship (their UI/Event files crash the boot)
+    ap.add_argument('--world-fallback', action='append', default=[], metavar='DIR')
+    # (2026-12-04, #44) the mods' names for savagewind-mods.txt (the game's mod list; one per line, highest priority first)
+    ap.add_argument('--mod-name', action='append', default=[], metavar='TEXT')
     args = ap.parse_args()
     global LOOKS_ONLY, _MOD_SPAN
     # (2026-12-01) ANY mod layer is classified: a layer with a character look gives looks only (its UI/Voice/Event must
@@ -2010,6 +2322,20 @@ def main():
             else:
                 world_layers.append(layer)
         MOD_LAYERS = world_layers
+    if not mods_off:  # (#44) the fallback layer is never classified: it holds the look mods' files too
+        look_rels = set()
+        for _n, d, _s in look_specs:
+            look_rels |= tree_rels(d)
+        for ds in look_opts.values():
+            for d in ds:
+                look_rels |= tree_rels(d)
+        for fdir in args.world_fallback:
+            if os.path.isdir(fdir) and os.path.normcase(os.path.abspath(fdir)) not in seen_dirs:
+                seen_dirs.add(os.path.normcase(os.path.abspath(fdir)))
+                LAYER_EXCLUDE[fdir] = look_rels
+                MOD_LAYERS.append((fdir, True, 'SWMM merged (mods without a package)'))
+                print(f'mods: SWMM merged overlay {fdir} added last for the mods without a package '
+                      f'({len(look_rels)} files of the character looks left out of it)')
     if not look_specs:  # (no character look: the mods are world mods, applied in full unless --looks-only was asked)
         LOOKS_ONLY = args.looks_only or os.environ.get('SAVAGEWIND_COOP_LOOKSONLY') == '1'
     if os.path.isdir(OUT):
@@ -2032,6 +2358,7 @@ def main():
                 continue
             LOOK.clear(), PACK_LOOKS.clear(), PACK_MODELS.clear()
             MOD_PLAYER_ANIM = None
+            print(f'look {name}: reading {d}')  # (#32: where a stuck setup stopped)
             found = mod_looks([(d, skip_top, name)])
             if not found:
                 print(f'look {name}: WARNING: no character look in {d}; skipped')
@@ -2317,6 +2644,7 @@ def main():
             continue
     with open(os.path.join(OUT, 'coop_ear_rotate.txt'), 'w') as f:
         f.write('\n'.join(ears) + '\n')
+    armor_dye_files(args)
     # (2026-11-20) play_coop.ps1 reruns setup when this stamp differs from its own (bump both together)
     with open(os.path.join(OUT, 'coop_overlay_version.txt'), 'w') as f:
         f.write(OVERLAY_VERSION + '\n')
@@ -2324,7 +2652,8 @@ def main():
         variants = [v for v in variants if v[0] in ('Dm_CoopLinkE', AVATAR_FX_ACTOR, AVATAR_SND_ACTOR, STEP_ACTOR, 'Dm_CoopSword',
                                                     'Dm_CoopGlider', BODY_ACTOR, HORSE_BODY_ACTOR, GLIDEFX_ACTOR) or
                     v[0].startswith(('Dm_CoopW_', 'Dm_CoopA_'))]
-    profiles = LOOK_PROFILES or ([{'k': 1, 'name': 'Mod look', 'look': set(LOOK), 'packs': PACK_LOOKS,
+    profiles = LOOK_PROFILES or ([{'k': 1, 'name': 'Mod look', 'dirs': [d for d, _, _ in MOD_LAYERS],
+                                    'look': set(LOOK), 'packs': PACK_LOOKS,
                                     'models': PACK_MODELS, 'anim': MOD_PLAYER_ANIM, 'bank': MOD_BANK}] if LOOK else [])
     if profiles:  # (mod looks, see LOOK; 2026-12-01 multi-look: one set of figures per look)
         union_look = set()
@@ -2410,8 +2739,9 @@ def main():
     if VOICE_KEYS:  # (2026-12-01) the voice AS -> SLink key table the runtime uses for per-look voices
         with open(os.path.join(OUT, 'coop_voice_keys.txt'), 'w', encoding='utf-8') as f:
             for k, v in sorted(VOICE_KEYS.items()):
-                f.write(f'{k} {v}\n')
-        print(f'voice keys: {len(VOICE_KEYS)} voice AS keys for per-look voices')
+                for key in v:  # (2026-12-04) one line per key: an AS with several keys has several lines
+                    f.write(f'{k} {key}\n')
+        print(f'voice keys: {len(VOICE_KEYS)} voice/face AS, {sum(map(len, VOICE_KEYS.values()))} keys')
 
     # ActorInfo: entries copied from the puppet's (Link's model where the pack has it); sorted by crc32 of the name
     progress(70, 'writing the actor list')
@@ -2541,6 +2871,7 @@ def main():
             linked, copied, kept = link_mods(MOD_LAYERS, OUT)
             print(f'world mods: {len(MOD_LAYERS)} layer(s) [{", ".join(l for _d, _s, l in MOD_LAYERS)}]: '
                   f'{linked} files linked, {copied} copied, {kept} already built by co-op')
+        look_dye_models(args, OUT)
         patch_look_rstb(OUT)
     elif MOD_LAYERS:
         linked, copied, kept = link_mods(MOD_LAYERS, OUT)
@@ -2548,7 +2879,19 @@ def main():
         print(f'mods: {len(MOD_LAYERS)} layer(s) [{labels}]: {linked} files linked, {copied} copied, {kept} already built by co-op')
         if LOOK:
             align_look_skeletons(OUT, 'CoopM_', 'LnkM')  # (figures2)
+            look_dye_models(args, OUT)
             patch_look_rstb(OUT)
+    mod_names = list(args.mod_name)
+    if not mod_names:  # (no names from the launcher: the looks and the layers' labels)
+        mod_names = [p['name'] for p in LOOK_PROFILES]
+        for d, _s, label in MOD_LAYERS:  # (SWMM's merged overlay lists its own mods: keep its lines)
+            own = os.path.join(d, MODS_MANIFEST)
+            lines = []
+            if os.path.isfile(own):
+                with open(own, encoding='utf-8', errors='replace') as f:
+                    lines = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith('#')]
+            mod_names += lines or [label]
+    write_mods_manifest(OUT, mod_names if (MOD_LAYERS or LOOK_PROFILES) else [])
     with open(os.path.join(OUT, 'coop_mods_stamp.txt'), 'w') as f:  # (launcher: rebuild when the mods change)
         f.write((args.mods_stamp if (MOD_LAYERS or LOOK_PROFILES) else 'none') + '\n')
     progress(100, 'done')

@@ -627,12 +627,19 @@ static void render_frame(Renderer *r, float *out, int mode) {
 // Output gain: menu volume times SAVAGEWIND_AUDIO_GAIN (applied live), muted if unfocused.
 // Split screen's player 2 (runtime/split_audio.h): "focused" is the whole split window being the active one (its own
 // half has the keyboard only after a click), and its fade near player 1 on shared speakers.
-static void apply_gain(SDL_AudioStream *st) {
+float audio_output_gain(void) {
     static double env = -1;
-    if (env < 0) env = getenv("SAVAGEWIND_AUDIO_GAIN") ? atof(getenv("SAVAGEWIND_AUDIO_GAIN")) : 1.0;
+    static int gen;
+    if (env < 0 || gen != split_audio_generation()) {  // (Player 2 sound changed live: runtime/split_audio.h)
+        gen = split_audio_generation();
+        env = getenv("SAVAGEWIND_AUDIO_GAIN") ? atof(getenv("SAVAGEWIND_AUDIO_GAIN")) : 1.0;
+    }
     bool focused = (split_audio_child() && split_audio_foreground()) || input_window_focused();
     float vol = (g_settings.mute_unfocused && !focused) ? 0.0f : g_settings.volume;
-    float g = (float)(env * vol) * split_audio_level();
+    return (float)(env * vol) * split_audio_level();
+}
+static void apply_gain(SDL_AudioStream *st) {
+    float g = audio_output_gain();
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
 
@@ -672,12 +679,15 @@ static void *renderer_tick(void *arg) {
     struct timespec now;
     if (!r->stream_ch) r->stream_ch = audio_output_channels(g_settings.audio_output);
     int target = output_target(r->stream, r->sample_rate, N, r->stream_ch);
+    int gen = split_audio_generation();
     while (!r->quit) {
         int mode = g_settings.audio_output;
         uint32_t ch = audio_output_channels(mode);
         audio_notify_device_change(mode);
-        if (r->stream && r->stream_ch != ch) {
-            SDL_DestroyAudioStream(r->stream);
+        // (another channel count, or Player 2 sound changed live: runtime/split_audio.h) the output again
+        if ((r->stream && r->stream_ch != ch) || gen != split_audio_generation()) {
+            gen = split_audio_generation();
+            if (r->stream) SDL_DestroyAudioStream(r->stream);
             r->stream_ch = ch;
             r->stream = output_open(r->sample_rate, ch, NULL);
             target = output_target(r->stream, r->sample_rate, N, ch);
@@ -1393,6 +1403,7 @@ static void sdk_render_thread(Cpu *c) {
     uint64_t next = plat_now_ns(), frame_ns = (uint64_t)N * 1000000000ull / (r->rate ? r->rate : 48000);
     kernel_thread_off_cores();       // (the DSP's work: beside the game's cores, not waiting for one)
     plat_thread_realtime(frame_ns);  // (the host thread under it: ahead of the game's when the CPU is busy)
+    int gen = split_audio_generation();
     while (r->open) {
         if (*(volatile const uint32_t *)(uintptr_t)(r->context + 0x14)) {  // not started (StartAudioRenderer clears it)
             sdk_sleep(c, 5000000);
@@ -1402,8 +1413,10 @@ static void sdk_render_thread(Cpu *c) {
         int mode = g_settings.audio_output;
         uint32_t want_ch = audio_output_channels(mode);
         audio_notify_device_change(mode);
-        if (r->stream && r->stream_ch != want_ch) {
-            SDL_DestroyAudioStream(r->stream);
+        // (another channel count, or Player 2 sound changed live: runtime/split_audio.h) the output again
+        if ((r->stream && r->stream_ch != want_ch) || gen != split_audio_generation()) {
+            gen = split_audio_generation();
+            if (r->stream) SDL_DestroyAudioStream(r->stream);
             r->stream_ch = want_ch;
             r->stream = output_open(r->rate, want_ch, NULL);
             if (r->stream) SDL_SetAudioStreamGetCallback(r->stream, sdk_stream_get, NULL);

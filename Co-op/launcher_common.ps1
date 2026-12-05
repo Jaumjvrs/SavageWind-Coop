@@ -301,17 +301,29 @@ function Test-CoopLookDir([string]$Dir) {
 # (tmp\*.bnp / *.7z, 7z archives) and its profile (profiles\<profile>\profile.yml lists the mods and which are on).
 # Extract each enabled mod's package into <data>\looks-cache\<slug> (again only when the archive changes) and hand
 # build_overlay.py one --look NAME=DIR per character mod and one --world-mod DIR per other mod.
-function Find-CoopArchiveTool {
+# (2026-12-04, #44) every usable tool, best first: a 7-Zip (also one put in coop-dev\tools\), then Windows tar.exe LAST
+# (Windows' bsdtar is often built without LZMA and cannot read SWMM's 7z packages: "Not found in archive").
+function Find-CoopArchiveTools {
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    $add = { param($p) if ($p -and (Test-Path -LiteralPath $p -PathType Leaf) -and !($found -contains $p)) { $found.Add($p) } }
     foreach ($n in '7z.exe', '7zr.exe', '7za.exe') {
         $c = Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($c) { return $c.Source }
+        if ($c) { & $add $c.Source }
     }
-    foreach ($p in (Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'),
-                   (Join-Path $env:WINDIR 'System32\7zr.exe'), (Join-Path $env:WINDIR 'System32\tar.exe')) {
-        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
-    }
-    return ''
+    $here = if ($PSScriptRoot) { $PSScriptRoot } else { '' }
+    $pf = @()
+    if ($env:ProgramFiles) { $pf += (Join-Path $env:ProgramFiles '7-Zip\7z.exe') }
+    if (${env:ProgramFiles(x86)}) { $pf += (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe') }
+    if ($env:ProgramW6432) { $pf += (Join-Path $env:ProgramW6432 '7-Zip\7z.exe') }
+    if ($here) { $pf += (Join-Path $here 'tools\7zr.exe'), (Join-Path $here 'tools\7za.exe'), (Join-Path $here 'tools\7z.exe') }
+    if ($env:WINDIR) { $pf += (Join-Path $env:WINDIR 'System32\7zr.exe') }
+    foreach ($p in $pf) { & $add $p }
+    if ($env:WINDIR) { & $add (Join-Path $env:WINDIR 'System32\tar.exe') }
+    return @($found)
 }
+function Find-CoopArchiveTool { $t = @(Find-CoopArchiveTools); if ($t.Count) { return $t[0] } else { return '' } }
+# (#44) why the last Expand-CoopModPackage failed, for the launcher's message
+$script:CoopUnpackWhy = ''
 function Get-CoopSwmmStorage([string]$MergedOverlay) {
     $cands = @()
     if ($MergedOverlay) { $cands += (Split-Path -Parent $MergedOverlay.TrimEnd('\', '/')) }
@@ -370,9 +382,39 @@ function Get-CoopLookName([string]$ModName) {
     if (!$n) { $n = 'Mod look' }
     return $n
 }
+# (2026-12-04, #44) unpack the parts of a .zip mod package that per-mod looks use (01007EF00011E000/romfs, logs, the
+# ticked options) with .NET. A zip holding a bare top 'romfs/' folder counts as 01007EF00011E000/romfs. $true when the
+# romfs folder came out.
+function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options = @()) {
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { $script:CoopUnpackWhy = 'no .NET zip support'; return $false }
+    $root = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
+    $zip = $null
+    try {
+        $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+        $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+        $bare = !($names | Where-Object { $_ -like '01007EF00011E000/romfs/*' }) -and ($names | Where-Object { $_ -like 'romfs/*' })
+        $want = @('01007EF00011E000/romfs/', 'logs/') + @($Options | ForEach-Object { "options/$_/01007EF00011E000/romfs/" })
+        foreach ($e in $zip.Entries) {
+            $n = $e.FullName.Replace('\', '/')
+            if ($bare -and $n -like 'romfs/*') { $n = '01007EF00011E000/' + $n }
+            if (!$e.Name -or !($want | Where-Object { $n.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
+            $target = [IO.Path]::GetFullPath((Join-Path $Dest ($n -replace '/', '\')))
+            if (!$target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }  # (no ..\ escapes)
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $target, $true)
+        }
+    } catch {
+        $script:CoopUnpackWhy = "the zip could not be read: $($_.Exception.Message)"
+        return $false
+    } finally { if ($zip) { $zip.Dispose() } }
+    return (Test-Path -LiteralPath (Join-Path $Dest '01007EF00011E000\romfs') -PathType Container)
+}
 function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$Options = @()) {
     # (2026-12-02) also the SWMM options ticked for this mod (options\<path>\01007EF00011E000\romfs in the package).
     # Returns @(main romfs dir, option romfs dirs...) or @() when the package could not be unpacked.
+    # (#44) 'Continue': setup_coop.ps1 runs with 'Stop', where a tool's stderr line ("Not found in archive") becomes a
+    # terminating error in Windows PowerShell 5.1 and ends the whole setup instead of trying the next tool
+    $ErrorActionPreference = 'Continue'
     $fi = Get-Item -LiteralPath $Archive
     $Options = @($Options | Where-Object { $_ -and $_ -notmatch '[\\/:*?"<>|]|^\.' })
     $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|3|$($Options -join ';')"
@@ -382,23 +424,46 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     if ((Test-Path -LiteralPath $stampFile -PathType Leaf) -and ((Get-Content -LiteralPath $stampFile -TotalCount 1) -eq $stampText) -and (Test-Path -LiteralPath $romfs -PathType Container)) {
         return @(@($romfs) + @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container }))
     }
-    $tool = Find-CoopArchiveTool
-    if (!$tool) { return @() }
+    $script:CoopUnpackWhy = ''
     $tmp = $CacheDir + '.part'
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $CacheDir -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    if ($tool -like '*\tar.exe') {
-        & $tool -xf $Archive -C $tmp '01007EF00011E000/romfs' | Out-Null
-        $rc = $LASTEXITCODE
-        & $tool -xf $Archive -C $tmp 'logs' 2>$null | Out-Null  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
-        foreach ($o in $Options) { & $tool -xf $Archive -C $tmp "options/$o/01007EF00011E000/romfs" 2>$null | Out-Null }
+    $magic = ''
+    try {
+        $fs = [IO.File]::OpenRead($Archive)
+        try { $b = New-Object byte[] 4; $n = $fs.Read($b, 0, 4); $magic = (($b[0..([Math]::Max(0, $n - 1))] | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $fs.Dispose() }
+    } catch {}
+    $ok = $false
+    if ($magic.StartsWith('504b')) {
+        # (#44) a .zip (SWMM+ "swmm-slim" packages): .NET reads it on every Windows, no 7-Zip needed
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $ok = Expand-CoopZipParts $Archive $tmp $Options
+        if (!$ok -and !$script:CoopUnpackWhy) { $script:CoopUnpackWhy = 'the zip has no 01007EF00011E000/romfs folder' }
     } else {
-        $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*" })
-        & $tool x -y -bd "-o$tmp" $Archive @incl | Out-Null
-        $rc = $LASTEXITCODE
+        $tools = @(Find-CoopArchiveTools)
+        if (!$tools.Count) { $script:CoopUnpackWhy = 'no 7-Zip found (install 7-Zip from https://www.7-zip.org)' }
+        foreach ($tool in $tools) {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            if ($tool -like '*\tar.exe') {
+                $msg = & $tool -xf $Archive -C $tmp '01007EF00011E000/romfs' 2>&1 | Out-String
+                $rc = $LASTEXITCODE
+                & $tool -xf $Archive -C $tmp 'logs' 2>$null | Out-Null  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
+                foreach ($o in $Options) { & $tool -xf $Archive -C $tmp "options/$o/01007EF00011E000/romfs" 2>$null | Out-Null }
+            } else {
+                $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*" })
+                $msg = & $tool x -y -bd "-o$tmp" $Archive @incl 2>&1 | Out-String
+                $rc = $LASTEXITCODE
+            }
+            if (!$rc -and (Test-Path -LiteralPath (Join-Path $tmp '01007EF00011E000\romfs') -PathType Container)) { $ok = $true; break }
+            $first = (($msg -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+            Write-Host "mods: $([IO.Path]::GetFileName($tool)) could not unpack $([IO.Path]::GetFileName($Archive)): $first"
+            if ($tool -like '*\tar.exe' -and $magic -eq '377abcaf') {
+                $script:CoopUnpackWhy = "Windows' tar.exe cannot read 7z (LZMA) packages; install 7-Zip from https://www.7-zip.org"
+            } elseif (!$script:CoopUnpackWhy) { $script:CoopUnpackWhy = "$([IO.Path]::GetFileName($tool)) failed: $first" }
+        }
     }
-    if ($rc -or !(Test-Path -LiteralPath (Join-Path $tmp '01007EF00011E000\romfs') -PathType Container)) {
+    if (!$ok) {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         return @()
     }
@@ -420,7 +485,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     Write-Host "mods: SWMM storage $storage, $($mods.Count) enabled mod(s): $(($mods | ForEach-Object { $_.Name }) -join '; ')"
     if (!$mods.Count) { return @() }
     $pkgs = @(Get-ChildItem -LiteralPath (Join-Path $storage 'tmp') -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -in '.bnp', '.7z' })
+        Where-Object { $_.Extension -in '.bnp', '.7z', '.zip' })  # (#44: SWMM+ 0.2.6 "swmm-slim" packages are .zip)
     # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
     $byMod = @{}
     foreach ($pk in $pkgs) {
@@ -439,12 +504,13 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     Write-Host "mods: converted packages in tmp: $(($pkgs | ForEach-Object { $_.Name }) -join '; ')"
     $cache = Join-Path $DataDir 'looks-cache'
     $lookArgs = @(); $worldArgs = @(); $used = @{}
+    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @()
     foreach ($m in $mods) {
         if (!$byMod.ContainsKey($m.Id)) {
             # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
             $nn = Get-CoopNormName $m.Name
             $fam = @($mods | Where-Object { $_.Id -ne $m.Id -and $byMod.ContainsKey($_.Id) -and (Get-CoopNormName $_.Name).StartsWith($nn.Substring(0, [Math]::Min(8, $nn.Length))) })
-            if (!$fam.Count) { Write-Host "mods: no converted package found for SWMM mod '$($m.Name)'; skipped" }
+            if (!$fam.Count) { Write-Host "mods: no converted package found for SWMM mod '$($m.Name)'; taken from SWMM's merged overlay"; $skipped += $m.Name }
             continue
         }
         $pk = $byMod[$m.Id]
@@ -452,7 +518,12 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         if (!$slug) { $slug = $m.Id }
         $dirs = @(Expand-CoopModPackage $pk.FullName (Join-Path $cache $slug) @($m.Options))
         $dir = if ($dirs.Count) { $dirs[0] } else { '' }
-        if (!$dir) { Write-Host "mods: could not unpack $($pk.Name) for '$($m.Name)' (no 7-Zip?); skipped"; continue }
+        if (!$dir) {
+            Write-Host "mods: could not unpack $($pk.Name) for '$($m.Name)': $($script:CoopUnpackWhy); taken from SWMM's merged overlay"
+            $skipped += $m.Name
+            if ($script:CoopUnpackWhy -and !($whys -contains $script:CoopUnpackWhy)) { $whys += $script:CoopUnpackWhy }
+            continue
+        }
         if (Test-CoopLookDir $dir) {
             $nm = Get-CoopLookName $m.Name
             $base = $nm; $i = 2
@@ -460,15 +531,31 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
             $used[$nm.ToLowerInvariant()] = $true
             Write-Host "mods: '$($m.Name)' <- $($pk.Name): character look '$nm'"
             $lookArgs += @('--look', "$nm=$dir")
+            $lookNames += $m.Name
             foreach ($od in @($dirs | Select-Object -Skip 1)) { $lookArgs += @('--look-option', "$nm=$od") }
             if ($dirs.Count -gt 1) { Write-Host "mods: '$nm' with its ticked SWMM option(s): $(($m.Options) -join '; ')" }
         } else {
             Write-Host "mods: '$($m.Name)' <- $($pk.Name): world mod"
             $worldArgs += @('--world-mod', $dir)
+            $worldNames += $m.Name
         }
     }
     if (!$lookArgs.Count) { Write-Host 'mods: no character look among the SWMM mods; using the merged overlay'; return @() }
-    return @($lookArgs + $worldArgs)
+    $fallArgs = @()
+    if ($skipped.Count) {
+        # (2026-12-04, #44) never drop a mod silently: SWMM's merged overlay comes last as a world layer (build_overlay.py
+        # leaves out every file the character-look mods ship, so only the other mods' files come from it)
+        if (Test-Path -LiteralPath $MergedOverlay -PathType Container) {
+            $fallArgs += @('--world-fallback', $MergedOverlay)
+            Write-Host "mods: WARNING: $($skipped.Count) mod(s) without a usable package come from SWMM's merged overlay: $($skipped -join '; ')"
+        } else {
+            Write-Host "mods: WARNING: $($skipped.Count) mod(s) left out (no package and no merged overlay): $($skipped -join '; ')"
+        }
+        foreach ($w in $whys) { Write-Host "mods: WARNING: $w" }
+    }
+    $nameArgs = @()  # (savagewind-mods.txt: the looks, then the world mods, then the merged ones; highest priority first)
+    foreach ($n in @($lookNames + $worldNames + $(if ($fallArgs.Count) { $skipped } else { @() }))) { $nameArgs += @('--mod-name', $n) }
+    return @($lookArgs + $worldArgs + $fallArgs + $nameArgs)
 }
 function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {
     $modArgs = @()
@@ -507,4 +594,69 @@ function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {
         if ($modArgs -contains '--mods-root') { $modArgs += '--split-mods' }  # (a character mod in the Mods tab gets its own look)
     }
     return $modArgs
+}
+
+# (coop-steam, GitHub #29) Steam connection mode: copy steam_api64.dll from a Steam game the player already owns into
+# the Co-op folder (it is never shipped with the mod). Picks the newest Valve-signed copy that has the networking API
+# the mod needs. Never throws: without it Steam mode is just unavailable and Direct still works.
+function Get-CoopSteamLibraries {
+    $roots = @()
+    try {
+        $sp = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
+        if ($sp) { $roots += ($sp -replace '/', '\') }
+    } catch {}
+    foreach ($d in "${env:ProgramFiles(x86)}\Steam", "$env:ProgramFiles\Steam") { if ($d -and (Test-Path -LiteralPath $d)) { $roots += $d } }
+    $libs = @()
+    foreach ($r in ($roots | Sort-Object -Unique)) {
+        $libs += $r
+        $vdf = Join-Path $r 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            foreach ($m in [regex]::Matches((Get-Content -LiteralPath $vdf -Raw), '"path"\s+"([^"]+)"')) {
+                $libs += ($m.Groups[1].Value -replace '\\', '\')
+            }
+        }
+    }
+    return $libs | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'steamapps\common') } |
+        ForEach-Object { (Resolve-Path -LiteralPath $_).Path.TrimEnd('\') } | Sort-Object -Unique
+}
+
+function Copy-CoopSteamApi {
+    param([Parameter(Mandatory)][string]$CoopDir)
+    try {
+        $need = [Text.Encoding]::ASCII.GetBytes('SteamAPI_SteamNetworkingMessages_SteamAPI_v002')
+        $best = $null; $bestVer = [version]'0.0'; $bestGame = ''
+        foreach ($lib in Get-CoopSteamLibraries) {
+            $common = Join-Path $lib 'steamapps\common'
+            foreach ($f in Get-ChildItem -LiteralPath $common -Filter 'steam_api64.dll' -Recurse -Depth 8 -File -ErrorAction SilentlyContinue) {
+                try {
+                    $v = $f.VersionInfo
+                    $ver = [version]('{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart)
+                    if ($ver -le $bestVer) { continue }
+                    $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
+                    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O="?Valve') { continue }
+                    $bytes = [IO.File]::ReadAllBytes($f.FullName)
+                    $text = [Text.Encoding]::ASCII.GetString($bytes)
+                    if ($text.IndexOf([Text.Encoding]::ASCII.GetString($need), [StringComparison]::Ordinal) -lt 0) { continue }
+                    $best = $f; $bestVer = $ver; $bestGame = $f.FullName.Substring($common.Length).TrimStart('\').Split('\')[0]
+                } catch {}
+            }
+        }
+        $dest = Join-Path $CoopDir 'steam_api64.dll'
+        if (!$best) {
+            if (Test-Path -LiteralPath $dest) { Write-Output 'Steam mode: keeping the steam_api64.dll already in the Co-op folder.'; return }
+            Write-Output 'Steam mode unavailable: no Steam game with steam_api64.dll found (Direct still works).'
+            return
+        }
+        if (Test-Path -LiteralPath $dest) {
+            $cur = (Get-Item -LiteralPath $dest).VersionInfo
+            $curVer = [version]('{0}.{1}.{2}.{3}' -f $cur.FileMajorPart, $cur.FileMinorPart, $cur.FileBuildPart, $cur.FilePrivatePart)
+            if ($curVer -ge $bestVer) { Write-Output "Steam mode: steam_api64.dll $curVer is ready."; return }
+        }
+        Copy-Item -LiteralPath $best.FullName -Destination $dest -Force
+        Write-Output "Steam mode: copied steam_api64.dll $bestVer from your Steam game '$bestGame'."
+        return
+    } catch {
+        Write-Output "Steam mode unavailable: could not copy steam_api64.dll ($($_.Exception.Message)). Direct still works."
+        return
+    }
 }
