@@ -555,8 +555,96 @@ static void code_key_init(const char *code) { code_key_derive(code, &code_k0, &c
 static void tag_put(unsigned char *p, uint64_t t) { for (int i = 0; i < 8; i++) p[i] = (unsigned char)(t >> (8 * i)); }
 // (coop-steam) the session runs over Steam too: peers at a fake 240.0.0.<n> address are Steam users (coop_steam.h)
 static volatile bool steam_on;
-// Send one datagram with its tag (the size seen by the receiver: len + COOP_TAG).
-static int coop_sendto(CoopSocket s, const void *buf, int len, const struct sockaddr_in *to) {
+// (issue #28) VPNs (Radmin, WireGuard/Tailscale) and PPPoE often have MTU 1280-1420 and drop fragmented UDP.
+// CoopPacket (1464+8 B) and CoopEnemyPacket (1472+8 B) exceed that while small handshake/name packets get through,
+// leaving peers connected yet invisible to each other. Split >COOP_MTU_PAYLOAD datagrams into <=1184 B UDP chunks
+// automatically when a peer fails to deliver large packets within 2.5 s (or EMSGSIZE, or SAVAGEWIND_COOP_MTU=1).
+#define COOP_FRAG_MAGIC 0x4b435753u  // "SWCK"
+#define COOP_MTU_PAYLOAD 1160        // 16 hdr + 1160 payload + 8 tag = 1184 B UDP (1212 B IPv4)
+#define COOP_MTU_PEERS 16
+#define COOP_FRAG_SLOTS 8
+typedef struct {
+    uint32_t magic;
+    uint8_t version, part_idx, part_cnt, pad;
+    uint32_t msg_id;
+    uint16_t total_len, chunk_len;
+} CoopFragHdr;
+_Static_assert(sizeof(CoopFragHdr) == 16, "co-op frag header layout");
+
+static struct {
+    uint32_t ip;
+    uint16_t port;
+    bool used, chunk_on, peer_chunked, logged;
+    uint64_t first_big_tx_ns, last_big_rx_ns, last_use_ns;
+} mtu_peers[COOP_MTU_PEERS];
+static uint32_t mtu_msg_seq;
+static pthread_mutex_t mtu_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int mtu_env_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_MTU");
+        m = !e || !*e ? 2 : (e[0] == '0' ? 0 : 1);  // 0 off, 1 force, 2 auto (default)
+    }
+    return m;
+}
+static int mtu_slot_locked(const struct sockaddr_in *a, uint64_t now) {
+    uint32_t ip = a->sin_addr.s_addr;
+    uint16_t port = a->sin_port;
+    int free_i = -1, oldest = 0;
+    for (int i = 0; i < COOP_MTU_PEERS; i++) {
+        if (mtu_peers[i].used && mtu_peers[i].ip == ip && mtu_peers[i].port == port) {
+            mtu_peers[i].last_use_ns = now;
+            return i;
+        }
+        if (!mtu_peers[i].used && free_i < 0) free_i = i;
+        if (mtu_peers[i].last_use_ns < mtu_peers[oldest].last_use_ns) oldest = i;
+    }
+    int k = free_i >= 0 ? free_i : oldest;
+    memset(&mtu_peers[k], 0, sizeof mtu_peers[k]);
+    mtu_peers[k].used = true, mtu_peers[k].ip = ip, mtu_peers[k].port = port, mtu_peers[k].last_use_ns = now;
+    return k;
+}
+static void mtu_note_rx(const struct sockaddr_in *from, int n, bool was_chunk) {
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&mtu_lock);
+    int k = mtu_slot_locked(from, now);
+    if (was_chunk) {
+        mtu_peers[k].peer_chunked = true;
+        mtu_peers[k].chunk_on = true;
+    } else if (n > COOP_MTU_PAYLOAD) {
+        mtu_peers[k].last_big_rx_ns = now;
+        if (!mtu_peers[k].peer_chunked) mtu_peers[k].chunk_on = false;
+    }
+    pthread_mutex_unlock(&mtu_lock);
+}
+static const char *ip_masked(const struct in_addr *a, char out[INET_ADDRSTRLEN]);
+static bool mtu_want_chunk(const struct sockaddr_in *to, int len) {
+    if (len <= COOP_MTU_PAYLOAD) return false;
+    int mode = mtu_env_mode();
+    if (mode == 0) return false;
+    if (mode == 1) return true;
+    uint64_t now = plat_now_ns();
+    bool chunk = false, say = false;
+    pthread_mutex_lock(&mtu_lock);
+    int k = mtu_slot_locked(to, now);
+    if (!mtu_peers[k].first_big_tx_ns) mtu_peers[k].first_big_tx_ns = now;
+    if (!mtu_peers[k].chunk_on && !mtu_peers[k].last_big_rx_ns &&
+        now - mtu_peers[k].first_big_tx_ns > 2500000000ull) {
+        mtu_peers[k].chunk_on = true;
+        if (!mtu_peers[k].logged) mtu_peers[k].logged = true, say = true;
+    }
+    chunk = mtu_peers[k].chunk_on;
+    pthread_mutex_unlock(&mtu_lock);
+    if (say) {
+        char ip[INET_ADDRSTRLEN];
+        ip_masked(&to->sin_addr, ip);
+        LOG("[coop] net: %s:%u received no full-size packets after 2.5 s (VPN/MTU drop?): switching to <=1200B chunks\n",
+            ip, (unsigned)ntohs(to->sin_port));
+    }
+    return chunk;
+}
+static int coop_sendto_raw(CoopSocket s, const void *buf, int len, const struct sockaddr_in *to) {
     unsigned char w[2048];
     if (len < 0 || len + COOP_TAG > (int)sizeof w) return -1;
     memcpy(w, buf, (size_t)len);
@@ -567,6 +655,49 @@ static int coop_sendto(CoopSocket s, const void *buf, int len, const struct sock
     }
     int r = (int)sendto(s, (const char *)w, len + COOP_TAG, 0, (const struct sockaddr *)to, sizeof *to);
     return r == len + COOP_TAG ? len : r;
+}
+static int coop_sendto_chunked(CoopSocket s, const void *buf, int len, const struct sockaddr_in *to) {
+    uint32_t mid;
+    pthread_mutex_lock(&mtu_lock);
+    mid = ++mtu_msg_seq;
+    pthread_mutex_unlock(&mtu_lock);
+    int half = (len + 1) / 2;
+    if (half > COOP_MTU_PAYLOAD) return -1;
+    const unsigned char *p = (const unsigned char *)buf;
+    unsigned char pkt[sizeof(CoopFragHdr) + COOP_MTU_PAYLOAD];
+    for (int i = 0; i < 2; i++) {
+        int off = i == 0 ? 0 : half;
+        int clen = i == 0 ? half : len - half;
+        CoopFragHdr h = {COOP_FRAG_MAGIC, COOP_VERSION, (uint8_t)i, 2, 0, mid, (uint16_t)len, (uint16_t)clen};
+        memcpy(pkt, &h, sizeof h);
+        memcpy(pkt + sizeof h, p + off, (size_t)clen);
+        int r = coop_sendto_raw(s, pkt, (int)sizeof h + clen, to);
+        if (r != (int)sizeof h + clen) return r;
+    }
+    return len;
+}
+// Send one datagram with its tag (the size seen by the receiver: len + COOP_TAG).
+static int coop_sendto(CoopSocket s, const void *buf, int len, const struct sockaddr_in *to) {
+    if (len > COOP_MTU_PAYLOAD && !(steam_on && coop_steam_is_fake(ntohl(to->sin_addr.s_addr)))) {
+        if (mtu_want_chunk(to, len)) return coop_sendto_chunked(s, buf, len, to);
+        int r = coop_sendto_raw(s, buf, len, to);
+        if (r < 0) {
+#ifdef _WIN32
+            bool msgsize = WSAGetLastError() == WSAEMSGSIZE;
+#else
+            bool msgsize = errno == EMSGSIZE;
+#endif
+            if (msgsize && mtu_env_mode() != 0) {
+                pthread_mutex_lock(&mtu_lock);
+                int k = mtu_slot_locked(to, plat_now_ns());
+                mtu_peers[k].chunk_on = true;
+                pthread_mutex_unlock(&mtu_lock);
+                return coop_sendto_chunked(s, buf, len, to);
+            }
+        }
+        return r;
+    }
+    return coop_sendto_raw(s, buf, len, to);
 }
 // The received datagram's length without its tag, or -1 when the tag is wrong (another join code, or not ours).
 static int tag_check(const unsigned char *w, int n) {
@@ -3150,11 +3281,63 @@ int coop_net_lobby(CoopLobbyEntry *out, int max) {
 }
 
 
+static struct {
+    uint32_t ip, msg_id;
+    uint16_t port, total_len, p0_len, p1_len;
+    uint8_t mask;
+    uint64_t at_ns;
+    unsigned char buf[MAX_DATAGRAM];
+} frag_rx[COOP_FRAG_SLOTS];
+
+static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in from);
+static bool handle_frag_chunk(const unsigned char *wire, int n, struct sockaddr_in from) {
+    if (n < (int)sizeof(CoopFragHdr)) return false;
+    CoopFragHdr h;
+    memcpy(&h, wire, sizeof h);
+    if (h.magic != COOP_FRAG_MAGIC || h.version != COOP_VERSION) return false;
+    if (h.pad || h.part_cnt != 2 || h.part_idx >= 2 ||
+        !h.total_len || h.total_len > MAX_DATAGRAM || h.chunk_len != (uint16_t)(n - (int)sizeof h))
+        return true;
+    int half = ((int)h.total_len + 1) / 2;
+    int expect = h.part_idx == 0 ? half : (int)h.total_len - half;
+    if ((int)h.chunk_len != expect) return true;
+    mtu_note_rx(&from, n, true);
+    uint64_t now = plat_now_ns();
+    int k = -1, oldest = 0;
+    for (int i = 0; i < COOP_FRAG_SLOTS; i++) {
+        if (frag_rx[i].mask && frag_rx[i].ip == from.sin_addr.s_addr && frag_rx[i].port == from.sin_port &&
+            frag_rx[i].msg_id == h.msg_id && frag_rx[i].total_len == h.total_len) { k = i; break; }
+        if (frag_rx[i].at_ns < frag_rx[oldest].at_ns) oldest = i;
+    }
+    if (k < 0) {
+        k = oldest;
+        memset(&frag_rx[k], 0, sizeof frag_rx[k]);
+        frag_rx[k].ip = from.sin_addr.s_addr, frag_rx[k].port = from.sin_port;
+        frag_rx[k].msg_id = h.msg_id, frag_rx[k].total_len = h.total_len;
+    }
+    frag_rx[k].at_ns = now;
+    int off = h.part_idx == 0 ? 0 : half;
+    memcpy(frag_rx[k].buf + off, wire + sizeof h, (size_t)h.chunk_len);
+    frag_rx[k].mask |= (uint8_t)(1u << h.part_idx);
+    if (frag_rx[k].mask == 3u) {
+        unsigned char full[MAX_DATAGRAM];
+        int total = (int)frag_rx[k].total_len;
+        memcpy(full, frag_rx[k].buf, (size_t)total);
+        frag_rx[k].mask = 0;
+        uint32_t inner = 0;
+        if (total >= 4) memcpy(&inner, full, 4);
+        if (inner != COOP_FRAG_MAGIC) handle_datagram(full, total, from);
+    }
+    return true;
+}
+
 static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in from) {
+    if (handle_frag_chunk(wire, n, from)) return;
+    if (n > COOP_MTU_PAYLOAD) mtu_note_rx(&from, n, false);
     // A co-op packet of another protocol version (the other PC runs an older or newer build): say so in the log,
     // every 10 s at most - otherwise nothing at all happens and the players cannot tell why.
     uint32_t magic;
-    if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC || magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC || magic == COOP_POSE_MAGIC || magic == COOP_NAME_MAGIC || magic == COOP_FAUNA_MAGIC || magic == COOP_VOICE_MAGIC) && wire[4] != COOP_VERSION) {
+    if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC || magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC || magic == COOP_POSE_MAGIC || magic == COOP_NAME_MAGIC || magic == COOP_FAUNA_MAGIC || magic == COOP_VOICE_MAGIC || magic == COOP_FRAG_MAGIC) && wire[4] != COOP_VERSION) {
         static uint64_t said_ns;
         uint64_t now = plat_now_ns();
         if (!said_ns || now - said_ns > 10000000000ull) {
@@ -3880,6 +4063,10 @@ void coop_net_stop(void) {
         view_reset(g);
     }
     memset(conn, 0, sizeof conn);
+    pthread_mutex_lock(&mtu_lock);
+    memset(mtu_peers, 0, sizeof mtu_peers);
+    pthread_mutex_unlock(&mtu_lock);
+    memset(frag_rx, 0, sizeof frag_rx);
     world_reset();
     have_peer = false, host_mode = false, peer_session = 0;
     enemy_generation = 0;

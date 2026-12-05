@@ -1837,6 +1837,32 @@ int main(int argc, char **argv) {
         assert(coop_sendto(other, &p, sizeof p, &target) == sizeof p);
         Sleep(100);
         assert(count()==12);
+        // (issue #28) MTU-safe chunked CoopPacket (1464 B -> 2 x <=1184 B UDP chunks): out-of-order + live round-trip
+        {
+            p.seq++;
+            assert(coop_sendto_chunked(other, &p, (int)sizeof p, &target) == (int)sizeof p);
+            Sleep(100);
+            assert(count()==13);
+            // Reverse-order chunks (part 1 then part 0) + invalid chunk rejection
+            p.seq++;
+            unsigned char raw[sizeof p];
+            memcpy(raw, &p, sizeof p);
+            int half = ((int)sizeof p + 1) / 2;
+            unsigned char c0[sizeof(CoopFragHdr) + COOP_MTU_PAYLOAD], c1[sizeof(CoopFragHdr) + COOP_MTU_PAYLOAD];
+            CoopFragHdr h0 = {COOP_FRAG_MAGIC, COOP_VERSION, 0, 2, 0, 0x55aa1234u, (uint16_t)sizeof p, (uint16_t)half};
+            CoopFragHdr h1 = {COOP_FRAG_MAGIC, COOP_VERSION, 1, 2, 0, 0x55aa1234u, (uint16_t)sizeof p, (uint16_t)(sizeof p - half)};
+            memcpy(c0, &h0, sizeof h0); memcpy(c0 + sizeof h0, raw, (size_t)half);
+            memcpy(c1, &h1, sizeof h1); memcpy(c1 + sizeof h1, raw + half, sizeof p - (size_t)half);
+            // Corrupt chunk (wrong chunk_len) must be ignored without crashing
+            CoopFragHdr bad = h0; bad.chunk_len = 4;
+            unsigned char cb[sizeof(CoopFragHdr) + 4];
+            memcpy(cb, &bad, sizeof bad); memset(cb + sizeof bad, 0, 4);
+            assert(coop_sendto_raw(other, cb, (int)sizeof cb, &target) == (int)sizeof cb);
+            assert(coop_sendto_raw(other, c1, (int)sizeof h1 + h1.chunk_len, &target) == (int)sizeof h1 + h1.chunk_len);
+            assert(coop_sendto_raw(other, c0, (int)sizeof h0 + h0.chunk_len, &target) == (int)sizeof h0 + h0.chunk_len);
+            Sleep(100);
+            assert(count()==14);
+        }
     }
     printf("PASS %s: handshake, ordering, restart, retired sessions, numeric/schema validation, endpoint change\n",guest?"guest":"host");
     closesocket(other); closesocket(sender);

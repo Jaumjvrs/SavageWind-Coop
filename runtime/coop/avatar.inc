@@ -2921,9 +2921,21 @@ static void avatar_frame(Cpu *c) {
     }
     CoopState rs;
     double age = 0;
-    bool show = local_in_world() && coop_net_get_remote(&rs, &age) && age < 3 && (rs.flags & COOP_FLAG_IN_WORLD) &&
+    bool got = coop_net_get_remote(&rs, &age);
+    bool show = local_in_world() && got && age < 3 && (rs.flags & COOP_FLAG_IN_WORLD) &&
                 fabsf(rs.pos[0]) + fabsf(rs.pos[1]) + fabsf(rs.pos[2]) > 1 && rs.area == here;
     if (!show) {
+        static uint64_t hide_log_ns;
+        if (local_in_world() && coop_net_on() && (got || coop_net_players(10.0)) && now - hide_log_ns > 10000000000ull) {
+            hide_log_ns = now;
+            const char *why = !got ? "no state packet received (VPN/MTU/firewall?)"
+                              : age >= 3 ? "state packet stale"
+                              : !(rs.flags & COOP_FLAG_IN_WORLD) ? "partner not in world (loading/menu)"
+                              : rs.area != here ? "different area"
+                              : "partner position at origin";
+            LOG("[coop] avatar hidden while connected: %s (age %.1f s, areas %08x vs %08x)\n", why, age, here,
+                got ? rs.area : 0u);
+        }
         if (avatar.actor) {  // peer left, or is in another area: delete our copy of their avatar
             uint64_t a = avatar.actor;
             weapon_fx_kill(c);
