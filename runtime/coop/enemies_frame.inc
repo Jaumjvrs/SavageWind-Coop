@@ -1285,13 +1285,14 @@ static void enemies_frame(Cpu *c) {
             if (remote > e->hitfx_remote) {
                 int hdmg = (int)(remote - e->hitfx_remote);
                 e->hitfx_remote = remote;
-                if (hitfx_on() && !e->animal && !settling && life > 0 && local_in_world() &&
+                // (issue #36) Allow hit sparks on lethal blows too (life <= 0 when prev_life > 0); keep flinch live-only.
+                if (hitfx_on() && !e->animal && !settling && (life > 0 || prev_life > 0) && local_in_world() &&
                     now - e->hitfx_ns > 120000000ull &&
-                    ((in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER))) || hitspark_on())) {
+                    ((life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER))) || hitspark_on())) {
                     // (2026-12-02: the sparks below need neither; a follower has no receiver while its AI is off)
                     // (STALKNOCK) not on a Stal body: the game's flinch reaction there (SmallDamage) took the place of
                     // the knock-apart hit injected just above in the same frame; the sparks and sound still play
-                    if (in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
+                    if (life > 0 && in_guest(LD64(e->actor + 0x568)) && in_guest(LD64(e->actor + ENEMY_RECEIVER)) &&
                         !(stal_body_name(e->name) && stalknock_on()))
                         enemy_flinch(c, e->actor, hdmg > 0 ? hdmg : 1);
                     e->hitfx_ns = now;

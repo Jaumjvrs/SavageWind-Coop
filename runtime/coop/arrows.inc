@@ -57,7 +57,7 @@ static float arrow_bow_gravity(const char *bow) {
     return -9.8f;
 }
 static void arrow_fly_send_shot(struct Arrow *r, const float pos[3], const float vel_in[3]) {
-    if (!arrow_fly_on() || r->foe || r->fly_sent || !r->id) return;
+    if (!arrow_fly_on() || r->fly_sent || !r->id) return;
     char abuf[96];
     uint32_t area = local_area(abuf, sizeof abuf);
     if (!area) return;
@@ -68,8 +68,9 @@ static void arrow_fly_send_shot(struct Arrow *r, const float pos[3], const float
         float sc = 250.0f / spd;
         vel[0] *= sc, vel[1] *= sc, vel[2] *= sc, spd = 250.0f;
     }
+    float g = r->foe ? -9.8f : arrow_bow_gravity(r->bow);
     CoopArrowFly e = {r->id, area, r->type, COOP_ARROW_FLY_SHOT, {0, 0},
-                      {pos[0], pos[1], pos[2]}, {vel[0], vel[1], vel[2]}, arrow_bow_gravity(r->bow)};
+                      {pos[0], pos[1], pos[2]}, {vel[0], vel[1], vel[2]}, g};
     bool ok = coop_arrow_fly_ok(&e) && coop_net_send_event(COOP_EV_ARROW_FLY, &e, sizeof e);
     r->fly_sent = true, r->fly_area = area;
     static unsigned said;
@@ -302,7 +303,8 @@ static void arrows_frame(Cpu *c) {
         float from_me = dist3(p, r->foe ? r->src : me);
         bool was_flying = r->flew;
         if (v > ARROW_FLY_MPS && from_me > 1.5f) r->flew = true, r->still_since_ns = 0;
-        if (r->flew && !r->fly_sent && !r->foe && ours_fly && dt >= 0.004 && dt < 0.25 && v > ARROW_FLY_MPS) {
+        bool can_fly = r->foe ? (foes_ok && arrow_fly_on()) : ours_fly;
+        if (r->flew && !r->fly_sent && can_fly && dt >= 0.001 && dt < 0.25 && dist3(p, prev) > 0.05f && v > ARROW_FLY_MPS) {
             float vel[3] = {(float)((p[0] - prev[0]) / dt), (float)((p[1] - prev[1]) / dt),
                             (float)((p[2] - prev[2]) / dt)};
             const float *start = dist3(p, prev) < 10.0f ? prev : p;

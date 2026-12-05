@@ -674,18 +674,20 @@ static void weapon_fx_kill(Cpu *c) {
 
 static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weapon, bool charged) {
     static const char *const keys[] = {"Blur_Default", "SpearAttack"};
-    uint64_t data = charged && i == WFX_BLUR ? weapon_fx_trail_data(avatar.actor) : 0;
+    // (issue #36) Bind SwordBlur wielder for normal swings too, not only charged swings; if the clip's blur-frame
+    // parameter is 0 on a normal swing, keep going without overriding lifetime so Blur_Default still renders.
+    uint64_t data = i == WFX_BLUR ? weapon_fx_trail_data(avatar.actor) : 0;
     float frames = data ? weapon_fx_trail_frames(data) : 0;
-    if (data && !frames) return;
+    if (charged && data && !frames) return;
     if (!wfx.h[i]) wfx.h[i] = (uint64_t)(uintptr_t)hle_alloc(0x20);
     if (!wfx.h[i]) return;
     weapon_fx_stop(c, i, false);  // a fading instance may still occupy this handle
     memset((void *)(uintptr_t)wfx.h[i], 0, 0x20);
     xl_event_h(c, wfx.actor, keys[i], XL_EV_ELINK, wfx.h[i]);
     uint64_t effect = weapon_fx_effect(i);
-    uint64_t trail = data ? weapon_fx_trail() : 0;
+    uint64_t trail = i == WFX_BLUR ? weapon_fx_trail() : 0;
     if (trail) {
-        float life = weapon_fx_blur_lifetime(c, frames);
+        float life = frames > 0 ? weapon_fx_blur_lifetime(c, frames) : 0.0f;
         float scale = RIPF(wfx.actor + 0x418) * RIPF(trail + 0x18);
         ST64(trail + 8, avatar.actor);
         memcpy((void *)(uintptr_t)(trail + 0x18), &scale, sizeof scale);
@@ -712,7 +714,9 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     const char *wn = rs->gear[COOP_GEAR_WEAPON].name;
     bool spear = starts(wn, "Weapon_Spear_"), lsword = starts(wn, "Weapon_Lsword_");
     bool charged = starts(n, "CutCharge");
-    bool want = w && (spear || lsword || starts(wn, "Weapon_Sword_")) && starts(n, "Cut") &&
+    bool swing_as = starts(n, "Cut") || starts(n, "JumpAttack") || starts(n, "DashAttack") ||
+                    starts(n, "JustAvoid");
+    bool want = w && (spear || lsword || starts(wn, "Weapon_Sword_")) && swing_as &&
                 !charge_hold_as(n) && (!charged || charge_fx_on()) && fx_user(w);
     if (wfx.actor != w) weapon_fx_kill(c);
     if (!want || wfx.as != as || wfx.seq != seq)
