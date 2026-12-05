@@ -1,12 +1,13 @@
 // Part of runtime/coop.c (included there, same translation unit): per-frame work of the shared enemies (uses the world and gate code above).
 // The bool flags that turned on since the last look: one of ours opens an acquisition.
-static void world_flags(uint64_t now, const float *me) {
+static void world_flags(Cpu *c, uint64_t now, const float *me) {
     uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
     if (!in_guest(tp)) return;
     uint32_t count = LD32(tp + 0x08);
     uint64_t ptrs = LD64(tp + 0x10);
     if (!count || count > FLAG_MAX || !in_guest(ptrs)) return;
     bool baseline = (int)count != flag_n;
+    bool rescanned = false;
     for (uint32_t i = 0; i < count; i++) {
         uint64_t f = LD64(ptrs + 8ull * i);
         uint8_t v = in_guest(f) ? (LD8(f + 0xb) & 1) : 0;
@@ -18,6 +19,12 @@ static void world_flags(uint64_t now, const float *me) {
             const struct Named *nm = NULL;
             for (int k = 0; k < named_n && !nm; k++)
                 if (named[k].crc == crc) nm = &named[k];
+            if (ours && !nm && !rescanned) {
+                rescanned = true;
+                named_scan_now(c, now, me);  // (issue #40: catch newly loaded placed weapons/chests before 1 s scan)
+                for (int k = 0; k < named_n && !nm; k++)
+                    if (named[k].crc == crc) nm = &named[k];
+            }
             // (0.1.1 diagnosis: in a split-screen playtest player 2 opened a shrine and never told player 1)
             if (!ours || !nm) {
                 char fname[24];

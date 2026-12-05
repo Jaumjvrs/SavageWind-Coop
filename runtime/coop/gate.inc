@@ -1099,12 +1099,29 @@ static void chest_mine_end(const char *why) {
         LOG("[coop] chest: our chest %s: %s\n", chest_mine.flag[0] ? chest_mine.flag : "(no flag name)", why);
     memset(&chest_mine, 0, sizeof chest_mine);
 }
+// Immediate named-actor scan around `me` (extracted from world_frame so chest_mine_frame and world_flags can
+// resolve newly loaded chests / ground weapons without waiting for the 1 s periodic scan; issue #40).
+static void named_scan_now(Cpu *c, uint64_t now, const float me[3]) {
+    char area[96];
+    local_area(area, sizeof area);
+    static int cdg = -1;
+    if (cdg < 0) cdg = look_on("SAVAGEWIND_COOP_SHRINEFLAGS");
+    const char *slash = strchr(area, '/');
+    const char *prefix = !strcmp(area, "MainField")                ? "MainField"
+                         : !strncmp(area, "MainFieldDungeon/", 17) ? "MainFieldDungeon"
+                         : cdg && !strncmp(area, "CDungeon/", 9)   ? "CDungeon"
+                         : slash                                   ? slash + 1
+                                                                   : area;
+    struct NamedCtx x = {prefix, now, {me[0], me[1], me[2]}};
+    walk_actors(c, world_actor_name, named_seen, &x);
+}
 // Every 0.25 s (world_frame).
 static void chest_mine_frame(Cpu *c, uint64_t now, const float me[3]) {
-    static bool was_opening;
-    bool opening = local_chest_open_ns && now - local_chest_open_ns < 400000000ull;
-    bool started = opening && !was_opening;
-    was_opening = opening;
+    static uint64_t last_open_ns;
+    // (issue #40) Latch each distinct local_chest_open_ns transition instead of a tight <400 ms poll window.
+    bool started = local_chest_open_ns && local_chest_open_ns != last_open_ns &&
+                   now - local_chest_open_ns < 2000000000ull;
+    if (started) last_open_ns = local_chest_open_ns;
     if (!local_in_world()) { memset(&chest_mine, 0, sizeof chest_mine); return; }
     if (!chest_item_early_on() && !chest_shut_on()) return;
     if (started && !chest_mine.a) {
@@ -1112,6 +1129,10 @@ static void chest_mine_frame(Cpu *c, uint64_t now, const float me[3]) {
         walk_actors(c, chest_name, chest_near_seen, &k);
         uint32_t hid = k.a ? actor_hash(c, k.a) : 0;
         const char *flag = hid ? chest_flag_of(hid) : NULL;
+        if (k.a && hid && !flag) {
+            named_scan_now(c, now, me);  // (issue #40: chest opened before the 1 s named_ns scan saw it)
+            flag = chest_flag_of(hid);
+        }
         if (!k.a || !flag) {
             LOG("[coop] chest: our Link opens a chest, but %s\n", !k.a ? "none is within 2.5 m" : "its flag name is not known");
             return;
@@ -1207,7 +1228,7 @@ static void chest_shut_ev(Cpu *c, const uint8_t *data, int len) {
 
 static volatile int pouch_dump;  // `coop pouch [filter]` (dev)
 static char pouch_dump_filter[64];
-static void world_flags(uint64_t now, const float *me);
+static void world_flags(Cpu *c, uint64_t now, const float *me);
 static void world_frame(Cpu *c) {
     static uint64_t next_ns, named_ns;
     chest_early_frame(c);
@@ -1274,36 +1295,27 @@ static void world_frame(Cpu *c) {
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
     if (now >= named_ns) {  // the placed things around us, by flag name
         named_ns = now + 1000000000ull;
-        // (the flag prefix: "MainField", a shrine's "DungeonNNN", and inside a Divine Beast "MainFieldDungeon" - not
-        // "RemainsWater", which matched no flag: chests and terminals in a beast were never shared, found 2026-11-12)
-        // (2026-11-17: a shrine's chests and items are "CDungeon_<name>_<hash>" in the game data - 157 + 39 + 8
-        // CDungeon_TBox_Dungeon_* flags, no "DungeonNNN_" actor flag at all - so shrine chests were never shared nor
-        // locked: a partner could open the same shrine chest again. SAVAGEWIND_COOP_SHRINEFLAGS=0: "DungeonNNN" as before.)
-        static int cdg = -1;
-        if (cdg < 0) cdg = look_on("SAVAGEWIND_COOP_SHRINEFLAGS");
-        const char *prefix = !strcmp(area, "MainField")                ? "MainField"
-                             : !strncmp(area, "MainFieldDungeon/", 17) ? "MainFieldDungeon"
-                             : cdg && !strncmp(area, "CDungeon/", 9)   ? "CDungeon"
-                                                                       : strchr(area, '/') + 1;
-        struct NamedCtx x = {prefix, now, {me[0], me[1], me[2]}};
-        walk_actors(c, world_actor_name, named_seen, &x);
+        named_scan_now(c, now, me);
     }
     chest_mine_frame(c, now, me);
     // (108) a load in progress (a manual System > Load included, which keeps PlayerInfo "placed"): drop the flag
     // baseline so the first look after the world is back records the save's pre-existing flags instead of sharing
     // them as newly earned.
-    if (local_in_world()) world_flags(now, me);  // (first: an item picked up turns its flag on in the same frame it reaches the pouch)
+    if (local_in_world()) world_flags(c, now, me);  // (first: an item picked up turns its flag on in the same frame it reaches the pouch)
     else flag_n = 0;
     if (local_in_world() && !framepace_in_event() && downed_is_alive() && !revive.pending) {
         int32_t kn = 0;
         if (gdt_get_s32("HiddenKorok_Number", &kn) && kn > session_korok_max && kn < 900)
             session_korok_max = kn;
     }
-    // Pouch: what came in since the last look (only counted while an acquisition is open).
+    // Pouch: what came in since the last look (only counted while an acquisition is open, or cached briefly in
+    // recent_gains[] so a ground weapon entering the pouch 1 tick before its flag flips is still captured; issue #40).
+    static struct { char name[64]; int32_t count; uint64_t at_ns; } recent_gains[8];
+    static int recent_next;
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
     chest_mine_pouch(now, cur, cn);
-    if (cn >= 0 && pouch_prev_n >= 0 && acq.open) {
+    if (cn >= 0 && pouch_prev_n >= 0) {
         for (int i = 0; i < cn; i++) {
             int32_t before = 0;
             for (int j = 0; j < pouch_prev_n; j++)
@@ -1312,15 +1324,39 @@ static void world_frame(Cpu *c) {
             if (cur[i].count <= before || !strncmp(cur[i].name, "Item_Cook_", 10) || drops_owns_gain(cur[i].name, now) ||
                 castle_item_own(cur[i].name))
                 continue;
-            int k = 0;
-            while (k < acq.n && strcmp(acq.items[k].name, cur[i].name)) k++;
-            if (k == acq.n) {
-                if (acq.n == ACQ_ITEMS) continue;
-                snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", cur[i].name);
-                acq.items[acq.n++].count = 0;
+            int32_t delta = cur[i].count - before;
+            if (acq.open) {
+                int k = 0;
+                while (k < acq.n && strcmp(acq.items[k].name, cur[i].name)) k++;
+                if (k == acq.n) {
+                    if (acq.n == ACQ_ITEMS) continue;
+                    snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", cur[i].name);
+                    acq.items[acq.n++].count = 0;
+                }
+                acq.items[k].count += delta;
+                acq.last_item_ns = now;
+            } else {
+                snprintf(recent_gains[recent_next].name, sizeof recent_gains[recent_next].name, "%s", cur[i].name);
+                recent_gains[recent_next].count = delta;
+                recent_gains[recent_next].at_ns = now;
+                recent_next = (recent_next + 1) % 8;
             }
-            acq.items[k].count += cur[i].count - before;
-            acq.last_item_ns = now;
+        }
+    }
+    if (acq.open && acq.n == 0 && !acq.early) {
+        for (int i = 0; i < 8; i++) {
+            if (!recent_gains[i].at_ns || now - recent_gains[i].at_ns > 1000000000ull || recent_gains[i].count <= 0)
+                continue;
+            if (drops_owns_gain(recent_gains[i].name, now) || castle_item_own(recent_gains[i].name)) {
+                recent_gains[i].at_ns = 0;
+                continue;
+            }
+            if (acq.n < ACQ_ITEMS) {
+                snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", recent_gains[i].name);
+                acq.items[acq.n++].count = recent_gains[i].count;
+                acq.last_item_ns = now;
+            }
+            recent_gains[i].at_ns = 0;
         }
     }
     // A chest's item reaches the pouch during its opening scene, before the chest's flag turns on (seen twice: the
@@ -1335,6 +1371,9 @@ static void world_frame(Cpu *c) {
     bool quiet = now - event_end_ns > ACQ_SETTLE_NS;
     if (acq.open && acq.early && acq.last_item_ns && now - acq.last_item_ns >= 200000000ull)
         acq_send();  // (our chest's item: at the pop-up, not after the scene)
+    else if (acq.open && !framepace_in_event() && acq.n > 0 && acq.last_item_ns &&
+             now - acq.last_item_ns >= 300000000ull)
+        acq_send();  // (issue #40: flush non-scene pickups within ~300 ms once the item is captured)
     else if (acq.open && quiet &&
         (now - acq.opened_ns > ACQ_WAIT_NS || (acq.last_item_ns && now - acq.last_item_ns > ACQ_SETTLE_NS)))
         acq_send();
