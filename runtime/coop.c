@@ -37,6 +37,10 @@
 #include "settings.h"
 #include "split_audio.h"
 
+bool coop_liveworld_active(void);       // (coop/liveworld.inc, also read by framepace.c)
+static bool liveworld_events_on(void);
+static void liveworld_hooks_init(void);
+
 #define A_REQUEST_CREATE 0x7001535b10ull  // (turned out to load the actor's resources into a handle, not to create it)
 #define A_CREATE_NOW 0x7001535900ull      // Actor *f(creator, name, heap, params *, 1, 0): creates now, NULL if not
 #define A_PARAMS_INIT 0x700112615cull
@@ -671,6 +675,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/bullet.inc"  // (BULLETTIME, issue #43) slow motion shared with the close partners
 #include "coop/tpbuddy.inc"  // (2026-12-01, issue #21) teleport to the partner
 #include "coop/lookapply.inc"  // (2026-12-01, LOOKAPPLY) Options > Co-op "Apply look": restart in place, co-op comes back
+#include "coop/liveworld.inc"  // (LIVEWORLD) non-freezing menus, GetDemo toasts & local events in co-op
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
@@ -731,8 +736,9 @@ void rt_coop_game_frame(void) {
         coop_weather_frame(gc);
         lightning_frame(gc);
         evcalm_frame();  // (after publish_local: our Link's AS of this frame; before the avatars)
-        evanim_frame();  // (coop/evcalm.inc: avatars keep animating while an event runs here)
+        evanim_frame();  // (coop/evcalm.inc: avatars & local-event enemies keep animating)
         evanim_dev_frame(gc);
+        liveworld_frame(gc);  // (coop/liveworld.inc: critical-pause escalation & combat hit auto-close)
         horse_publish(gc);  // (the horse we ride, sent with the state packet)
         avatar_frame(gc);
         horse_frame(gc);    // (the other player's horse; seats the avatar on it: before armor / gear follow the avatar)

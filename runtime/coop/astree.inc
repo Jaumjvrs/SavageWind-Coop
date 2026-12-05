@@ -433,11 +433,18 @@ static void astree_publish(Cpu *c, uint64_t pa) {
     static int settle_on = -1;
     if (settle_on < 0) settle_on = look_on("SAVAGEWIND_COOP_PAUSE_IDLE");
     static bool was_paused;
-    bool paused = pa && settle_on && local_paused() && (t.flags & COOP_ASTREE_VALID);
+    bool menu_open = pa && local_paused() && (t.flags & COOP_ASTREE_VALID);
+    bool combat_as = false;
+    if (menu_open && coop_liveworld_active()) {
+        const char *n0 = t.as[0] && t.as[0] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[0]] : "";
+        combat_as = strstr(n0, "Damage") || strstr(n0, "Blow") || strstr(n0, "Freeze") ||
+                    starts(n0, "Dead") || starts(n0, "Die") || strstr(n0, "Ragdoll") || !strcmp(n0, "Fall");
+    }
+    bool paused = menu_open && settle_on && !combat_as;
     if (paused != was_paused) LOG("[coop] tree: game %s\n", paused ? "paused (menu): the avatar is sent idle" : "running again");
     was_paused = paused;
     if (paused) astree_settle(&t);
-    if (t.flags & COOP_ASTREE_VALID) eat_publish(c, &t, paused);
+    if (t.flags & COOP_ASTREE_VALID) eat_publish(c, &t, menu_open);
     // `coop look tree <AS> [ms]` (dev, tests): the tree we send plays that AS in the body layers 0.0 and 1.0 for a
     // while (what an event's AS on the player sends, e.g. TalkHello: seen 2026-11-12, an NPC talk sends Talk / DemoTurn
     // in 0.0 and 1.0), started fresh each call (restart counter), then the player's own tree again.

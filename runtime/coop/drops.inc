@@ -932,7 +932,7 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         bool alive = drop_alive(d), del = false;
         // (34) our item dropped from the menu that is still open: the game still places it when the menu closes, so
         // it is deleted only after that (drops_frame, kill_later)
-        if (alive && d->ours && d->menu && local_paused()) {
+        if (alive && d->ours && d->menu && local_paused() && !coop_liveworld_active()) {
             d->kill_later = true;
             LOG("[coop] drops: our %s (id %08x) picked up in the other game while our menu is open: deleted when it closes\n",
                 d->name, d->id);

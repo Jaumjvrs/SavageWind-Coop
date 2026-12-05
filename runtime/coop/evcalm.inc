@@ -90,7 +90,7 @@ static bool evcalm_hide(const float pos[3]) {
 // actor+0x518 gets bit 0x400, +0x524 bit 31. So for our avatars (and their armor puppets) the wrapper calls the
 // normal partner job instead of the paused one: 1->0, 2->3, 4->5. EVANIM_BITS = which paused jobs are swapped
 // (bit i = job i); SAVAGEWIND_COOP_EVANIM_BITS=<mask> / `coop evanim bits` override (tests).
-#define EVANIM_MAX (COOP_MAX_PLAYERS * 20)
+#define EVANIM_MAX (COOP_MAX_PLAYERS * 20 + 64)
 static int evanim_c = -1;
 static bool evanim_on(void) { return env_on("SAVAGEWIND_COOP_EVANIM", &evanim_c); }
 static uint32_t evanim_bits = 0x16;
@@ -148,6 +148,12 @@ static void evanim_frame(void) {
             if (towerhold_on() && m->avatar.frames < 10) continue;
             evanim_add(list, &n, m->avatar.actor);
             evanim_add_puppets(list, &n, m->armor_pup, m->hr.p, m->gear_pup, m->held_pup, &m->glidefx_pup);
+        }
+        // (LIVEWORLD) Keep active enemies/bosses running their normal jobs during local non-shared events
+        // (NPC talks, chests, cooking) so combat/world simulation does not freeze locally.
+        if (liveworld_events_on() && !evc.scene) {
+            for (int k = 0; k < ENEMY_TABLE && n < EVANIM_MAX; k++)
+                if (enemies[k].actor && enemy_alive(&enemies[k])) evanim_add(list, &n, enemies[k].actor);
         }
     }
     static int was;

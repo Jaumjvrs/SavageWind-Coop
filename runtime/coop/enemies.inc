@@ -1121,6 +1121,7 @@ void coop_hooks_init(void) {
     astree_hooks_init();  // (protocol 29, coop/astree.inc) the avatar's AS inputs after the NPC's own update
     lightning_hooks_init();
     elemarrow_hooks_init();
+    liveworld_hooks_init();  // (LIVEWORLD, coop/liveworld.inc) non-freezing menus & GetDemo toasts
     for (int i = 0; i < THAW_JOBS; i++)
         if (!(thaw_orig[i] = dispatch_lookup(thaw_jobs[i]))) { LOG("[coop] thaw: job %llx not found, off\n",
                                                                     (unsigned long long)thaw_jobs[i]); return; }

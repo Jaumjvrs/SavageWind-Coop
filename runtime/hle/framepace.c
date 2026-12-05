@@ -735,7 +735,9 @@ void rt_vfr_update(uint64_t vfr) {
     double s = last_t && now > last_t ? (now - last_t) / 1e9 * speed : 1.0 / 30;
     last_t = now;
     float ratio;
-    bool paused = *(uint32_t *)(uintptr_t)PAUSE_STATE != 0;
+    extern bool coop_liveworld_active(void);
+    bool live_menu = (*(uint32_t *)(uintptr_t)PAUSE_STATE != 0) && coop_liveworld_active();
+    bool paused = (*(uint32_t *)(uintptr_t)PAUSE_STATE != 0) && !live_menu;
     if (paused) {
         // paused (it updates twice a frame): the frame's length between presents, nothing owed
         ratio = g_step;
@@ -753,7 +755,9 @@ void rt_vfr_update(uint64_t vfr) {
         // moves the camera and Link apart (Link seemed to step back in place, seen from the side). One period once
         // the presents have kept the pace for half a second, else the average of ~20 frames; plus a fiftieth of what
         // is owed; and at most 3% away from the last step.
-        double step = (g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
+        // In live-world menu mode, BOTW may call VFR::updateInterval twice per presented frame, so follow `smooth`
+        // (wall-clock interval per VFR update) rather than `period` (per-present) to keep 1.0x real-time speed.
+        double step = (!live_menu && g_grid_streak >= 30 ? period : smooth) + (real - given) * 0.02;
         if (last_step > 0 && step > last_step * 1.03) step = last_step * 1.03;
         if (last_step > 0 && step < last_step * 0.97) step = last_step * 0.97;
         if (step < 1.0 / FPS_CEILING) step = 1.0 / FPS_CEILING;
