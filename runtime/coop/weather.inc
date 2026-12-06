@@ -50,6 +50,14 @@ static pthread_mutex_t lightning_lock = PTHREAD_MUTEX_INITIALIZER;
 static CoopLightning lightning_impacts[16];
 static unsigned lightning_count;
 static uint64_t lightning_args;
+// (GUESTBOLT, 2026-12-06, #31: "lightning hitting player 2 is not shown for player 1") a guest's own strike goes
+// ahead when its game aims it at the guest's Link (within LIGHTNING_OWN m: metal gear draws the game's strikes, and
+// only the guest's game knows the guest's gear) or the host is too far for the host's strikes to reach the guest;
+// it is sent to the host then, like the host's strikes to the guest. Other own strikes stay dropped (the host's sky
+// leads; two skies striking would double the storm). Off: SAVAGEWIND_COOP_GUESTBOLT=0.
+#define LIGHTNING_OWN 12.0f
+static volatile int lightning_guest_alone;
+static int guestbolt_on_c = -1;
 static struct {
     bool pending;
     float pos[3];
@@ -58,13 +66,37 @@ static struct {
 static void lightning_element(Cpu *c, GuestFn original, bool shock) {
     int mode = __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE);
     bool replay = lightning_replaying;
-    if (mode == LIGHTNING_FOLLOW && !replay) {
+    bool own = false;
+    if (mode == LIGHTNING_FOLLOW && !replay && shock && env_on("SAVAGEWIND_COOP_GUESTBOLT", &guestbolt_on_c)) {
+        const float *p = (const float *)(uintptr_t)(c->x[0] + LIGHTNING_POS);
+        float dx = p[0] - last_local.pos[0], dy = p[1] - last_local.pos[1], dz = p[2] - last_local.pos[2];
+        own = lightning_guest_alone || dx * dx + dy * dy + dz * dz <= LIGHTNING_OWN * LIGHTNING_OWN;
+        if (own) LOG("[coop] lightning: guest's own strike kept (%s) at %.1f %.1f %.1f, Link %.1f %.1f %.1f\n",
+                     lightning_guest_alone ? "host far" : "aimed at us", p[0], p[1], p[2],
+                     last_local.pos[0], last_local.pos[1], last_local.pos[2]);
+    }
+    // (the fire element follows its shockwave in the same request: kept with it)
+    static bool own_shock;
+    if (shock) own_shock = own;
+    else if (mode == LIGHTNING_FOLLOW && !replay && own_shock) { own = true; own_shock = false; }
+    if (mode == LIGHTNING_FOLLOW && !replay && !own) {
+        static uint64_t said_ns;
+        if (shock && plat_now_ns() - said_ns > 2000000000ull) {
+            const float *p = (const float *)(uintptr_t)(c->x[0] + LIGHTNING_POS);
+            said_ns = plat_now_ns();
+            LOG("[coop] lightning: guest's own strike dropped (the host's sky leads) at %.1f %.1f %.1f, Link %.1f %.1f %.1f\n",
+                p[0], p[1], p[2], last_local.pos[0], last_local.pos[1], last_local.pos[2]);
+        }
+        // (BOLTCRASH, 2026-12-06, local/probe_bolt.sh: the guest crashed "no function at c482380000000000", lr in the
+        // element's destructor 0x700142ce84) the creator normally stores its actor at +0x48 and the destructor calls
+        // through it when non-zero; the constructor leaves it unset, so a skipped creator must clear it.
+        if (in_guest(c->x[0] + 0x50)) ST64(c->x[0] + 0x48, 0);
         c->x[0] = 0;  // same result as an element whose actor creation failed
         return;
     }
     CoopLightning impact = {0};
-    if (shock && (mode == LIGHTNING_HOST || replay)) {
-        impact.at_ns = plat_now_ns();
+    if (shock && (mode == LIGHTNING_HOST || replay || own)) {
+        impact.at_ns = own ? coop_net_host_clock_ns() : plat_now_ns();  // (a guest: the host's clock)
         memcpy(impact.pos, (void *)(uintptr_t)(c->x[0] + LIGHTNING_POS), sizeof impact.pos);
     }
     original(c);
@@ -120,7 +152,7 @@ static void lightning_request(Cpu *c, const float pos[3], bool replay) {
 
 static void lightning_ev(Cpu *c, const uint8_t *data, int len) {
     if (len != sizeof(CoopLightning) ||
-        __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE) != LIGHTNING_FOLLOW ||
+        __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE) == LIGHTNING_NATIVE ||  // (GUESTBOLT: the host replays a guest's strike)
         framepace_loading_ui() || spawn_hold()) return;
     CoopLightning impact;
     memcpy(&impact, data, sizeof impact);
@@ -129,7 +161,7 @@ static void lightning_ev(Cpu *c, const uint8_t *data, int len) {
         !coop_net_lightning_recent(impact.at_ns) || !lightning_near(impact.pos, last_local.pos)) return;
     // Both games run their normal collision with their own Link. There is no network damage event.
     lightning_request(c, impact.pos, true);
-    LOG("[coop] lightning: replay host strike %.2f %.2f %.2f at %llu\n",
+    LOG("[coop] lightning: replay partner strike %.2f %.2f %.2f at %llu\n",
         impact.pos[0], impact.pos[1], impact.pos[2], (unsigned long long)impact.at_ns);
 }
 
@@ -142,7 +174,37 @@ static void lightning_frame(Cpu *c) {
     int mode = ready && host ? LIGHTNING_HOST :
                ready && weather_followed && coop_net_world_players(1.0) & 1u ? LIGHTNING_FOLLOW : LIGHTNING_NATIVE;
     __atomic_store_n(&lightning_mode, mode, __ATOMIC_RELEASE);
-    if (!host) return;
+    if (!host) {  // (GUESTBOLT) the host's place: is it near enough for its strikes to reach us; our kept strikes to it
+        CoopState hs;
+        double age;
+        uint64_t session;
+        char area[96];
+        uint32_t here = ready ? local_area(area, sizeof area) : 0;
+        bool host_ok = coop_net_get_host(&hs, &age, &session) && age < 1.0 && (hs.flags & COOP_FLAG_IN_WORLD) &&
+                       hs.area == here;
+        lightning_guest_alone = mode == LIGHTNING_FOLLOW && !(host_ok && lightning_near(hs.pos, last_local.pos));
+        float dev[3];  // (dev `coop lightning x y z` on a guest: a strike of its own game there, kept if at our Link)
+        pthread_mutex_lock(&lightning_lock);
+        bool dev_req = lightning_dev.pending && mode == LIGHTNING_FOLLOW && !spawn_hold();
+        if (dev_req) memcpy(dev, lightning_dev.pos, sizeof dev), lightning_dev.pending = false;
+        pthread_mutex_unlock(&lightning_lock);
+        if (dev_req && lightning_near(dev, last_local.pos)) lightning_request(c, dev, false);
+        CoopLightning mine[sizeof lightning_impacts / sizeof lightning_impacts[0]];
+        pthread_mutex_lock(&lightning_lock);
+        unsigned m = lightning_count;
+        memcpy(mine, lightning_impacts, m * sizeof mine[0]);
+        lightning_count = 0;
+        pthread_mutex_unlock(&lightning_lock);
+        for (unsigned i = 0; i < m && mode == LIGHTNING_FOLLOW; i++) {
+            mine[i].area = here;
+            if (!coop_lightning_ok(&mine[i]) || !coop_net_lightning_recent(mine[i].at_ns)) continue;
+            bool sent = host_ok && lightning_near(mine[i].pos, hs.pos) &&
+                        coop_net_send_event_to(0, COOP_EV_LIGHTNING, &mine[i], sizeof mine[i]);
+            LOG("[coop] lightning: guest own impact %.2f %.2f %.2f %s\n", mine[i].pos[0], mine[i].pos[1],
+                mine[i].pos[2], sent ? "sent to the host" : "not sent (host far)");
+        }
+        return;
+    }
 
     CoopLightning impacts[sizeof lightning_impacts / sizeof lightning_impacts[0]];
     pthread_mutex_lock(&lightning_lock);
@@ -294,6 +356,28 @@ static void environment_publish(Cpu *c, CoopState *s) {
 }
 
 static void coop_weather_frame(Cpu *c) {
+    static int wetlog_c = -1;
+    if (wetlog_c < 0) wetlog_c = getenv("SAVAGEWIND_COOP_WETLOG") && atoi(getenv("SAVAGEWIND_COOP_WETLOG")) == 1;
+    if (wetlog_c) {  // (dev RE, #31 rain late on the guest)
+        static unsigned n;
+        uint64_t wm = coop_world_mgr();
+        uint64_t mgrs = wm ? LD64(wm + WORLD_SUBMGRS) : 0, env = in_guest(mgrs + 8) ? LD64(mgrs + 8) : 0;
+        if (wm && in_guest(env + 0x3f40) && (n++ % 15) == 0) {
+            Cpu saved = *c;
+            c->x[0] = wm;
+            guest_call(c, A_WORLD_WEATHER);
+            uint8_t type = (uint8_t)c->x[0];
+            *c = saved;
+            uint64_t wx = in_guest(mgrs + 0x18) ? LD64(mgrs + 0x18) : 0;
+            if (in_guest(wx + 0x2a))
+                LOG("[coop] wetlog: %s sky cur %u prev %u blend %.3f\n", coop_net_is_host() ? "host" : "guest",
+                    LD8(wx + 0x28), LD8(wx + 0x29), LDF32(wx + 0x24));
+            LOG("[coop] wetlog: %s type %u 7d1 %u 7d5 %u 794 %d 798 %d 6c4 %d wet %.3f rates %.4f %.4f\n",
+                coop_net_is_host() ? "host" : "guest", type, LD8(wm + WORLD_WEATHER_TYPE), LD8(wm + WORLD_WEATHER_BLEND),
+                (int)LD32(wm + WORLD_WEATHER_TIMER), (int)LD32(wm + 0x798), (int)LD32(wm + 0x6c4), LDF32(env + 0x3f3c),
+                LDF32(0x700167b050ull), LDF32(0x700167b054ull));
+        }
+    }
     if (!env_on("SAVAGEWIND_COOP_WEATHER", &weather_on_c)) return;
     if (coop_net_is_host()) { weather_hold_frame(c); return; }
     uint64_t wm = coop_world_mgr();

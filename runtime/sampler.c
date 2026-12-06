@@ -233,6 +233,17 @@ int sampler_thread_where(pthread_t host, char *out, size_t n) {
         DWORD64 rsp0 = ctx.Rsp, top = tib ? (DWORD64)(uintptr_t)tib->StackBase : 0;
         if (!tib || rsp0 < (DWORD64)(uintptr_t)tib->StackLimit) top = 0;
         size_t len = top > rsp0 ? (size_t)(top - rsp0 < (64u << 10) ? top - rsp0 : (64u << 10)) : 0;
+        // (2026-12-06, probe_leavekeep: a guest's game restarting slowly tripped the hang watch, and this copy read a
+        // reserved, uncommitted page (access violation, state 0x2000) and crashed the game) only committed memory
+        for (size_t ok = 0; ok < len;) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (!VirtualQuery((void *)(uintptr_t)(rsp0 + ok), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
+                (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+                len = ok;
+                break;
+            }
+            ok = (size_t)((uintptr_t)mbi.BaseAddress + mbi.RegionSize - (uintptr_t)rsp0);
+        }
         DWORD64 lo = (DWORD64)(uintptr_t)copy, hi = lo + len, delta = lo - rsp0;
         if (len) memcpy(copy, (void *)(uintptr_t)rsp0, len);
         ctx.Rsp += delta;

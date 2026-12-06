@@ -228,7 +228,9 @@ static void enemyweapon_frame(Cpu *c) {
     if (weapontake_on()) ew_gone_frame(c, now);
     for (int i = 0; i < enemy_count; i++) {
         struct Enemy *e = &enemies[i];
-        if (!e->actor || e->animal || e->spawned || e->last <= 0) continue;
+        // (EXTRAWEAPON) run-time enemies of the Extra enemies kinds too: the host gives its extras weapons
+        if (!e->actor || e->animal || e->last <= 0) continue;
+        if (e->spawned && !(extraweapon_on() && extraenemy_kind(e->name))) continue;
         struct EwState *s = ew_of(i);
         for (int k = 0; k < 32; k++)
             if (ew_pending[k].hash == e->hash) {

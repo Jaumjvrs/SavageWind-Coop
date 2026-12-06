@@ -976,7 +976,7 @@ static int events_main(void) {
       in.e[0]=(CoopEvent){.id=3,.type=COOP_EV_LIGHTNING,.len=sizeof strike};
       memcpy(in.e[0].data,&strike,sizeof strike);
       sendto(sender,(char *)&in,sizeof in,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
-      assert(!coop_net_next_event(&type,data,&n)); }  // host discards guest-originated strikes
+      assert(coop_net_next_event(&type,data,&n) && type==COOP_EV_LIGHTNING && n==sizeof strike); }  // (GUESTBOLT) host takes a guest's own strike
     { CoopDishOffer offer = {.from=in.session,.to=local_session,.id=1,.area=99,.from_pid=(uint8_t)partner_pid,.to_pid=0,
                             .dish={"Item_Cook_A_01",16,150,30,6,2.0f,{0x12ab,0,0,0,0}}};
       assert(coop_dish_offer_ok(&offer) && sizeof offer==96 && ev_pairwise(COOP_EV_DISH,NULL,0));
@@ -1564,7 +1564,7 @@ int main(int argc, char **argv) {
         assert(!coop_net_lightning_recent(strike.at_ns));
         sendto(sender,(char *)&clock,sizeof clock,0,(struct sockaddr *)&target,sizeof target); Sleep(100);
         assert(coop_net_lightning_recent(strike.at_ns) && !coop_net_lightning_recent(strike.at_ns-2000000000ull));
-        assert(!coop_net_send_event(COOP_EV_LIGHTNING,&strike,sizeof strike));
+        assert(!coop_net_send_event(COOP_EV_LIGHTNING,&strike,sizeof strike) && !coop_net_send_event_to(2,COOP_EV_LIGHTNING,&strike,sizeof strike));
         CoopEventPacket strikes={.magic=COOP_EVENT_MAGIC,.version=COOP_VERSION,.session=p.session,.echo=local_session,.count=3};
         strikes.e[0]=(CoopEvent){.id=1,.type=COOP_EV_LIGHTNING,.len=sizeof strike-1};
         strikes.e[1]=(CoopEvent){.id=2,.type=COOP_EV_LIGHTNING|(2<<8),.len=sizeof strike};

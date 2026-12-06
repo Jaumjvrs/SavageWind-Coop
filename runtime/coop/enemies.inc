@@ -227,6 +227,8 @@ static struct Enemy {
     char own_log_as[24];   // (issue #5) a Stal body/head we run: its last AS written to the log
     uint64_t stalhit_ns;   // (issue #5, STALHIT) a following Stal body got the partner's hit: its own AI runs a while
     uint64_t apart_ns;     // (STALAPART) a following Stal body was knocked apart here with the runner's: own AI meanwhile
+    uint64_t glide_ns;     // (SKULLGLIDE) since then it rolls over to theirs at a capped speed instead of jumping
+    float glide_last[3], glide_max; int glide_frames;  // (SKULLGLIDE log: the actor's biggest move in one frame)
                            // (a head: thrown here by its body's real collapse then; left to the game for a moment)
     bool apart_pending;    // (STALAPART) the knock-apart hit waits for the copy's hit receiver (made once its AI runs)
     char apart_as[24];     // (STALAPART, log) our own AS while apart
@@ -247,6 +249,8 @@ static struct Enemy {
     float gone_pos[3];     // (STALRESET) where it went
     uint64_t stalreset_ns; // (STALRESET) when our copy came back reset (buried) that way: flag sent a while
     uint64_t stalkill_ns;  // (STALRESET/STALNIGHT) when ours was last killed for the other side's reset / Die
+    uint64_t deadwait_ns;  // (STALDEADWAIT) since when ours stands in DeadCheckWait (0: not)
+    uint64_t extra_for;    // (EXTRAENEMIES) the actor of this placed enemy whose extra copies were made (0: none)
     uint64_t stal_keep_last_ns;  // (STALNIGHT) last frame STALFATE kept life > 0 on a following copy (anti-loop)
     uint64_t hitfx_ns;     // (HITFX) last partner-hit XLink spark/sound trigger (rate-limited)
     uint32_t hitfx_remote; // (HITFX) remote damage total last shown with sparks/sound (prevents repeat loops)
@@ -1563,6 +1567,38 @@ static bool swap_hold(struct Enemy *e, double pos_age) {
 // skull's place only while it is loose (any AS but Carried). Then our copy is unlinked here the game's way (BlownOff's
 // own calls) and put where theirs is, by its matrix (no physics body here); when theirs is carried again (Unite) or no
 // longer sent, ours is linked back to its body. Returns true while it handled the skull. SAVAGEWIND_COOP_STALSKULL=0: off.
+// (SKULLGLIDE, 2026-12-06: a fallen head jumped to the other game's spot) After STALAPART the two games' own throws
+// leave the skull 3.4-8.4 m apart (test_stalapart.sh, "ends its own throw" lines); the usual follow (0.3-0.4 of the
+// gap a frame, a snap past 8 m) crossed that in ~0.1 s. For up to 3 s after, ours moves at most 0.12 m a frame
+// (~7 m/s at 60 fps), no snap, until it is within 0.2 m. SAVAGEWIND_COOP_SKULLGLIDE=0: the old jump.
+static bool skullglide_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_SKULLGLIDE", &c);
+}
+// one smoothing step of shown toward p: k of the gap a frame (snap past snap_d2); gliding: capped as above
+static void follow_step(struct Enemy *e, const float p[3], float k, float snap_d2, bool snap) {
+    float d2 = 0;
+    for (int i = 0; i < 3; i++) d2 += (p[i] - e->shown[i]) * (p[i] - e->shown[i]);
+    if (e->glide_ns) {
+        const float *am = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+        if (e->glide_frames > 0) {
+            float jx = am[3] - e->glide_last[0], jy = am[7] - e->glide_last[1], jz = am[11] - e->glide_last[2];
+            e->glide_max = fmaxf(e->glide_max, sqrtf(jx * jx + jy * jy + jz * jz));
+        }
+        e->glide_last[0] = am[3], e->glide_last[1] = am[7], e->glide_last[2] = am[11];
+        e->glide_frames++;
+        if (plat_now_ns() - e->glide_ns > 3000000000ull || d2 < 0.04f) {
+            LOG("[coop] enemy %s %u: skull glide done in %.2f s, %d frames, %.2f m left, the actor's biggest move in a frame %.3f m\n",
+                e->name, e->hash, (plat_now_ns() - e->glide_ns) / 1e9, e->glide_frames, sqrtf(d2), e->glide_max);
+            e->glide_ns = 0;
+        } else {
+            float d = sqrtf(d2), step = fminf(d * k, 0.12f);
+            for (int i = 0; i < 3; i++) e->shown[i] += (p[i] - e->shown[i]) * (step / d);
+            return;
+        }
+    }
+    for (int i = 0; i < 3; i++) e->shown[i] = (d2 > snap_d2 || snap) ? p[i] : e->shown[i] + (p[i] - e->shown[i]) * k;
+}
 static bool stal_skull(Cpu *c, struct Enemy *e, bool fresh, const float p[3], const float rot[4], const char *as,
                        int32_t life) {
     static int on_c = -1;
@@ -1636,9 +1672,7 @@ static bool stal_skull(Cpu *c, struct Enemy *e, bool fresh, const float p[3], co
             to ? to->hash : 0);
         return back;
     }
-    float d2 = 0;
-    for (int k = 0; k < 3; k++) d2 += (p[k] - e->shown[k]) * (p[k] - e->shown[k]);
-    for (int k = 0; k < 3; k++) e->shown[k] = d2 > 64.0f ? p[k] : e->shown[k] + (p[k] - e->shown[k]) * 0.4f;
+    follow_step(e, p, 0.4f, 64.0f, false);
     memcpy(e->rot, rot, sizeof e->rot);
     if (!(LD8(e->actor + ENEMY_FLAGS) & ENEMY_SKIP_AI)) enemy_ai(e, false);
     e->following = true, e->mtx_follow = true, e->body = 0;  // (again after a moment as ours)
@@ -1712,6 +1746,17 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     if (e->apart_ns && stal_head_name(e->name)) {  // (STALAPART: a skull its body's real collapse threw here)
         if (plat_now_ns() - e->apart_ns < 2000000000ull) return;  // (the game's throw first, then it follows theirs)
         e->apart_ns = 0;
+        {   // how far ours landed from theirs (SKULLGLIDE: 3.4-8.4 m in test_stalapart)
+            const float *hm = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+            float dx = hm[3] - p[0], dy = hm[7] - p[1], dz = hm[11] - p[2];
+            LOG("[coop] enemy %s %u: thrown skull here ends its own throw %.2f m from theirs (AS theirs %s, fresh %d)%s\n",
+                e->name, e->hash, sqrtf(dx * dx + dy * dy + dz * dz), as[0] ? as : "-", (int)fresh,
+                skullglide_on() ? ": rolls over" : "");
+            if (skullglide_on()) {
+                e->glide_ns = plat_now_ns(), e->glide_frames = 0, e->glide_max = 0;
+                for (int k = 0; k < 3; k++) e->shown[k] = hm[3 + 4 * k];  // (from where it lies here, not where it was before)
+            }
+        }
     }
     if (e->apart_ns) return;  // (STALAPART: falling apart and getting up on its own AI here)
     if (!fresh && life > 0 && e->following && swap_hold(e, age)) {
@@ -1823,8 +1868,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     bool yiga_snap = yigasync_on() && yiga_name(e->name) && as[0] &&
                      (!strncmp(as, "Appear", 6) || !strcmp(as, "FallAttack")) &&
                      (strcmp(e->playing, as) || d2 > 4.0f);
-    for (int k = 0; k < 3; k++)
-        e->shown[k] = (d2 > 64.0f || yiga_snap) ? p[k] : e->shown[k] + (p[k] - e->shown[k]) * 0.3f;
+    follow_step(e, p, 0.3f, 64.0f, yiga_snap);
     memcpy(e->rot, rot, sizeof e->rot);
     if (!body) {
         enemy_put_mtx(e->actor, e->shown, rot);  // (MTXPOS: no body here)
@@ -2528,12 +2572,20 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     {
         static int guardianaim = -1;
         if (guardianaim < 0) guardianaim = getenv("SAVAGEWIND_COOP_GUARDIANAIM") ? atoi(getenv("SAVAGEWIND_COOP_GUARDIANAIM")) : 1;
-        if (guardianaim && !strncmp(e->name, "Enemy_Guardian", 14)) {
+        // (2026-12-06, LYNELAIM, GitHub #34 "Lynels freeze in place and do not attack": test_lynel.sh ploymus, host
+        // 4 m from the Lynel: steered at the guest's avatar it played only Search, LOSTAIM gave it our Link back, and
+        // it stood in Search for 30 s anyway; with SAVAGEWIND_COOP_ENEMY_TARGET=0 it attacked (AttackSwordNear1).)
+        // So Lynels are not steered either: the nearer player's game runs it, at its own Link.
+        // SAVAGEWIND_COOP_LYNELAIM=0: steered like every enemy.
+        static int lynelaim_c = -1;
+        bool lynel = !strncmp(e->name, "Enemy_Lynel", 11) && env_on("SAVAGEWIND_COOP_LYNELAIM", &lynelaim_c);
+        if ((guardianaim && !strncmp(e->name, "Enemy_Guardian", 14)) || lynel) {
             if (e->tgt_partner || rav_has(enemy_target_actor(e->actor))) {
                 e->tgt_partner = false;
                 e->tgt_ns = now;
                 enemy_set_target(c, e->actor, 0);
-                LOG("[coop] enemy %s %u: Guardian not steered at the avatar (own Link only)\n", e->name, e->hash);
+                LOG("[coop] enemy %s %u: %s not steered at the avatar (own Link only)\n", e->name, e->hash,
+                    lynel ? "Lynel" : "Guardian");
             }
             return;
         }

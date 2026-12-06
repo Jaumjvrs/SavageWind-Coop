@@ -1562,7 +1562,8 @@ static const char *builtin_src(const char *name, int *stage) {
     // two texels each: a.xyz + radius, b.xyz + colour as r | g << 8 | b << 16). Each pixel's depth back to a world point
     // with the inverse view-projection (m), the ray from the camera through it (cam.xyz); a pixel whose ray passes a
     // capsule is in its footprint: if the scene is inside the capsule's volume (+- e.x) there, it is the visible body
-    // (alpha 1), if the scene is nearer, the body is hidden there (alpha 0.5). rgb = the colour. b = size, the rows'
+    // (alpha 1), if the scene is nearer, the body is hidden there (alpha 0.5), unless that nearer point is inside one of
+    // your own Link's capsules (colour < 0; 2026-12-06: your own Link is not cover). rgb = the colour. b = size, the rows'
     // direction in NDC (+1: row 0 at the bottom), 1 for OpenGL's -1..1 depth, box = the capsules' screen box (uv).
     if (!strcmp(name, "outline_mask.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -1584,8 +1585,17 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float tol = pc.e.x;\n"
                "  int n = int(pc.cam.w);\n"
                "  float best = 0.0; float rgb = 0.0;\n"
+               "  bool own = false;\n"
+               "  for (int i = 0; i < n && !own; i++) {\n"
+               "    vec4 t0 = texelFetch(caps, ivec2(2 * i, 0), 0), t1 = texelFetch(caps, ivec2(2 * i + 1, 0), 0);\n"
+               "    if (t1.w >= 0.0) continue;\n"
+               "    vec3 ab = t1.xyz - t0.xyz; float cc = dot(ab, ab);\n"
+               "    float tc = cc < 1e-8 ? 0.0 : clamp(dot(P - t0.xyz, ab) / cc, 0.0, 1.0);\n"
+               "    own = length(P - (t0.xyz + tc * ab)) < t0.w + tol;\n"
+               "  }\n"
                "  for (int i = 0; i < n; i++) {\n"
                "    vec4 t0 = texelFetch(caps, ivec2(2 * i, 0), 0), t1 = texelFetch(caps, ivec2(2 * i + 1, 0), 0);\n"
+               "    if (t1.w < 0.0) continue;\n"
                "    vec3 A = t0.xyz, ab = t1.xyz - t0.xyz, w = ro - A;\n"
                "    float r = t0.w, cc = dot(ab, ab), bb = dot(ab, rd), dd = dot(rd, w), ee = dot(ab, w);\n"
                "    float den = cc - bb * bb;\n"
@@ -1594,7 +1604,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "    float dist = length(ro + sc * rd - (A + tc * ab));\n"
                "    if (dist >= r) continue;\n"
                "    float h = sqrt(r * r - dist * dist);\n"
-               "    float a = ts < sc - h - tol ? 0.5 : (ts <= sc + h + tol ? 1.0 : 0.0);\n"
+               "    float a = ts < sc - h - tol ? (own ? 0.0 : 0.5) : (ts <= sc + h + tol ? 1.0 : 0.0);\n"
                "    if (a > best) { best = a; rgb = t1.w; }\n"
                "  }\n"
                "  if (best > 0.0) {\n"
@@ -1607,7 +1617,8 @@ static const char *builtin_src(const char *name, int *stage) {
     // b.x = 1 draws the raw mask (magenta) instead, b.y = the see-through fill's strength; box = where the mask can be
     // (uv, grown by the thickness). A pixel outside the drawn region (the hidden part; with mode 2 also the visible
     // body) that is within `thickness` of it gets the player's colour, softened at the rim; a hidden pixel gets a
-    // faint fill. The visible body itself is left alone.
+    // faint fill in their colour (none chosen: a soft blue, not white, which looked like a ghost in rain; 2026-12-06).
+    // The visible body itself is left alone.
     if (!strcmp(name, "outline_edge.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -1626,7 +1637,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  if (pc.b.x > 0.5) { if (m0.a > 0.25) o.rgb = mix(s.rgb, vec3(1.0, 0.0, 1.0), m0.a > 0.75 ? 0.9 : 0.5); return; }\n"
                "  bool vis0 = m0.a > 0.75, hid0 = m0.a > 0.25 && !vis0;\n"
                "  bool always = pc.a.z > 1.5;\n"
-               "  if (hid0) { o.rgb = mix(s.rgb, dec(m0.rgb), pc.b.y); return; }\n"
+               "  if (hid0) { vec3 fc = dec(m0.rgb); if (min(fc.r, min(fc.g, fc.b)) > 0.85) fc = vec3(0.25, 0.6, 1.0); o.rgb = mix(s.rgb, fc, pc.b.y); return; }\n"
                "  if (vis0) return;\n"
                "  float th = max(pc.a.w, 1.0);\n"
                "  ivec2 sz = ivec2(pc.a.xy);\n"

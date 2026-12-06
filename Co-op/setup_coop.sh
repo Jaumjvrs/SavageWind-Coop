@@ -473,6 +473,33 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; fi
     done
     permod_log "converted packages in tmp: $(IFS=';'; echo "${pkgs[*]:-}")"
+    # (#69, 2026-12-06) SWMM 0.2.6 can leave tmp without a mod's package: the original zip it installed stays in its
+    # mods folder (mods/<file> or mods/<folder>/<file>). Used for a mod with no package in tmp (tmp's wins); a package
+    # there is also matched by the folder it is in.
+    local -A from_mods=()
+    local cand from_log=()
+    if [[ -d "$storage/mods" ]]; then
+        while IFS= read -r -d '' pk; do
+            best=-1; bestlen=7
+            base="$(basename "$pk")"; base="${base%.*}"; base="${base#install_}"
+            [[ "$base" =~ ^(.*)_[0-9a-f]{5}$ ]] && base="${BASH_REMATCH[1]}"
+            for cand in "$base" "$(basename "$(dirname "$pk")")"; do
+                [[ "$cand" == "mods" && "$(dirname "$pk")" == "$storage/mods" ]] && continue
+                stem="$(permod_norm "$cand")"
+                for i in "${!ids[@]}"; do
+                    nn="${norms[$i]}"; k=0
+                    while (( k < ${#stem} && k < ${#nn} )) && [[ "${stem:k:1}" == "${nn:k:1}" ]]; do k=$((k + 1)); done
+                    (( k > bestlen )) && { best=$i; bestlen=$k; }
+                done
+            done
+            (( best >= 0 )) || continue
+            [[ -n "${pkg_of[$best]:-}" && -z "${from_mods[$best]:-}" ]] && continue
+            sz="$(stat -c %s "$pk")"
+            if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; from_mods[$best]=1; fi
+        done < <(find "$storage/mods" -maxdepth 4 -type f \( -iname '*.bnp' -o -iname '*.7z' -o -iname '*.zip' \) -print0 2>/dev/null)
+        for i in "${!from_mods[@]}"; do from_log+=("${names[$i]} <- $(basename "${pkg_of[$i]}")"); done
+        (( ${#from_log[@]} )) && permod_log "packages from SWMM's mods folder (none in tmp): $(IFS=';'; echo "${from_log[*]}")"
+    fi
     local cache="$COOP_DIR/$PROFILE/looks-cache" looks=() worlds=() dir slug nm lbase n j fam dirs=() od
     local -A used=()
     local skipped=() looknames=() worldnames=()

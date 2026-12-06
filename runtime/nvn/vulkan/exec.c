@@ -1530,14 +1530,37 @@ static bool hud_owned(void) {
 static bool hud_native_layout(void) {
     return hud_kind() == UI_LAYOUT_DIALOGUE || hud_kind() == UI_LAYOUT_MENU || hud_kind() == UI_LAYOUT_TALK;
 }
+// (2026-12-06, co-op GitHub #73: Dialogue text size 150 % pushed a conversation's reply choices past the right edge
+// of the window; seen in a split-screen half and by the numbers also on 16:9.) The conversation layout is scaled
+// about its bottom middle; at 100 % its box spans about -0.47..+0.47 of the half width and the choices end near
+// +0.89 (measured, plateau old man, local/probe_split150.sh). On windows 16:9 or taller the scale is capped where
+// box + choices fit (TALK_FIT_MAX) and the scaling point moves right so the choices end inside TALK_FIT_ROOM.
+// SAVAGEWIND_TALK_FIT=0: as before.
+#define TALK_FIT_RIGHT 0.89f
+#define TALK_FIT_ROOM 0.98f
+#define TALK_FIT_MAX 1.44f
+static bool talk_fit_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_TALK_FIT") && !strcmp(getenv("SAVAGEWIND_TALK_FIT"), "0"));
+    return on;
+}
 static float talk_scale_now(void) {
     if (hud_kind() != UI_LAYOUT_TALK) return 1;
     int ts = g_settings.text_size;
-    return ts >= 85 && ts <= 150 && ts != 100 ? (float)ts / 100.0f : 1;
+    float s = ts >= 85 && ts <= 150 && ts != 100 ? (float)ts / 100.0f : 1;
+    if (s > TALK_FIT_MAX && talk_fit_on()) s = TALK_FIT_MAX;
+    return s;
+}
+// (TALK_FIT) the scaling point's x, in units of the 16:9 half width: 0 (the middle) unless the choices would leave
+static float talk_anchor_x(float s) {
+    if (s <= 1 || !talk_fit_on()) return 0;
+    float a = (TALK_FIT_RIGHT * s - TALK_FIT_ROOM) / (s - 1);
+    return a > 0 ? a : 0;
 }
 // The anchor of a HUD pane centred at c on an axis (0 x, 1 y): a HUD part kept whole gives its own (hud_group_kind)
 static float hud_anchor_now(float c, float edge, int axis) {
-    if (talk_scale_now() != 1) return axis ? -edge : 0;
+    float ts = talk_scale_now();
+    if (ts != 1) return axis ? -edge : edge >= 0.999f ? talk_anchor_x(ts) * edge : 0;  // (wider windows have room)
     if (!(hud_scope.kind & HUD_GROUP)) return hud_anchor(c, edge);
     return (float)(axis ? hud_group_ay(hud_scope.kind) : hud_group_ax(hud_scope.kind)) * edge;
 }
@@ -2650,7 +2673,7 @@ static VkRect2D scissor_rect(void) {
             double px = x, py = y, pw = sw, ph = sh;
             double ex = gw / 2 / fmax(shape, 1), ey = gh / 2 * fmin(shape, 1);
             if (talk_scale_now() != 1) {
-                double ax = gw / 2, ay = gh / 2 + ey;
+                double ax = gw / 2 + (shape <= 1.001f ? talk_anchor_x(talk_scale_now()) * ex : 0), ay = gh / 2 + ey;
                 if (sw < gw * 0.9) { px = ax + (px - ax) * hud_s; pw *= hud_s; }
                 if (sh < gh * 0.9) { py = ay + (py - ay) * hud_s; ph *= hud_s; }
             } else if (hud_scope.kind & HUD_GROUP) {
@@ -5382,12 +5405,19 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // ui2d text combines the projection and each label's position into this smaller, Y-flipped matrix.
     // A cached 16:9 projection can survive a live resize; scale the whole X row so glyph widths and
     // positions follow the widened HUD together.
-    if (shape >= 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
+    // A world label's text (wide view, MainScreen3D_00) whose projection is already the window's (a game started on the
+    // wider window: split screen's player 2, #31): its place is still the 16:9 layout's, as its plate's (world_pos below
+    // moves the plate's out by shape). The text kept it and stayed nearer the middle, out of its plate. Out by shape too.
+    bool text_wide3d = world_3d && shape > 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
         !g[1] && !g[2] && !g[4] && !g[6] && !g[8] && !g[9] && !g[12] && !g[13] &&
-        fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f) {
+        fabsf(-g[5] / g[0] - 16.0f / 9.0f * shape) < 0.002f * shape;
+    if (text_wide3d || (shape >= 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
+        !g[1] && !g[2] && !g[4] && !g[6] && !g[8] && !g[9] && !g[12] && !g[13] &&
+        fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f)) {
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
-        for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
+        if (text_wide3d) text_matrix[3] *= shape;
+        else for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
         drw.hud_cut = menu_cut;
         float lx, ly;
         hud_combined_layout_xy(text_matrix, shape, &lx, &ly);
@@ -11770,7 +11800,7 @@ static float fg_ysign(void) {
 // edge (shaders.c). Options > Co-op "Player outline" (g_settings.coop_outline: 1 when hidden, 2 always) and "Outline
 // thickness". SAVAGEWIND_COOP_OUTLINE_GPU=0: no pass, SAVAGEWIND_COOP_OUTLINE_DEBUG=1: the raw mask, magenta,
 // SAVAGEWIND_COOP_OUTLINE_TOL=<m>: the depth tolerance of "the scene is the body" (default 0.12).
-enum { OUTLINE_MAXCAPS_R = 64 };
+enum { OUTLINE_MAXCAPS_R = 96 };  // (coop/outline.inc OUTLINE_MAXCAPS)
 extern int rt_outline_caps(float *out, int *seq);  // (coop.c, outline.inc)
 extern int rt_outline_active(void);
 
@@ -11818,6 +11848,7 @@ static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend
     bool all = false;
     for (int i = 0; i < n && !all; i++) {
         const float *c = caps + i * 8;
+        if (c[7] < 0) continue;  // (your own Link's capsules: only "not cover", nothing drawn around them)
         for (int e = 0; e < 2; e++) {
             const float *p = e ? c + 4 : c;
             double cw = vp[12] * p[0] + vp[13] * p[1] + vp[14] * p[2] + vp[15];
@@ -11862,7 +11893,8 @@ static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend
     static int dbg = -1;
     if (dbg < 0) dbg = getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG") && atoi(getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG")) != 0;
     float pe[12] = {(float)b->width, (float)b->height, (float)(g_settings.coop_outline > 1 ? 2 : 1), thick,
-                    dbg ? 1.0f : 0.0f, 0.30f, 0, 0, pc[24], pc[25], pc[26], pc[27]};
+                    dbg ? 1.0f : 0.0f, 0.18f, 0, 0,  // (the see-through fill; 0.30 until 2026-12-06)
+                    pc[24], pc[25], pc[26], pc[27]};
     VkImageView ei[3] = {src, post_view(mask)};
     gp_mark(cb, "outline edge");
     post_pass_pc(cb, edge_fs, ei, 2, out, pe, sizeof pe, false);

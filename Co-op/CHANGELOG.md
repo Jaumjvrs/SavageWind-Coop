@@ -1,6 +1,67 @@
 # Savage Wind Co-op - changelog
 
-## 0.4.3 (2026-12-06)
+## 0.5.0 (2026-12-06)
+
+**Needs Savage Wind 0.7.0-beta.1.** Plays with 0.4.3 (same co-op protocol 117), but everyone should update: Steam
+joining and some fixes below need both players on 0.5.0.
+
+#### New
+- **Steam joining works (#29)**: on two real PCs the host never got Steam's request, so a guest could not join. Now
+  the guest's Steam status says whom it wants to join and the host accepts friends who ask. Tested on a real online
+  session between two PCs. Both players need 0.5.0.
+- **Stop hosting**: as host, Options > Co-op > Leave co-op no longer restarts the game; you keep playing alone and can
+  host again. Guests still restart.
+- **The world stays live behind the weapon / rune wheel (Live world in menus)**: the wheel showed a frozen picture of
+  the world; now you see the world move behind it (softened by the game's own blur). `SAVAGEWIND_COOP_LWBGWHEEL=0`:
+  the frozen picture.
+- **Lightning at the guest (#31)**: only the host's game decided where lightning strikes, so a guest with metal gear
+  was never targeted, and a guest far from the host got none. Now a strike the guest's game aims at the guest (or any
+  strike when the host is far away) happens and the host sees it too. `SAVAGEWIND_COOP_GUESTBOLT=0`: as before.
+- **Extra enemies (#54, experimental)**: a host setting in Options > Co-op > Rules (Off / 1 / 2 / 3 more, off by
+  default). Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with that many more of their kind,
+  for a harder fight with more players, near the host and near partners who are not too far from the host
+  (about 150 m). Only the host's setting counts. The extra enemies carry the same weapons as the one they copy
+  (`SAVAGEWIND_COOP_EXTRAWEAPON=0`: empty-handed).
+- **The world stays live behind the pause menu too (Live world in menus)**: the background behind the inventory and
+  menus now shows the running world (blurred, like the game's own), not a frozen picture: you see the day turn,
+  enemies coming, your partner moving. `SAVAGEWIND_COOP_LWBG=0`: the frozen picture, as before; `=2`: sharp.
+
+#### Fixed
+- **SWMM mods still crashed co-op at startup (#69)**: with SWMM 0.2.6 the setup looked for each mod's package only in
+  SWMM's `tmp` folder, which can be empty; the original `.zip` stays in SWMM's `mods` folder. The setup now also looks
+  there (for a mod with nothing in `tmp`), so no copying by hand. Thanks to @IhasPeanut.
+- **Split screen: player 2's item names floated out of their box when the camera moved (#31)** (with Wide view on):
+  the name's text and its dark box were placed differently on a game that starts on a wide window. Thanks to
+  @Buzzina-dev.
+- **The guest's game could crash in a thunderstorm**: a lightning strike the co-op code cancelled left a bad pointer
+  behind.
+- **The two players' clocks could differ by a few seconds**: the guest now corrects at half a game minute (about half a
+  real second) and counts the time the update took to arrive. `SAVAGEWIND_COOP_TIMEDRIFT=<game minutes>`.
+- **A skeleton's head "teleporting" on your partner's screen after it falls off**: both games throw the head their
+  own way for a moment; it then jumped to where the other game's head was. Now it rolls over there.
+  `SAVAGEWIND_COOP_SKULLGLIDE=0`: as before.
+- **A partner standing behind your own Link looked like a white ghost with the player outline on (#73)**: your own
+  Link no longer counts as something your partner is "hidden" behind, and the see-through fill for a partner who is
+  really hidden is fainter and in their colour (a soft blue when they have none), not white. Thanks to @kriemhild3ds.
+  `SAVAGEWIND_COOP_OUTLINE_OWNCOVER=1`: your Link hides your partner like a wall, as before.
+- **Lynels standing still and never attacking (#34)**: the co-op code pointed a Lynel at the partner, which its AI
+  can't handle, so it only looked around. Now a Lynel fights the player whose game runs it (the nearer one), like
+  Guardians. `SAVAGEWIND_COOP_LYNELAIM=0`: as before.
+- **Enemies fighting you in a big camp could freeze or drift on your partner's screen (#33)**: each game sends its
+  partner up to 16 enemies, nearest first, so nearer idle ones could push a fighting one out. Fighting enemies now go
+  first. From PR #56 by @ryanharbaoui24-svg, thank you! `SAVAGEWIND_COOP_FIGHTFIRST=0`: as before.
+- **Link missing from the inventory screen with Live world in menus on (#74)**: the menu's picture of Link is back,
+  and the world still keeps running. Thanks to @FairoxSama for the report. `SAVAGEWIND_COOP_LWMENULINK=0`: as before.
+- **A Guardian's red targeting laser could stay hanging in the air on your partner's screen (#34)**: it now goes away
+  and comes back once it points somewhere sensible. Not reproduced here (a fix from reading the code).
+  `SAVAGEWIND_COOP_BEAMODDSTOP=0`: as before.
+- **Reply choices off the screen with Dialogue text size 150 % (#73)**: in a split-screen half the answers you pick
+  in a conversation were pushed past the right edge; now the conversation fits (at most 144 %). Thanks to
+  @kriemhild3ds. `SAVAGEWIND_TALK_FIT=0`: as before.
+- **Skeletons (Stalkoblins) stuck dying (#31)**: a skeleton body could stand frozen in its "falling apart" pose for
+  minutes and ignore every hit. One stuck like that for 8 s now dies normally. `SAVAGEWIND_COOP_STALDEADWAIT=0`: as before.
+
+## 0.4.3 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.3** (co-op protocol 117; it does not connect to
 0.4.2 or older).

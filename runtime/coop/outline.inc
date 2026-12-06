@@ -10,14 +10,19 @@
 // SAVAGEWIND_COOP_OUTLINE=0: no capsules at all (the game side), SAVAGEWIND_COOP_OUTLINE_GPU=0: capsules but no pass
 // (the renderer), SAVAGEWIND_COOP_OUTLINE_DEBUG=1: the raw mask in magenta instead of the outline.
 // Dev: coop outline <0|1|2> [thickness 0-3] (sets the same options), coop outline (prints the state).
+// (2026-12-06, user: a partner standing behind your own Link got the whitish "hidden" fill, which looked like a ghost
+// in the rain) your own Link is published too, as capsules with colour -1: the mask pass does not count a pixel whose
+// scene point lies in one of them as cover (a partner behind your Link is not "hidden"). SAVAGEWIND_COOP_OUTLINE_OWNCOVER=1:
+// the old behaviour (your Link hides the partner like a wall).
 
-#define OUTLINE_MAXCAPS 64
+#define OUTLINE_MAXCAPS 96  // (also exec.c OUTLINE_MAXCAPS_R)
 #define OUTLINE_CAPS_PER_PLAYER 17
 
 typedef struct { float a[3]; float r; float b[3]; float rgb; } OutlineCap;  // (rgb: 8 bits each, r | g << 8 | b << 16, as a float)
 static struct { int seq; int n; OutlineCap c[OUTLINE_MAXCAPS]; } outline_pub;
 static int outline_logged_n = -1;
 static unsigned outline_frames;
+static int outline_owncover = -1;  // (1: your own Link hides the partner like a wall, the old way; dev: coop outline owncover 0|1)
 
 static void outline_store(const OutlineCap *c, int n) {
     if (!n && !outline_pub.n) return;
@@ -76,6 +81,47 @@ static float outline_pack_rgb(int tint) {
     return (float)v;
 }
 
+// The capsules of one figure (OUTLINE_CAPS_PER_PLAYER at most) into out, colour rgb; how many
+static int outline_actor_caps(Cpu *c, uint64_t actor, float rgb, OutlineCap *out) {
+    float pos[24][3];
+    bool have[24] = {false};
+    const char *names[24];
+    int nb = 0;
+    for (int s = 0; s < OUTLINE_CAPS_PER_PLAYER; s++) {
+        for (int e = 0; e < 2; e++) {
+            const char *nm = e ? outline_segs[s].b : outline_segs[s].a;
+            int k = 0;
+            while (k < nb && strcmp(names[k], nm)) k++;
+            if (k < nb) continue;
+            if (nb >= 24) break;
+            names[nb] = nm;
+            bool head_top = !strcmp(nm, "Head+");
+            float bm[12];
+            if (bone_matrix(c, actor, head_top ? "Head" : nm, bm) && isfinite(bm[3] + bm[7] + bm[11])) {
+                have[nb] = true;
+                pos[nb][0] = bm[3], pos[nb][1] = bm[7] + (head_top ? 0.11f : 0.0f), pos[nb][2] = bm[11];
+            }
+            nb++;
+        }
+    }
+    int got = 0;
+    for (int s = 0; s < OUTLINE_CAPS_PER_PLAYER; s++) {
+        int ia = -1, ib = -1;
+        for (int k = 0; k < nb; k++) {
+            if (!strcmp(names[k], outline_segs[s].a)) ia = k;
+            if (!strcmp(names[k], outline_segs[s].b)) ib = k;
+        }
+        if (ia < 0 || ib < 0 || !have[ia] || !have[ib]) continue;
+        OutlineCap *oc = &out[got];
+        memcpy(oc->a, pos[ia], sizeof oc->a);
+        memcpy(oc->b, pos[ib], sizeof oc->b);
+        oc->r = outline_segs[s].r + 0.025f;  // (a margin for the frame the renderer is behind)
+        oc->rgb = rgb;
+        got++;
+    }
+    return got;
+}
+
 // Game thread, once a frame (looks_frame)
 static void outline_frame(Cpu *c) {
     int mode = g_settings.coop_outline;
@@ -115,48 +161,26 @@ static void outline_frame(Cpu *c) {
         if (z < 0.3f || fabsf(x) > 1.6f || fabsf(y) > 1.6f) {
             if (z < 3.0f || fabsf(x) > 2.5f || fabsf(y) > 2.5f) continue;  // (a figure's edge may be in view; the renderer culls the rest)
         }
-        float pos[24][3];
-        bool have[24] = {false};
-        const char *names[24];
-        int nb = 0;
-        for (int s = 0; s < OUTLINE_CAPS_PER_PLAYER; s++) {
-            for (int e = 0; e < 2; e++) {
-                const char *nm = e ? outline_segs[s].b : outline_segs[s].a;
-                int k = 0;
-                while (k < nb && strcmp(names[k], nm)) k++;
-                if (k < nb) continue;
-                if (nb >= 24) break;
-                names[nb] = nm;
-                bool head_top = !strcmp(nm, "Head+");
-                float bm[12];
-                if (bone_matrix(c, ra->actor, head_top ? "Head" : nm, bm) && isfinite(bm[3] + bm[7] + bm[11])) {
-                    have[nb] = true;
-                    pos[nb][0] = bm[3], pos[nb][1] = bm[7] + (head_top ? 0.11f : 0.0f), pos[nb][2] = bm[11];
-                }
-                nb++;
-            }
-        }
         float rgb = outline_pack_rgb(looks_tint_on() ? coop_net_player_tint(ra->pid) : 0);
-        int got = 0;
-        for (int s = 0; s < OUTLINE_CAPS_PER_PLAYER; s++) {
-            int ia = -1, ib = -1;
-            for (int k = 0; k < nb; k++) {
-                if (!strcmp(names[k], outline_segs[s].a)) ia = k;
-                if (!strcmp(names[k], outline_segs[s].b)) ib = k;
-            }
-            if (ia < 0 || ib < 0 || !have[ia] || !have[ib]) continue;
-            OutlineCap *oc = &caps[n++];
-            memcpy(oc->a, pos[ia], sizeof oc->a);
-            memcpy(oc->b, pos[ib], sizeof oc->b);
-            oc->r = outline_segs[s].r + 0.025f;  // (a margin for the frame the renderer is behind)
-            oc->rgb = rgb;
-            got++;
-        }
+        int got = outline_actor_caps(c, ra->actor, rgb, caps + n);
+        n += got;
         if (got) nplayers++;
         static int logs;
         if (logs < 12 && (got < OUTLINE_CAPS_PER_PLAYER)) {
             logs++;
-            LOG("[outline] player %d: %d of %d capsules (%d bones read)\n", ra->pid, got, OUTLINE_CAPS_PER_PLAYER, nb);
+            LOG("[outline] player %d: %d of %d capsules\n", ra->pid, got, OUTLINE_CAPS_PER_PLAYER);
+        }
+    }
+    if (outline_owncover < 0) outline_owncover = getenv("SAVAGEWIND_COOP_OUTLINE_OWNCOVER") && atoi(getenv("SAVAGEWIND_COOP_OUTLINE_OWNCOVER")) != 0;
+    if (nplayers && !outline_owncover && n + OUTLINE_CAPS_PER_PLAYER <= OUTLINE_MAXCAPS) {
+        uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0;
+        uint64_t pa = in_guest(pinfo) ? LD64(pinfo + 0x60) : 0;
+        if (in_guest(pa)) {  // (your own Link: not cover, see the top)
+            int got = outline_actor_caps(c, pa, -1.0f, caps + n);
+            // (wider: hair, sleeves, shield and gear stick out of the body capsules; specks were left there,
+            // local/owncover/b_rain0.png. Only "not cover", so a margin costs nothing elsewhere)
+            for (int k = 0; k < got; k++) caps[n + k].r += 0.06f;
+            n += got;
         }
     }
     outline_store(caps, n);

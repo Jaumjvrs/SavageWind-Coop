@@ -515,22 +515,44 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     if (!$mods.Count) { return @() }
     $pkgs = @(Get-ChildItem -LiteralPath (Join-Path $storage 'tmp') -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -in '.bnp', '.7z', '.zip' })  # (#44: SWMM+ 0.2.6 "swmm-slim" packages are .zip)
-    # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
+    # (#69, 2026-12-06) SWMM 0.2.6 can leave tmp without a mod's package: the original zip it installed stays in its
+    # mods folder (mods\<file> or mods\<folder>\<file>). Used for a mod with no package in tmp (tmp's wins).
+    $modsDir = Join-Path $storage 'mods'
+    $srcPkgs = @(if (Test-Path -LiteralPath $modsDir -PathType Container) {
+        Get-ChildItem -LiteralPath $modsDir -File -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.bnp', '.7z', '.zip' } })
+    # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters); a package in
+    # mods\ is also matched by the folder it is in
+    $matchMod = {
+        param($pk, [bool]$inMods)
+        $stems = @(Get-CoopNormName (([IO.Path]::GetFileNameWithoutExtension($pk.Name) -replace '^install_', '') -replace '_[0-9a-f]{5}$', ''))
+        if ($inMods -and $pk.Directory -and $pk.Directory.FullName.TrimEnd('\') -ne $modsDir.TrimEnd('\')) { $stems += (Get-CoopNormName $pk.Directory.Name) }
+        $best = $null; $bestLen = 7
+        foreach ($stem in $stems) {
+            foreach ($m in $mods) {
+                $nn = Get-CoopNormName $m.Name
+                $k = 0
+                while ($k -lt $stem.Length -and $k -lt $nn.Length -and $stem[$k] -eq $nn[$k]) { $k++ }
+                if ($k -gt $bestLen) { $best = $m; $bestLen = $k }
+            }
+        }
+        return $best
+    }
     $byMod = @{}
     foreach ($pk in $pkgs) {
-        $stem = Get-CoopNormName (([IO.Path]::GetFileNameWithoutExtension($pk.Name) -replace '^install_', '') -replace '_[0-9a-f]{5}$', '')
-        $best = $null; $bestLen = 7
-        foreach ($m in $mods) {
-            $nn = Get-CoopNormName $m.Name
-            $k = 0
-            while ($k -lt $stem.Length -and $k -lt $nn.Length -and $stem[$k] -eq $nn[$k]) { $k++ }
-            if ($k -gt $bestLen) { $best = $m; $bestLen = $k }
-        }
+        $best = & $matchMod $pk $false
         if (!$best) { continue }
         # two packages of one mod (a standalone and an all-in-one): keep the bigger one
         if (!$byMod.ContainsKey($best.Id) -or $byMod[$best.Id].Length -lt $pk.Length) { $byMod[$best.Id] = $pk }
     }
     Write-Host "mods: converted packages in tmp: $(($pkgs | ForEach-Object { $_.Name }) -join '; ')"
+    $fromMods = @{}
+    foreach ($pk in $srcPkgs) {
+        $best = & $matchMod $pk $true
+        if (!$best -or ($byMod.ContainsKey($best.Id) -and !$fromMods.ContainsKey($best.Id))) { continue }
+        if (!$byMod.ContainsKey($best.Id) -or $byMod[$best.Id].Length -lt $pk.Length) { $byMod[$best.Id] = $pk; $fromMods[$best.Id] = $true }
+    }
+    if ($fromMods.Count) { Write-Host "mods: packages from SWMM's mods folder (none in tmp): $((@($mods | Where-Object { $fromMods.ContainsKey($_.Id) } | ForEach-Object { "$($_.Name) <- $($byMod[$_.Id].Name)" })) -join '; ')" }
     $cache = Join-Path $DataDir 'looks-cache'
     $lookArgs = @(); $worldArgs = @(); $used = @{}
     $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @()

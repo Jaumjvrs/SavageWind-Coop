@@ -537,7 +537,18 @@ static void beam_lasers_view(Cpu *c, uint64_t now) {
         }
         float d[3] = {tgt[0] - org[0], tgt[1] - org[1], tgt[2] - org[2]};
         float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (!(len > 0.2f && len < 300.0f)) continue;
+        // (2026-12-06, GitHub #34 frei-x: "the guardian's laser will remain in the air") a laser of an odd length
+        // used to keep its effect alive with its last matrix (frozen in the air); now it is stopped and comes back
+        // once the length is sane (the next frame's emit). SAVAGEWIND_COOP_BEAMODDSTOP=0: as before.
+        static int oddstop_c = -1;
+        if (!(len > 0.2f && len < 300.0f)) {
+            if (v->on && env_on("SAVAGEWIND_COOP_BEAMODDSTOP", &oddstop_c)) {
+                static unsigned said;
+                if (said++ < 20) LOG("[coop] beams: laser of Guardian %u has an odd length %.1f m: stopped (BEAMODDSTOP)\n", v->hash, len);
+                lview_stop(c, v, false);
+            }
+            continue;
+        }
         for (int k = 0; k < 3; k++) d[k] /= len;
         memcpy(v->end, tgt, 12);
         uint64_t fl = v->on ? elink_live_effect(v->h_laser) : 0, ft = v->on ? elink_live_effect(v->h_target) : 0;

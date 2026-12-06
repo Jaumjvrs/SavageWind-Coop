@@ -55,9 +55,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_LIVEWORLD, R_LWHITS, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_LIVEWORLD, R_LWHITS, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
     R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
@@ -205,6 +205,8 @@ const CoopMenuRow k_rows[] = {
      "Host: every player's game keeps running while their pause menu, map or weapon wheel is open: enemies keep moving and can hit them, so pausing is no escape in a fight. Off: menus freeze that player's world as usual."},
     {R_LWHITS, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Hits in menus",
      "Host: with Live world in menus on, an enemy's hit closes the player's menu and they take it. Off: nobody can be hurt while their menu is open."},
+    {R_EXTRA, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
+     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
     {R_PVP, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
      "Host: players can hurt each other with weapons, arrows and bombs (never down to 0 hearts)."},
     {R_EHP_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Enemy life",
@@ -227,6 +229,8 @@ const CoopMenuRow k_rows[] = {
      "Host: every player's game keeps running while their pause menu, map or weapon wheel is open: enemies keep moving and can hit them, so pausing is no escape in a fight. Off: menus freeze that player's world as usual."},
     {R_LWHITS_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Hits in menus",
      "Host: with Live world in menus on, an enemy's hit closes the player's menu and they take it. Off: nobody can be hurt while their menu is open."},
+    {R_EXTRA_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
+     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
     {R_PVP_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
      "Host: players can hurt each other with weapons, arrows and bombs (never down to 0 hearts)."},
 
@@ -410,6 +414,8 @@ bool arrow_head_row(int id) { return id == R_ARROW_HEAD || id == R_ARROW_HEAD_L;
 bool tpbuddy_row(int id) { return id == R_TPBUDDY || id == R_TPBUDDY_L; }
 bool liveworld_row(int id) { return id == R_LIVEWORLD || id == R_LIVEWORLD_L; }
 bool lwhits_row(int id) { return id == R_LWHITS || id == R_LWHITS_L; }
+bool extra_row(int id) { return id == R_EXTRA || id == R_EXTRA_L; }
+const char *const k_extra[4] = {"Off", "1 more", "2 more", "3 more"};
 const char *const k_outline[3] = {"Off", "When hidden", "Always"};
 const char *const k_outline_w[4] = {"Thin", "Normal", "Thick", "Extra thick"};
 bool outline_row(int id) { return id == R_OUTLINE || id == R_OUTLINE_L; }
@@ -528,6 +534,15 @@ bool leave_armed(void) { return std::chrono::steady_clock::now() < g_leave_armed
 // (0.1.1) Nobody has connected yet (no player's data ever arrived): Leave only stops the network and goes back to the
 // setup page (another address, Host <-> Join), with no restart: nothing was shared, so there is nothing to undo.
 // (The split-screen room does the same when player 2 never started: coop_split.cpp.) SAVAGEWIND_COOP_MENUSTOP=0: off.
+// (LEAVEKEEP, 2026-12-06: as host, Leave co-op restarted the game to the title screen; there was no way to
+// just stop hosting) The host stops the network and keeps playing in its own world (the
+// guests see the host gone, as when a host's game closes); the co-op figures go with the partners' leave paths.
+// Guests still restart (their world was the host's). SAVAGEWIND_COOP_LEAVEKEEP=0: the host restarts too.
+static bool leavekeep(void) {
+    const char *v = getenv("SAVAGEWIND_COOP_LEAVEKEEP");
+    return !(v && !strcmp(v, "0")) && coop_net_on() && coop_net_is_host() && !coop_net_split_room();
+}
+
 bool stop_only(void) {
     const char *v = getenv("SAVAGEWIND_COOP_MENUSTOP");
     if ((v && !strcmp(v, "0")) || !coop_net_on() || coop_net_split_room()) return false;
@@ -693,7 +708,7 @@ extern "C" int coop_menu_count(int id) {
     if (revive_row(id)) return COOP_REVIVE_MODES;
     if (respawn_row(id)) return COOP_RESPAWN_MODES;
     if (revive_hud_row(id) || partner_arrow_row(id) || arrow_dist_row(id)) return 3;
-    if (arrow_outline_row(id)) return 4;
+    if (arrow_outline_row(id) || extra_row(id)) return 4;
     if (arrow_head_row(id)) return 2;
     if (revive_hud_row(id) || partner_arrow_row(id)) return 3;
     if (name_size_row(id) || arrow_size_row(id) || outline_row(id)) return 3;
@@ -724,6 +739,7 @@ extern "C" int coop_menu_get(int id) {
     if (id == R_NAMES || id == R_NAMES_L) return g_settings.coop_names ? 1 : 0;
     if (id == R_PARTY || id == R_PARTY_L) return g_settings.coop_party_hud ? 1 : 0;
     if (tpbuddy_row(id)) return g_settings.coop_tpbuddy ? 1 : 0;
+    if (extra_row(id)) return g_settings.coop_extra_enemies >= 0 && g_settings.coop_extra_enemies <= 3 ? g_settings.coop_extra_enemies : 0;
     if (lwhits_row(id)) {
         int v = ehp_guest() && coop_net_lwhits() >= 0 ? coop_net_lwhits() : (g_settings.coop_lwhits ? 1 : 0);
         return v ? 1 : 0;
@@ -830,6 +846,7 @@ extern "C" void coop_menu_set(int id, int v) {
     if (tpbuddy_row(id)) g_settings.coop_tpbuddy = v ? 1 : 0;
     if (liveworld_row(id) && !ehp_guest()) g_settings.coop_liveworld = v ? 1 : 0, coop_net_set_liveworld(v != 0);
     if (lwhits_row(id) && !ehp_guest()) g_settings.coop_lwhits = v ? 1 : 0, coop_net_set_lwhits(v != 0);
+    if (extra_row(id) && v >= 0 && v <= 3) g_settings.coop_extra_enemies = v;
     if (id == R_UPNP) g_settings.coop_upnp = v ? 1 : 0;
     if ((id == R_MARKS || id == R_MARKS_L) && v >= 0 && v <= 2) g_settings.coop_sharemarks = v;
     if ((id == R_TINT || id == R_TINT_L) && v >= 0 && v < COOP_TINT_COUNT) g_settings.coop_tint = v, coop_net_set_tint(v);
@@ -888,6 +905,7 @@ extern "C" bool coop_menu_off(int id, int) {
     if (share_inv_row(id)) return ehp_guest() || (id == R_SHARE_INV && g_settings.coop_mode == COOP_MODE_JOIN);
     if (story_row(id)) return ehp_guest() || (id == R_STORY && g_settings.coop_mode == COOP_MODE_JOIN);
     if (pvp_row(id)) return ehp_guest() || (id == R_PVP && g_settings.coop_mode == COOP_MODE_JOIN);
+    if (extra_row(id)) return ehp_guest() || (id == R_EXTRA && g_settings.coop_mode == COOP_MODE_JOIN);  // (only the host's game makes them)
     if (liveworld_row(id)) return ehp_guest() || (id == R_LIVEWORLD && g_settings.coop_mode == COOP_MODE_JOIN);
     if (lwhits_row(id)) {  // (only with Live world in menus on)
         int lw = ehp_guest() && coop_net_liveworld() >= 0 ? coop_net_liveworld() : (g_settings.coop_liveworld ? 1 : 0);
@@ -998,6 +1016,9 @@ extern "C" const char *coop_menu_label(int id, int v) {
         return tr(k_arrow_outline[v >= 0 && v <= 3 ? v : 0]);
     case R_ARROW_DIST: case R_ARROW_DIST_L:
         return tr(k_arrow_dist[v >= 0 && v <= 2 ? v : 1]);
+    case R_EXTRA: case R_EXTRA_L:
+        if (ehp_guest()) return tr("(the host's)");  // (not sent to guests: only the host's game makes them)
+        return tr(k_extra[v >= 0 && v <= 3 ? v : 0]);
     case R_OUTLINE: case R_OUTLINE_L:
         return tr(k_outline[v >= 0 && v <= 2 ? v : 0]);
     case R_OUTLINE_W: case R_OUTLINE_W_L:
@@ -1077,7 +1098,7 @@ extern "C" const char *coop_menu_label(int id, int v) {
         return code;
     }
     case R_REFRESH: return tr("Refresh");
-    case R_LEAVE: return tr(stop_only() ? "Stop" : leave_armed() ? "Press A again" : "Leave");
+    case R_LEAVE: return tr(stop_only() ? "Stop" : leave_armed() ? "Press A again" : leavekeep() ? "Stop" : "Leave");
     }
     if (id >= R_PLAYER0 && id <= R_PLAYER_LAST) {
         int k = id - R_PLAYER0;
@@ -1100,7 +1121,7 @@ extern "C" const char *coop_menu_title(int id) {
         snprintf(t, sizeof t, tr("Player %d controller"), coop_split_next_player());
         return (buf() = t).c_str();
     }
-    if (id == R_LEAVE && stop_only()) return tr(coop_net_is_host() ? "Stop hosting" : "Stop joining");
+    if (id == R_LEAVE && (stop_only() || leavekeep())) return tr(coop_net_is_host() ? "Stop hosting" : "Stop joining");
     if (look_apply_row(id) && look_pending()) return tr("Apply (restarts the game)");
     if (id == R_SAVE) {
         const char *title = tr("Save profile");
@@ -1126,6 +1147,8 @@ extern "C" const char *coop_menu_desc(int id) {
                   "quarter of the window; players 3 and 4 play without sound.");
     if (id == R_LEAVE && stop_only())
         return tr("Nobody has connected yet: back to the setup page to change the address or the mode. No restart.");
+    if (id == R_LEAVE && leavekeep())
+        return tr("Ends the co-op game for everyone; you keep playing in your world. No restart.");
     if (look_row(id) && !lookapply_on())
         return tr("Link, or the look your SWMM mods give Link (e.g. Linkle). The others see it if they have the same mods. Applies at the next start.");
     if (look_apply_row(id)) {
@@ -1417,6 +1440,12 @@ extern "C" int coop_menu_press(int id) {
             return COOP_PRESS_REDRAW;
         }
         g_leave_armed = {};
+        if (leavekeep()) {
+            fprintf(stderr, "[coop] menu: stopped hosting, the game goes on (LEAVEKEEP)\n");
+            coop_net_stop();
+            settings_save();
+            return COOP_PRESS_SETUP;
+        }
         fprintf(stderr, "[coop] menu: leaving co-op, the game starts again\n");
         coop_net_stop();
         settings_save();
@@ -1799,6 +1828,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         row2(R_STORY, R_STORY_L);
         row2(R_LIVEWORLD, R_LIVEWORLD_L);
         row2(R_LWHITS, R_LWHITS_L);
+        row2(R_EXTRA, R_EXTRA_L);
         row2(R_PVP, R_PVP_L);
         break;
     case CT_VOICE:
@@ -1874,6 +1904,12 @@ extern "C" int coop_menu_dev_press(const char *which) {
         g_settings.coop_mode = COOP_MODE_JOIN;
         g_settings.coop_port = atoi(colon + 1);
         snprintf(g_settings.coop_host, sizeof g_settings.coop_host, "%s", h);
+        return coop_menu_press(R_START);
+    }
+    // (LEAVEKEEP test) "host=<port>": Mode Host on that port, then Start
+    if (!strncmp(which, "host=", 5)) {
+        g_settings.coop_mode = COOP_MODE_HOST;
+        g_settings.coop_port = atoi(which + 5);
         return coop_menu_press(R_START);
     }
     return COOP_PRESS_NONE;

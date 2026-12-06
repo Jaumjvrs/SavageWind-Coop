@@ -13,6 +13,43 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "lwhurt", "done");
         return;
     }
+    if (argc >= 2 && !strcmp(argv[1], "lwlayers")) {  // (dev, LWBGWHEEL) each render layer's "drawn" bit (+0x90 bit 0)
+        uint64_t p = LD64(A_LW_LAYER_LIST), o = in_guest(p) ? LD64(p) : 0;
+        uint32_t n = in_guest(o) ? LD32(o + 0x40) : 0;
+        uint64_t arr = in_guest(o) ? LD64(o + 0x48) : 0;
+        char s[160];
+        int k = 0;
+        for (uint32_t i = 0; i < n && i < 32 && in_guest(arr) && k < (int)sizeof s - 4; i++) {
+            uint64_t l = LD64(arr + 8ull * i);
+            k += snprintf(s + k, sizeof s - k, "%c", !in_guest(l) ? '-' : (LD16(l + 0x90) & 1) ? '1' : '0');
+        }
+        s[k] = 0;
+        LOG("[coop] liveworld: render layers (%u): %s (pause %x)\n", n, s, g_site.pause_state ? LD32(g_site.pause_state) : 0);
+        control_field_str(r, "layers", s);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "lwwl")) {  // (dev, LWBGWHEEL) layers turned on behind the wheel (bit i: layer i)
+        lw_wheel_layers = (uint32_t)strtoul(argv[2], NULL, 0);
+        control_field_int(r, "lwwl", (int)lw_wheel_layers);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "lwcap")) {  // (dev, LWBGWHEEL) scan: log screens with a capture pane (wheel
+        if (!strcmp(argv[2], "scan")) lw_wheel_scan = 1;  // open); <slot>: re-arm that screen's capture every frame
+        else lw_wheel_cap = atoi(argv[2]);
+        control_field_int(r, "lwcap", lw_wheel_cap);
+        return;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "lwhide")) {  // (dev, LWBGWHEEL) hide pane <name> of screen <slot> behind the wheel
+        lw_wheel_hide_slot = (uint32_t)atoi(argv[2]);
+        snprintf(lw_wheel_hide_name, sizeof lw_wheel_hide_name, "%s", argv[3]);
+        control_field_int(r, "lwhide", (int)lw_wheel_hide_slot);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "lwml")) {  // (dev, #74) which pause flags the menu's Link gets back
+        lw_ml_mask = (uint32_t)strtoul(argv[2], NULL, 0);
+        control_field_int(r, "lwml", (int)lw_ml_mask);
+        return;
+    }
     if (argc >= 3 && !strcmp(argv[1], "menu")) {
         extern void menu_open_page(int id);
         extern void menu_test_close(void);
@@ -196,8 +233,8 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if (argc == 5 && !strcmp(argv[1], "lightning")) {
-        if (!coop_net_is_host() || !lightning_shock_orig) {
-            control_fail(r, "Native co-op lightning is unavailable or this game is not the host");
+        if (!coop_net_on() || !lightning_shock_orig) {  // (GUESTBOLT: a guest too)
+            control_fail(r, "Native co-op lightning is unavailable or co-op is off");
             return;
         }
         CoopLightning strike = {.at_ns = 1, .area = 1};
@@ -365,6 +402,11 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         if (!in_guest(a) || !n || n > sizeof watch.prev) { control_fail(r, "Bad address or length (max 0x400)"); return; }
         watch.len = 0, watch.addr = a, watch.lines = 0, watch.fresh = 1, watch.len = n;
         control_field_str(r, "state", "on (see the log: [coop] watch ...)");
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "outline") && !strcmp(argv[2], "owncover")) {  // coop outline owncover 0|1 (dev)
+        outline_owncover = atoi(argv[3]) != 0;
+        control_field_int(r, "owncover", outline_owncover);
         return;
     }
     if (argc >= 2 && argc <= 4 && !strcmp(argv[1], "outline")) {  // coop outline [<0|1|2> [thickness 0-3]] (dev: the Options > Co-op settings)

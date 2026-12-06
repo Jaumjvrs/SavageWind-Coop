@@ -6,7 +6,19 @@
 // SAVAGEWIND_COOP_TIME=0 turns this off.
 float test_warp_hour(bool *held);       // runtime/services/test_warp.c
 void test_warp_set_hour(float hour);
-#define TIME_DRIFT 0.25f
+// (TIMETIGHT, 2026-12-06: in play the two clocks differed by a few seconds) was 0.25 h (15 game minutes = 15 real
+// seconds): every menu or pop-up that stops one player's clock left the two apart until 15 minutes had piled up. Now
+// half a game minute, and the host's hour is moved on by the packet's age (1 game hour = 60 real seconds).
+// SAVAGEWIND_COOP_TIMEDRIFT=<game minutes> (0.25 h before: 15).
+static float time_drift_h(void) {
+    static float d = -1.0f;
+    if (d < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_TIMEDRIFT");
+        float m = e && *e ? (float)atof(e) : 0.5f;
+        d = (m > 0.05f && m < 120.0f ? m : 0.5f) / 60.0f;
+    }
+    return d;
+}
 // (2026-12-02, RESTFIX) rest.inc sets this while a rest scene (Demo007_*) runs here and a few seconds after: the
 // guest's clock is not pulled back to the host's then, so rest.inc sees the rest's clock jump and can open the vote
 // (a guest's own rest never opened one in the 12-01 session: the 2 s pull-back could undo the jump first).
@@ -23,9 +35,10 @@ static void time_frame(void) {
     float theirs;
     double age;
     if (!coop_net_remote_hour(&theirs, &age) || age > 2.0) return;
+    theirs = fmodf(theirs + (float)age / 60.0f, 24.0f);  // (the host's clock ran on since its packet)
     float d = fabsf(theirs - hour);
     if (d > 12.0f) d = 24.0f - d;
-    if (d <= TIME_DRIFT) return;
+    if (d <= time_drift_h()) return;
     test_warp_set_hour(theirs);
     LOG("[coop] time: %.2f -> %.2f (the host's clock)\n", hour, theirs);
 }

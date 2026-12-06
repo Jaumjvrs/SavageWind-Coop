@@ -516,6 +516,65 @@ static void pump_locked(void) {
     in_pump = false;
 }
 
+// (JOINRP, 2026-12-06, first real two-PC tests: the guest sent for minutes and Steam refused with result 25 (queue
+// full), while the host never logged a session request, with and without the helper: Steam's session-request callback
+// did not reach the host.) A handshake that needs no callback: the guest's rich presence says "join:<host id>"; the
+// host looks through its friends every 2 s and accepts (AcceptSessionWithUser) the session of a friend who says so.
+// The guest accepts the host's side too. Logs say whether the host saw the request and whether a session was pending.
+static bool hosting_now, in_session;
+static char join_rp[40];
+static uint64_t join_seen[8];
+static bool join_ok[8];
+static void join_handshake_locked(void) {
+    static uint64_t next_ns, asked_ns;
+    uint64_t t = plat_now_ns();
+    if (t < next_ns) return;
+    next_ns = t + 2000000000ull;
+    if (!friends_if || !msgs_if || !api.accept) return;
+    if (!hosting_now) {
+        if (!peer_id[1]) return;  // (a guest: its host is peer #1 once it sends; the helper process has no session flag)
+        char want[40];
+        snprintf(want, sizeof want, "join:%llu", (unsigned long long)peer_id[1]);
+        if (strcmp(want, join_rp) && api.set_rp) {
+            api.set_rp(friends_if, "swcoop", want);
+            api.set_rp(friends_if, "status", "Joining a Savage Wind co-op game");
+            snprintf(join_rp, sizeof join_rp, "%s", want);
+            SLOG("[coop] steam: rich presence set (joining steam peer #1)\n");
+        }
+        SteamNetIdentity who;
+        identity_of(peer_id[1], &who);
+        api.accept(msgs_if, &who);
+        return;
+    }
+    if (!user_if || !api.steam_id || !api.friend_count || !api.friend_at || !api.friend_rp) return;
+    char want[40];
+    snprintf(want, sizeof want, "join:%llu", (unsigned long long)api.steam_id(user_if));
+    bool ask = !asked_ns || t - asked_ns > 10000000000ull;
+    if (ask) asked_ns = t;
+    int n = api.friend_count(friends_if, FRIEND_FLAG_IMMEDIATE);
+    for (int i = 0; i < n; i++) {
+        uint64_t id = api.friend_at(friends_if, i, FRIEND_FLAG_IMMEDIATE);
+        if (!id_plausible(id)) continue;
+        if (ask && api.friend_req) api.friend_req(friends_if, id);
+        const char *v = api.friend_rp(friends_if, id, "swcoop");
+        if (!v || strcmp(v, want)) continue;
+        SteamNetIdentity who;
+        identity_of(id, &who);
+        bool ok = api.accept(msgs_if, &who);
+        int s = 0;
+        while (s < 8 && join_seen[s] && join_seen[s] != id) s++;
+        if (s == 8) continue;
+        bool first = !join_seen[s];
+        if (first || (ok && !join_ok[s])) {
+            join_seen[s] = id;
+            join_ok[s] = join_ok[s] || ok;
+            uint32_t a = addr_of_locked(id);
+            SLOG("[coop] steam: steam peer #%u asks to join us (its rich presence): session %s\n", a & 0xFFu,
+                ok ? "accepted" : "not pending (its messages have not reached us yet)");
+        }
+    }
+}
+
 static void be_poll(void) {
     pthread_mutex_lock(&mx);
     if (!ready) {
@@ -523,6 +582,7 @@ static void be_poll(void) {
         return;
     }
     pump_locked();
+    join_handshake_locked();
     if (utils_if && api.relay_status) {
         static uint64_t next_ns;
         uint64_t t = plat_now_ns();
@@ -553,6 +613,8 @@ static void be_poll(void) {
 
 static void be_set_hosting(bool on) {
     pthread_mutex_lock(&mx);
+    hosting_now = on;
+    if (!on) memset(join_seen, 0, sizeof join_seen), memset(join_ok, 0, sizeof join_ok), join_rp[0] = 0;
     if (ready && friends_if && api.set_rp) {
         if (on) {
             api.set_rp(friends_if, "swcoop", "host");
@@ -571,7 +633,6 @@ static void be_set_hosting(bool on) {
 // (2026-12-04, user: still shown in Spacewar after stopping hosting, until the game quit) Stopping shut Steam down,
 // but the co-op setup page (Steam mode) initialises it again for its host list. Now: no session and the list not
 // asked for 20 s: shut down again.
-static bool in_session;
 static uint64_t list_ns;
 static void be_session_begin(void) {
     pthread_mutex_lock(&mx);

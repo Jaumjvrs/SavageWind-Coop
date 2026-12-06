@@ -15,8 +15,8 @@ is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.4.3 uses protocol 117 and will not
-   join a 0.4.2 or older room, so ask your friend to update too).
+1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.0 uses protocol 117, so
+   it still plays with 0.4.3, but not with 0.4.2 or older: ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -62,8 +62,8 @@ The host's PC must be reachable from the internet on **UDP port 47000** (only th
 
 ### Steam connection (optional, no router port)
 
-**Experimental, not working yet (0.4.0):** in our first test between two PCs the guest saw the host but the
-connection never opened. Try it if you like and send your logs, but play with Direct (IP and port).
+**Experimental (works since 0.5.0):** tested on two real PCs (both players need 0.5.0). If it doesn't connect for
+you, play with Direct (IP and port) and send us both players' logs.
 
 If the port above won't open, you can connect through Steam's network instead: Options > Co-op > Play > Online >
 **Connection: Steam**.
@@ -133,9 +133,13 @@ Each player plays their own copy of the game; the mod keeps the important parts 
 - **Player damage** (Options > Co-op, host's choice): **On**, players can hurt each other with weapons, arrows and
   bombs (never down to 0 hearts); **Off**, they can't.
 - **Live world in menus** (Options > Co-op > **Rules** tab, host's choice for everyone, **Off** by default): **On**, your
-  game keeps running while your pause menu, map or weapon wheel is open, so enemies keep moving and can hit you; if
+  game keeps running while your pause menu, map or weapon wheel is open (the world keeps moving behind the pause menu
+  and the weapon / rune wheel), so enemies keep moving and can hit you; if
   an enemy hits you, the menu closes and you take the hit. **Hits in menus** (host's choice, **On** by default):
   **Off**, nobody can be hurt while their menu is open. Other screens (saving, loading, item and story pop-ups) still pause.
+- **Extra enemies** (Options > Co-op > **Rules** tab, host's choice, **Off** by default, experimental): **1 / 2 / 3
+  more** adds that many more Bokoblins, Moblins, Lizalfos, Chuchus or Keese next to each one near the players, with
+  the same weapons, for harder fights with more players. Bosses and big enemies are not multiplied.
 - **Lynels:** the Ploymus Mountain Lynel and the Coliseum Ruins Lynel are the same Lynel for everyone (at the
   Coliseum, the host's Lynel is used). Wild horses are each player's own; the horse you ride is shown to the others.
 - **HUD scaling** (Options > Co-op > **Player** tab, or pause menu > System > Options > **Gameplay**; each player

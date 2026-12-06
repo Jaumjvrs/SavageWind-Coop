@@ -135,6 +135,35 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
                 actor_dist(e->actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), q));
             snprintf(e->own_log_as, sizeof e->own_log_as, "%s", o->as);
         }
+        // (STALDEADWAIT, #31 Buzzina-dev's player 2 log, 2026-12-05) A Stal body passes through DeadCheckWait on its
+        // way to Die (or back to Walk while its skull lives) within about a second in our logs; there it ignores
+        // hits. Two night bodies that re-formed (Unite) after a skull swap stood in it for 60+ s, even after their
+        // skull died, and neither player could kill them. A body we run that stays in it STALDEADWAIT_NS is killed
+        // the game's way (run-time: removed, as STALHEADKILL does). SAVAGEWIND_COOP_STALDEADWAIT=0: off.
+#define STALDEADWAIT_NS 8000000000ull
+        static int deadwait_c = -1;
+        if (e->mine && stal_body_name(e->name) && !strcmp(o->as, "DeadCheckWait") &&
+            env_on("SAVAGEWIND_COOP_STALDEADWAIT", &deadwait_c)) {
+            uint64_t tnow = plat_now_ns();
+            if (!e->deadwait_ns) e->deadwait_ns = tnow;
+            else if (tnow - e->deadwait_ns > STALDEADWAIT_NS && enemy_alive(e)) {
+                LOG("[coop] enemy %s %u: stuck in DeadCheckWait for %.0f s: %s (STALDEADWAIT)\n", e->name, e->hash,
+                    (tnow - e->deadwait_ns) / 1e9, e->spawned ? "removed (run-time)" : "it dies the game's way");
+                e->deadwait_ns = 0;
+                if (e->spawned) {
+                    enemy_ai(e, true);
+                    despawn_now(c, e->actor, ACTOR_DELETE_REASON);
+                    e->actor = 0, e->following = false, e->last = 0, e->dead = true;
+                } else {
+                    enemy_ai(e, true);
+                    e->stalkill_ns = tnow;
+                    ST32(e->actor + ENEMY_LIFE, 0);
+                    e->last = 0;
+                }
+            }
+        } else if (strcmp(o->as, "DeadCheckWait")) {
+            e->deadwait_ns = 0;
+        }
     }
 }
 
@@ -205,6 +234,113 @@ static void wildlife_guest_population(Cpu *c, const float me[3], const float hos
         }
     }
 }
+// (EXTRAENEMIES, 2026-12-05, GitHub #54 idea "enemy spawn multiplier", for balance with more players) The host's
+// game makes N extra copies (SAVAGEWIND_COOP_EXTRAENEMIES=1..3, 0/unset: off) of each common placed enemy it loads
+// alive in the overworld (Bokoblins, Moblins, Lizalfos, Chuchus, Keese), 2-3 m around it. They are run-time enemies:
+// spawned_seen attaches them and the partners get copies as for any run-time enemy, so no protocol change. Made once
+// per loaded actor (extra_for): a reload of the area makes them again while the placed one is alive; a placed enemy
+// that died stays dead (its kill flag), so no new extras. Near a player, within EXTRAENEMY_HOST_R of the host.
+// (2026-12-06) The host's Options > Co-op > Rules "Extra enemies" (g_settings.coop_extra_enemies); the env overrides it.
+static int extraenemies_n(void) {
+    const char *e = getenv("SAVAGEWIND_COOP_EXTRAENEMIES");
+    int n = e && *e ? atoi(e) : g_settings.coop_extra_enemies;
+    return n < 0 ? 0 : n > 3 ? 3 : n;
+}
+static bool extraenemy_kind(const char *n) {
+    static const char *const k[] = {"Enemy_Bokoblin", "Enemy_Moblin", "Enemy_Lizalfos", "Enemy_Chuchu", "Enemy_Keese"};
+    if (strstr(n, "Boss") || strstr(n, "Dark") || strstr(n, "Guard")) return false;
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
+        if (!strncmp(n, k[i], strlen(k[i]))) return true;
+    return false;
+}
+#define EXTRAENEMY_R 80.0f  // (only placed enemies this close to a player get extras)
+// (2026-12-06) also near a partner (their avatar), while the enemy is within EXTRAENEMY_HOST_R of the host: farther,
+// the host's game refused to make them (probe 2026-12-05, ~250 m). SAVAGEWIND_COOP_EXTRANEARGUEST=0: near the host only.
+#define EXTRAENEMY_HOST_R 150.0f
+static bool extraenemy_near(uint64_t actor, const float *me, float *p) {
+    float d = actor_dist(actor, me, p);
+    if (d <= EXTRAENEMY_R) return true;
+    static int nearguest_c = -1;
+    if (d > EXTRAENEMY_HOST_R || !env_on("SAVAGEWIND_COOP_EXTRANEARGUEST", &nearguest_c)) return false;
+    for (int t = 0; t < rav_n; t++) {
+        const struct RemoteAv *ra = &rav[t];
+        if (!ra->actor || !ra->fresh || !(ra->rs.flags & COOP_FLAG_IN_WORLD) || ra->rs.area != enemy_area) continue;
+        const float *am = (const float *)(uintptr_t)(ra->actor + ACTOR_MTX);
+        float av[3] = {am[3], am[7], am[11]}, q[3];
+        if (actor_dist(actor, av, q) <= EXTRAENEMY_R) return true;
+    }
+    return false;
+}
+// (EXTRAWEAPON, 2026-12-06: probe_extraweap.sh showed extras empty-handed; the game makes a placed enemy's weapons
+// from its map EquipItem params, a run-time copy has none) 0.5 s after an extra is made, it gets what the placed one
+// holds in slots 0-1 (enemyweapon.inc ew_give, the game's own create + equip); WEAPONSYNC then shows them in the
+// partners' games (run-time enemies of these kinds included there). SAVAGEWIND_COOP_EXTRAWEAPON=0: empty-handed.
+static uint64_t ew_weapon(uint64_t a, int k, char *name, size_t cap);
+static bool ew_give(Cpu *c, uint64_t a, int k, const char *name);
+static bool extraweapon_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_EXTRAWEAPON", &c);
+}
+static struct { uint64_t extra, src; uint64_t at_ns; } xw_pend[24];
+static void extraweapon_frame(Cpu *c, uint64_t now) {
+    for (int i = 0; i < 24; i++) {
+        if (!xw_pend[i].extra || now < xw_pend[i].at_ns) continue;
+        uint64_t x = xw_pend[i].extra, src = xw_pend[i].src;
+        xw_pend[i].extra = 0;
+        bool src_ok = false, x_ok = false;
+        for (int j = 0; j < enemy_count; j++) {  // (both still loaded and alive)
+            if (enemies[j].actor == src && enemy_alive(&enemies[j])) src_ok = true;
+            if (enemies[j].actor == x && enemy_alive(&enemies[j])) x_ok = true;
+        }
+        if (!src_ok || !x_ok) continue;
+        for (int k = 0; k < 2; k++) {
+            char w[32], have[32];
+            if (!ew_weapon(src, k, w, sizeof w) || ew_weapon(x, k, have, sizeof have)) continue;
+            bool ok = ew_give(c, x, k, w);
+            LOG("[coop] extra enemies: copy %llx slot %d: %s %s (EXTRAWEAPON)\n", (unsigned long long)x, k, w,
+                ok ? "given, as the placed one holds" : "NOT given");
+        }
+    }
+}
+static void extraenemies_frame(Cpu *c, uint64_t now) {
+    int n = extraenemies_n();
+    if (n && coop_net_on() && coop_net_is_host() && local_in_world() && !spawn_hold() && extraweapon_on())
+        extraweapon_frame(c, now);
+    static uint64_t next_ns;
+    if (!n || now < next_ns || !coop_net_on() || !coop_net_is_host() || !local_in_world() || event_running()) return;
+    next_ns = now + 300000000ull;
+    char area[96];
+    local_area(area, sizeof area);
+    if (strcmp(area, "MainField")) return;
+    uint64_t pi = player_info_ptr();
+    if (!pi) return;
+    const float *me = (const float *)(uintptr_t)(pi + 0x88);
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *e = &enemies[i];
+        if (e->spawned || e->animal || !e->actor || e->extra_for == e->actor || !extraenemy_kind(e->name) ||
+            !enemy_alive(e) || (int32_t)LD32(e->actor + ENEMY_LIFE) <= 0)
+            continue;
+        float p[3];
+        if (!extraenemy_near(e->actor, me, p)) continue;  // (probe: ~250 m away the game refused them)
+        int made = 0;
+        for (int j = 0; j < n; j++) {
+            float a = (float)(e->hash % 360u) * 0.01745f + (float)j * 6.2832f / (float)n;
+            float at[3] = {p[0] + 2.5f * sinf(a), p[1] + 0.5f, p[2] + 2.5f * cosf(a)};
+            uint64_t x = spawn_now(c, e->name, at);
+            if (!x) continue;
+            made++;
+            for (int q = 0; q < 24; q++)
+                if (!xw_pend[q].extra) { xw_pend[q].extra = x, xw_pend[q].src = e->actor, xw_pend[q].at_ns = now + 500000000ull; break; }
+        }
+        if (made) e->extra_for = e->actor;
+        else next_ns = now + 5000000000ull;  // (refused: try again later)
+        LOG("[coop] extra enemies: %d of %d copies of %s %u made at %.1f %.1f %.1f (EXTRAENEMIES)\n", made, n, e->name,
+            e->hash, p[0], p[1], p[2]);
+        enemy_scan_ns = 0;  // (attach them as our run-time enemies at once)
+        return;  // (one enemy per turn)
+    }
+}
+
 static void spawned_frame(Cpu *c, uint64_t now) {
     static uint64_t next_ns;
     static int name_turn;
@@ -668,6 +804,7 @@ static void enemies_frame(Cpu *c) {
         walk_actors(c, enemy_name, enemy_seen, NULL);
     }
     spawned_frame(c, now);
+    extraenemies_frame(c, now);
     our_blade_frame();  // (STALSKULLHIT)
     bool elem = elemfoe_on() && local_in_world();
     unsigned elem_dev = elem ? elemfoe_dev.kind : 0;
@@ -1451,7 +1588,17 @@ static void enemies_frame(Cpu *c) {
         if (enemies[i].actor && !sent[i]) {
             float p[3];
             // Keep short status changes in the snapshot even on an enemy the other side runs.
-            dist[i] = actor_dist(enemies[i].actor, me, p) - (enemies[i].elem_native ? 200000.0f : 0.0f) +
+            // (FIGHTFIRST, from PR #56 by ryanharbaoui24-svg, issue #33) An enemy we run that is fighting goes before
+            // idle ones: in a big camp the nearer idle ones could push it out of the 16 slots, and its copy in the
+            // partner's game then stood still or drifted. Fighting: a battle AS here (threat check, either side) or
+            // the host's BATTLE_HOLD time. SAVAGEWIND_COOP_FIGHTFIRST=0: by distance only, as before.
+            static int fightfirst_c = -1;
+            const struct Enemy *fe = &enemies[i];
+            bool in_fight = fe->mine && ((fe->fight_ns && now - fe->fight_ns < FIGHT_NS) ||
+                                         (fe->tgt_battle_ns && now - fe->tgt_battle_ns < FIGHT_NS)) &&
+                            env_on("SAVAGEWIND_COOP_FIGHTFIRST", &fightfirst_c);
+            dist[i] = actor_dist(enemies[i].actor, me, p) - (enemies[i].elem_native ? 200000.0f : 0.0f) -
+                      (in_fight ? 50000.0f : 0.0f) +
                       (enemies[i].mine ? 0.0f : 100000.0f) +
                       (enemies[i].animal ? 1000.0f : 0.0f);  // (animals after the enemies)
             int k = n++;  // insertion sort by distance (a few dozen at most)

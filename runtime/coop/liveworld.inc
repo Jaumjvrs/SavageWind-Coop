@@ -68,6 +68,184 @@ static void lw_call(Cpu *c, uint64_t addr) {
     guest_call(c, addr);
     *c = saved;
 }
+// (2026-12-05, GitHub #74 FairoxSama: Link was missing from the inventory screen with the world live) exitWorldPause
+// also clears the byte +0x163 (0x7001519720) and the flags 0x7f at +0x168 (0x70015195e0) of the object at
+// *0x7001d66dd0; enterWorldPause sets them. Probes (local/probe_lwkeep.sh, local/probe_lwml.sh, plateau): putting
+// back the byte +0x163 alone each live frame shows the menu's Link again and Link still falls with the menu open
+// (the world stays live); +0x168 bit 0x02 froze Link in the air, the other bits did nothing visible. The game's own
+// exitWorldPause clears the byte again when the menu closes. Only with the pause menu (bit 0x02; the weapon wheel
+// shows no Link). SAVAGEWIND_COOP_LWMENULINK=0: off; dev `coop lwml <mask>` (bits 0-6: +0x168, 0x100: +0x163).
+#define A_LW_MENULINK_OBJ 0x7001d66dd0ull
+static volatile uint32_t lw_ml_mask = 0x100u;  // (bits 0-6: +0x168 flags; 0x100: the byte +0x163; dev `coop lwml`)
+static void lw_menu_link(uint32_t act) {
+    static int on_c = -1;
+    if (!(act & 0x02u) || !env_on("SAVAGEWIND_COOP_LWMENULINK", &on_c)) return;
+    uint64_t o = LD64(LD64(A_LW_MENULINK_OBJ));
+    if (!in_guest(o)) return;
+    uint32_t m = lw_ml_mask;
+    *(uint16_t *)(uintptr_t)(o + 0x168) |= (uint16_t)(m & 0x7fu);
+    if (m & 0x100u) ST8(o + 0x163, 1);
+}
+// (2026-12-06, #74 idea, LWBG; default mode 1, SAVAGEWIND_COOP_LWBG=0 off, =2 sharp, =3 layer only) the world live
+// BEHIND the pause menu. Research (read in the code): the pause-menu UI calc 0x7000e68168 turns
+// the main 3D layer off once per open with 0x7000e89490(layer 1, 0) (bit 0 of layer+0x90; the close path calls it
+// with 1), so the world is not drawn at all (draws/s 285k -> 67k, local/probe_menudraws.sh); and the background is a
+// one-time copy: PauseMenuBG_00's CapturePane N_Capture_00 (+0xdb = capture once more) shown by P_Capture_00.
+// Each live frame with the pause menu: 0x7000e89490(1, 1) (nothing if already on), then mode 1: +0xdb = 1 (the
+// blurred copy re-taken every frame), mode 2: P_Capture_00 hidden (the sharp world), mode 3: the layer only.
+// Earlier tries without the layer (2026-12-06 night): black. On leaving live with a pause still on: layer off again.
+// Probe (local/probe_lwbg.sh, LWBGMODE=1 and 2): draws/s stay ~250k with the menu open; the background went from noon
+// to night with the clock and showed Link's fall (local/lwbg1, lwbg2); menu Link looked right; 0 FATAL. Not checked:
+// the map screen, the album, a real fight behind the menu.
+#define A_LW_LAYER_SET 0x7000e89490ull
+#define A_LW_BG_CAPTURE_PANE 0x7000e313f4ull
+#define A_LW_FIND_PANE 0x7000f6f800ull
+static bool lw_layer_forced;
+static int lw_bg_mode(void) {
+    static int m = -1;
+    if (m < 0) m = getenv("SAVAGEWIND_COOP_LWBG") && *getenv("SAVAGEWIND_COOP_LWBG") ? atoi(getenv("SAVAGEWIND_COOP_LWBG")) : 1;
+    return m;
+}
+#define A_LW_LAYER_LIST 0x7001d6b0b8ull  // (-> object: +0x40 layer count, +0x48 layer array; layer +0x90 bit 0: drawn)
+static volatile uint32_t lw_wheel_layers;  // (dev `coop lwwl <mask>`: layers turned on behind the wheel)
+static volatile int lw_wheel_scan, lw_wheel_cap = -1;
+static char lw_wheel_hide_name[40];
+static volatile uint32_t lw_wheel_hide_slot;  // (dev `coop lwcap scan|<slot>|-1`: find / re-arm a capture pane)
+static void lw_layer_n(Cpu *c, int n, int on) {
+    Cpu saved = *c;
+    c->x[0] = (uint64_t)n, c->x[1] = (uint64_t)on;
+    guest_call(c, A_LW_LAYER_SET);
+    *c = saved;
+}
+static void lw_layer(Cpu *c, int on) { lw_layer_n(c, 1, on); }
+// (LWBGWHEEL, 2026-12-06, an online play test: the world ran (log) but the screen stood still behind the weapon
+// wheel, unlike the pause menu.)
+// SOLVED (2026-12-06 evening, live probes): the wheel turns render layer 1 off (as the pause
+// menu) and its own screen (screen manager slot 45, LW_WHEEL_SCREEN: the one with N_CaptureBG_00/01) shows a one-time
+// copy of the world in its picture P_Capture_00 (+0x58 0x81). Hiding that picture with the layer on shows the live world,
+// still softened by the game's own wheel blur: the clock stepped 12 -> 15 -> 18 -> 21 with the wheel held open turned the
+// picture from noon to sunset to night (changes 18 / 31 / 63; with the picture shown: 0.0-0.1). Wrong leads on the way:
+// the PauseMenuBG screen (slot 0x1d) capture and P_Capture_01, other screens' capture panes, the per-frame pause calls
+// 0x7001597ff0 / 0x70015089b0 (sound / effect parameters). The picture is shown again when the menu closes.
+// SAVAGEWIND_COOP_LWBGWHEEL=0: off.
+#define LW_WHEEL_SCREEN 45u
+static bool lw_bg_wheel(void) {
+    const char *e = getenv("SAVAGEWIND_COOP_LWBGWHEEL");
+    return !(e && *e && atoi(e) == 0);
+}
+static uint64_t lw_hidden_pane;  // (the P_Capture_00 we hid: shown again on close)
+static void lw_bg_frame(Cpu *c, uint32_t act) {
+    int mode = lw_bg_mode();
+    bool wheel = (act & 0x04u) && !(act & 0x02u);
+    if (wheel && lw_wheel_layers)
+        for (int i = 0; i < 32; i++)
+            if (lw_wheel_layers & (1u << i)) lw_layer_n(c, i, 1);
+    if (wheel && (lw_wheel_scan || lw_wheel_cap >= 0) && g_site.screen_mgr) {  // (dev RE: the wheel's capture pane)
+        uint64_t mgr = LD64(g_site.screen_mgr);
+        uint32_t n = in_guest(mgr) ? LD32(mgr + 0x28) : 0;
+        uint64_t screens = in_guest(mgr) ? LD64(mgr + 0x30) : 0;
+        for (uint32_t i = 0; i < n && i < 256 && in_guest(screens); i++) {
+            if (!lw_wheel_scan && (int)i != lw_wheel_cap) continue;
+            uint64_t scr = LD64(screens + 8ull * i);
+            if (!in_guest(scr)) continue;
+            Cpu saved = *c;
+            c->x[0] = scr;
+            guest_call(c, A_LW_BG_CAPTURE_PANE);
+            uint64_t pane = c->x[0];
+            *c = saved;
+            if (!in_guest(pane)) continue;
+            if (lw_wheel_scan)
+                LOG("[coop] liveworld: screen %u (%llx) has a capture pane %llx: +58 %x +db %u +dc %u\n", i,
+                    (unsigned long long)scr, (unsigned long long)pane, LD8(pane + 0x58), LD8(pane + 0xdb), LD8(pane + 0xdc));
+            else ST8(pane + 0xdb, 1);
+        }
+        if (lw_wheel_scan) {  // (every screen: the panes that can show a captured picture)
+            static const char *names[] = {"N_CaptureBlur_00", "N_Capture_00", "N_CaptureBG_00", "N_CaptureBG_01",
+                                          "P_Capture_00", "P_Capture_01", "P_GameCapture_00", "P_BG_00"};
+            for (uint32_t i = 0; i < n && i < 256 && in_guest(screens); i++) {
+                uint64_t scr = LD64(screens + 8ull * i);
+                if (!in_guest(scr)) continue;
+                for (unsigned k = 0; k < sizeof names / sizeof *names; k++) {
+                    Cpu saved = *c;
+                    c->x[0] = scr, c->x[1] = (uintptr_t)names[k], c->x[2] = 0;
+                    guest_call(c, A_LW_FIND_PANE);
+                    uint64_t p = c->x[0];
+                    *c = saved;
+                    if (in_guest(p))
+                        LOG("[coop] liveworld: screen %u pane %s %llx +58 %x alpha %u\n", i, names[k],
+                            (unsigned long long)p, LD8(p + 0x58), LD8(p + 0x59));
+                }
+            }
+        }
+        lw_wheel_scan = 0;
+    }
+    if (wheel && lw_wheel_hide_name[0] && g_site.screen_mgr) {  // (dev `coop lwhide <slot> <pane>`: hide it)
+        uint64_t mgr = LD64(g_site.screen_mgr);
+        uint64_t screens = in_guest(mgr) ? LD64(mgr + 0x30) : 0;
+        uint64_t scr = in_guest(mgr) && lw_wheel_hide_slot < LD32(mgr + 0x28) && in_guest(screens)
+                           ? LD64(screens + 8ull * lw_wheel_hide_slot) : 0;
+        if (in_guest(scr)) {
+            Cpu saved = *c;
+            c->x[0] = scr, c->x[1] = (uintptr_t)lw_wheel_hide_name, c->x[2] = 0;
+            guest_call(c, A_LW_FIND_PANE);
+            uint64_t p = c->x[0];
+            *c = saved;
+            static uint64_t said;
+            static bool said_vis;
+            if (p != said && said && in_guest(said) && said_vis) ST8(said + 0x58, LD8(said + 0x58) | 1u);  // (the last one back)
+            if (p != said) said_vis = in_guest(p) && (LD8(p + 0x58) & 1u);
+            if (p != said) said = p, LOG("[coop] liveworld: dev hide screen %u %s: %llx\n", lw_wheel_hide_slot,
+                                         lw_wheel_hide_name, (unsigned long long)p);
+            if (in_guest(p)) ST8(p + 0x58, LD8(p + 0x58) & ~1u);
+        }
+    }
+    if (mode <= 0 || !((act & 0x02u) || (wheel && lw_bg_wheel()))) return;
+    if (wheel && mode != 3) mode = 2;  // (the wheel: its capture is not re-made; the picture hidden shows the live world)
+    lw_layer(c, 1);
+    if (!lw_layer_forced) LOG("[coop] liveworld: LWBG mode %d: world layer on behind the %s\n", mode, wheel ? "weapon wheel" : "menu");
+    lw_layer_forced = true;
+    if (mode == 3 || !g_site.screen_mgr) return;
+    uint64_t mgr = LD64(g_site.screen_mgr);
+    uint32_t slot = wheel ? LW_WHEEL_SCREEN : 0x1du;
+    if (!in_guest(mgr) || LD32(mgr + 0x28) <= slot) return;
+    uint64_t screens = LD64(mgr + 0x30), scr = in_guest(screens) ? LD64(screens + 8ull * slot) : 0;
+    if (!in_guest(scr)) return;
+    if (wheel) {  // (check once per screen that it is the wheel's: it has N_CaptureBG_01)
+        static uint64_t checked, good;
+        if (scr != checked) {
+            Cpu sv = *c;
+            c->x[0] = scr, c->x[1] = (uintptr_t)"N_CaptureBG_01", c->x[2] = 0;
+            guest_call(c, A_LW_FIND_PANE);
+            good = in_guest(c->x[0]) ? scr : 0;
+            *c = sv;
+            checked = scr;
+            if (!good) LOG("[coop] liveworld: LWBG wheel: screen %u is not the wheel's (no N_CaptureBG_01)\n", slot);
+        }
+        if (scr != good) return;
+    }
+    Cpu saved = *c;
+    if (mode == 1) {
+        c->x[0] = scr;
+        guest_call(c, A_LW_BG_CAPTURE_PANE);
+    } else {
+        c->x[0] = scr, c->x[1] = (uintptr_t)"P_Capture_00", c->x[2] = 0;
+        guest_call(c, A_LW_FIND_PANE);
+    }
+    uint64_t pane = c->x[0];
+    *c = saved;
+    static bool wheel_said;
+    if (wheel && !wheel_said) wheel_said = true, LOG("[coop] liveworld: LWBG wheel: capture pane %llx\n", (unsigned long long)pane);
+    if (!in_guest(pane)) return;
+    if (mode == 1) ST8(pane + 0xdb, 1);
+    else {
+        if (LD8(pane + 0x58) & 1u) lw_hidden_pane = pane;  // (shown again when the menu closes)
+        ST8(pane + 0x58, LD8(pane + 0x58) & ~1u);
+    }
+}
+static void lw_bg_restore(void) {
+    if (lw_hidden_pane && in_guest(lw_hidden_pane)) ST8(lw_hidden_pane + 0x58, LD8(lw_hidden_pane + 0x58) | 1u);
+    lw_hidden_pane = 0;
+}
 static int32_t lw_link_life(void) {
     uint64_t pi = player_info_ptr(), a = pi ? LD64(pi + 0x60) : 0;
     return in_guest(a) ? (int32_t)LD32(a + LW_LINK_LIFE) : -1;
@@ -117,9 +295,14 @@ static void liveworld_frame(Cpu *c) {
         if (lw.live) {
             lw.live = false;
             if (act) {  // (another pause came on top, or co-op ended: the game's own freeze back)
+                if (lw_layer_forced) lw_layer(c, 0);  // (LWBG: the menu's own "world not drawn")
+                lw_layer_forced = false;
+                lw_bg_restore();
                 lw_call(c, A_LW_ENTER_PAUSE);
                 LOG("[coop] liveworld: pause bits %x (request %x) came: the world is frozen again\n", act, req);
             } else {
+                lw_layer_forced = false;  // (the game's own exitWorldPause puts the world layer back)
+                lw_bg_restore();
                 LOG("[coop] liveworld: menu closed after %.1f s (%u frames live)\n",
                     (plat_now_ns() - lw.opened_ns) / 1e9, lw.frames);
             }
@@ -131,6 +314,8 @@ static void liveworld_frame(Cpu *c) {
         LOG("[coop] liveworld: %s open: the world keeps running\n", act & 0x04u ? "weapon wheel" : "pause menu / map");
     }
     lw_call(c, A_LW_EXIT_PAUSE);
+    lw_menu_link(act);
+    lw_bg_frame(c, act);
     lw_shader_time_one();
     lw.frames++;
     static int hitclose_c = -1;

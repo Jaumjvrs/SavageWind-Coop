@@ -921,6 +921,7 @@ typedef struct {
 } CoopLightning;
 bool coop_lightning_ok(const CoopLightning *e);
 bool coop_net_lightning_recent(uint64_t at_ns);
+uint64_t coop_net_host_clock_ns(void);
 #define COOP_DROP_ID 0x80000000u  // ids: bit 31 always set; bit 30: given by the host, else bits 26..28 the guest id (58)
 #define COOP_DROP_NAME 48
 typedef struct {
