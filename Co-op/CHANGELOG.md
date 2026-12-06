@@ -1,5 +1,19 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.1 (2026-12-06)
+
+**Update by hand this once:** download the zip and extract its `Co-op` folder over your old one (your saves and
+settings stay). The auto-update in 0.4.x and 0.5.0 can't download from GitHub any more; 0.5.1 fixes that for the next
+updates. Plays with 0.5.0 and 0.4.3 (same co-op protocol 117).
+
+#### Fixed
+- **Auto-update failed with "Could not download the update verification hash" (#69)**: GitHub's download links got
+  longer than the updater accepted. Tested: updating from the real GitHub release works again.
+- **Setup failed with "Invalid SARC magic" with some SWMM mods (#69, the HD Texture Pack)**: SWMM's new slim packages
+  can contain tiny compressed placeholder files named like game packs (`Pack/TitleBG.pack`). The setup now skips such a
+  file with a warning naming it (the game's own pack is used) instead of stopping. Thanks to @IhasPeanut for finding
+  the exact files.
+
 ## 0.5.0 (2026-12-06)
 
 **Needs Savage Wind 0.7.0-beta.1.** Plays with 0.4.3 (same co-op protocol 117), but everyone should update: Steam

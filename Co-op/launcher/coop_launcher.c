@@ -1932,7 +1932,7 @@ static BOOL allowed_host(const wchar_t *host, BOOL is_api, BOOL allow_local) {
 static BOOL crack_and_validate_url(const wchar_t *url, BOOL is_api, BOOL allow_local,
                                    INTERNET_SCHEME *scheme, wchar_t *host, size_t host_cap,
                                    INTERNET_PORT *port, wchar_t *path, size_t path_cap) {
-    wchar_t extra[512] = {0};
+    wchar_t extra[8192] = {0};  /* (2026-12-06) GitHub's signed asset links carry ~800-character queries */
     URL_COMPONENTSW uc;
     memset(&uc, 0, sizeof uc);
     uc.dwStructSize = sizeof uc;
@@ -1969,7 +1969,7 @@ static BOOL http_get(const wchar_t *initial_url, BOOL is_api, BOOL allow_local, 
     if (out_len) *out_len = 0;
     if (out_status) *out_status = 0;
 
-    wchar_t cur_url[1536];
+    wchar_t cur_url[8192];
     wcsncpy(cur_url, initial_url, _countof(cur_url) - 1);
     cur_url[_countof(cur_url) - 1] = 0;
 
@@ -1986,7 +1986,7 @@ static BOOL http_get(const wchar_t *initial_url, BOOL is_api, BOOL allow_local, 
     for (int hop = 0; hop < 6; ++hop) {
         INTERNET_SCHEME scheme = 0;
         INTERNET_PORT port = 0;
-        wchar_t host[256] = {0}, path[1280] = {0};
+        wchar_t host[256] = {0}, path[8192] = {0};
         if (!crack_and_validate_url(cur_url, is_api, allow_local, &scheme,
                                     host, _countof(host), &port, path, _countof(path))) {
             snprintf(err_msg, err_cap, "rejected URL (scheme or host not allowed)");
@@ -2028,7 +2028,7 @@ static BOOL http_get(const wchar_t *initial_url, BOOL is_api, BOOL allow_local, 
         }
         if (out_status) *out_status = status;
         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-            wchar_t loc[1536] = {0};
+            wchar_t loc[8192] = {0};
             DWORD loc_sz = sizeof loc;
             BOOL got_loc = WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
                                                loc, &loc_sz, WINHTTP_NO_HEADER_INDEX);

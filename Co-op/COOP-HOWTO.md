@@ -15,8 +15,8 @@ is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.0 uses protocol 117, so
-   it still plays with 0.4.3, but not with 0.4.2 or older: ask your friend to update too).
+1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.1 uses protocol 117, so
+   it still plays with 0.5.0 and 0.4.3, but not with 0.4.2 or older: ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from

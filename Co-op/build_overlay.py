@@ -646,7 +646,7 @@ def look_hair_pack(real):
                         if f is not None:
                             mod_raw = bytes(f.data)
                             break
-                    except (RuntimeError, ValueError, OSError):
+                    except Exception:  # (#69: oead.InvalidDataError too)
                         pass
                 if mod_raw is not None:
                     break
@@ -981,7 +981,7 @@ def game_file(*parts):
         if len(parts) == 1 and skip_top and is_ignored_top_file(parts[0]):
             continue
         m = os.path.join(layer_dir, *parts)
-        if os.path.isfile(m):
+        if os.path.isfile(m) and not (m.endswith('.pack') and not pack_file_ok(m)):  # (#69: a stub .pack)
             return m
     return os.path.join(GAME, *parts)
 
@@ -1072,7 +1072,7 @@ def mod_glider(layer_dir):
                 f = ms.get_file('Model/' + n)
                 if n not in mod and f is not None:
                     mod[n] = bytes(f.data)
-        except (RuntimeError, ValueError):
+        except Exception:  # (#69: oead.InvalidDataError too)
             pass
     if not any(unyaz(mod[n]) != unyaz(game[n]) for n in mod):
         return None
@@ -1177,7 +1177,7 @@ def look_gp_patch(layer_dir, name):
             if g is None:
                 continue
             mod_gp = oead.Sarc(unyaz(g.data))
-        except (RuntimeError, ValueError, OSError):
+        except Exception:  # (#69: oead.InvalidDataError too)
             continue
         w = oead.SarcWriter.from_sarc(game_gp)
         files = {}
@@ -1296,6 +1296,25 @@ def merge_look_options(name, base_dir, opt_dirs):
         return base_dir
 
 
+_BAD_PACKS = set()
+def pack_file_ok(path):
+    """(#69, 2026-12-06) a mod's .pack must be a SARC (plain or Yaz0). SWMM 0.2.6 slim zips can hold tiny Zstandard
+    stubs under .pack names (the HD Texture Pack: 21-byte Pack/TitleBG.pack and Dungeon056.pack); those are skipped
+    (the game's or a lower mod's pack is used) with a warning naming the file, instead of failing the whole build."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    if head in (b'SARC', b'Yaz0'):
+        return True
+    if path not in _BAD_PACKS:
+        _BAD_PACKS.add(path)
+        kind = 'a Zstandard-compressed file' if head == bytes((0x28, 0xb5, 0x2f, 0xfd)) else 'not a SARC archive'
+        print(f'mods: WARNING: skipped {path}: {kind}, not a usable .pack (the game\'s own or a lower mod\'s is used)')
+    return False
+
+
 def mod_pack_looks(layers, found):
     global MOD_PLAYER_ANIM
     packs = {}  # filename -> highest-priority mod path
@@ -1306,7 +1325,7 @@ def mod_pack_looks(layers, found):
         for f in sorted(os.listdir(d)):
             if f.endswith('.pack') and f not in packs:
                 p = os.path.join(d, f)
-                if os.path.isfile(p):
+                if os.path.isfile(p) and pack_file_ok(p):
                     packs[f] = p
     for f, mod_path in sorted(packs.items()):
         game = os.path.join(GAME, 'Pack', f)
@@ -1316,7 +1335,8 @@ def mod_pack_looks(layers, found):
             ms = oead.Sarc(open(mod_path, 'rb').read())
             names = [x.name for x in ms.get_files() if LOOK_PACK_RE.match(x.name)]
             gs = oead.Sarc(open(game, 'rb').read()) if names else None
-        except (RuntimeError, ValueError):
+        except Exception as e:  # (oead.InvalidDataError is not a RuntimeError)
+            print(f'mods: WARNING: {mod_path}: not read as a pack ({e})')
             continue
         changed = {}
         for n in names:
@@ -1822,6 +1842,8 @@ def link_mods(layers, out):
                     continue
                 if rel in seen_rel:
                     continue
+                if rel.endswith('.pack') and not pack_file_ok(src):
+                    continue  # (#69: a stub under a .pack name; a lower layer's real pack may still come)
                 seen_rel.add(rel)
                 if rel.startswith('Pack/') and rel.endswith('.pack') and rel not in PACK_LOOKS:
                     # (2026-11-30) a 0.7.0/BNP pack is a patch (Zelda ships Bootup/Title/TitleBG only): merge it into
@@ -2349,7 +2371,7 @@ def patch_look_rstb(out):
                 continue
             try:
                 s = oead.Sarc(open(os.path.join(packs, f), 'rb').read())
-            except (RuntimeError, ValueError):
+            except Exception:  # (#69: oead.InvalidDataError, e.g. a stub .pack)
                 continue
             for n in s.get_files():
                 if not n.name.endswith('.sbfres'):
