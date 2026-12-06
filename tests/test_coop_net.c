@@ -1367,13 +1367,18 @@ static int names_main(void) {
     hn.share_opts|=COOP_SHARE_OPT_RUPEES; SENDN(hn); assert(coop_net_share_rupees()==1);  // (108)
     // (111) host options 2 + the Coliseum Lynel level in revive's high byte; none heard yet: -1
     assert(coop_net_shared_story()==-1 && coop_net_player_damage()==-1 && coop_net_arena()==-1);
-    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | (0x40u<<8)); SENDN(hn); assert(coop_net_shared_story()==-1);  // unknown bit: dropped
+    assert(coop_net_liveworld()==-1);  // (117)
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | (0x80u<<8)); SENDN(hn); assert(coop_net_shared_story()==-1 && coop_net_lwhits()==-1);  // (117) no KNOWN bit: ignored
     hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|(5u<<COOP_HOST_OPT2_ARENA_SHIFT))<<8)); SENDN(hn);
     assert(coop_net_arena()==-1);  // level 5 > 4: dropped
     hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_PVP_OFF|(3u<<COOP_HOST_OPT2_ARENA_SHIFT))<<8));
     SENDN(hn); assert(coop_net_shared_story()==1 && coop_net_player_damage()==0 && coop_net_arena()==3 && coop_net_revive()==COOP_REVIVE_WINDOW_SOLO);
     hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_STORY_OFF)<<8));
-    SENDN(hn); assert(coop_net_shared_story()==0 && coop_net_player_damage()==1 && coop_net_arena()==0);
+    SENDN(hn); assert(coop_net_shared_story()==0 && coop_net_player_damage()==1 && coop_net_arena()==0 && coop_net_liveworld()==0);
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_LIVEWORLD)<<8));  // (117)
+    SENDN(hn); assert(coop_net_liveworld()==1 && coop_net_shared_story()==1); assert(coop_net_lwhits()==1);
+    hn.revive=(uint16_t)((COOP_REVIVE_WINDOW_SOLO+1) | ((COOP_HOST_OPT2_KNOWN|COOP_HOST_OPT2_LIVEWORLD|COOP_HOST_OPT2_LWHITS_OFF)<<8));
+    SENDN(hn); assert(coop_net_liveworld()==1 && coop_net_lwhits()==0);  // (117) Hits in menus off
     assert(coop_net_player_session(1)==local_session && coop_net_player_session(0)==401 && coop_net_player_session(2)==0);  // (108)
     assert(!strcmp(names[0],"Host") && !strcmp(names[2],"Third") && names[1][0]==0 && pings[2]==42);
     assert(coop_net_player_tint(2)==COOP_TINT_PURPLE && coop_net_player_tint(0)==COOP_TINT_GREEN && coop_net_player_tint(1)==COOP_TINT_YELLOW);

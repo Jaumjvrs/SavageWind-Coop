@@ -1500,6 +1500,7 @@ static void fill_state(Cpu *c) {
     b = toggle_sprint(b, lx, ly, in_play);
     b = unconsumed_buttons(b);
     { extern uint64_t coop_maptp_buttons(uint64_t); b = coop_maptp_buttons(b); }  // (co-op: A on the partner's map arrow)
+    { extern uint64_t coop_liveworld_buttons(uint64_t); b = coop_liveworld_buttons(b); }  // (co-op: a live-world menu closed when Link is hit)
     { extern uint64_t quick_replace_buttons(uint64_t); b = quick_replace_buttons(b); }
     b = quick_drop_action_filter_buttons(b);
     bool guard_assist = (g_settings.guard_crouch != GUARD_ACTION_ON || g_settings.guard_scope != GUARD_ACTION_ON) &&

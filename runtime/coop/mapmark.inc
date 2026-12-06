@@ -325,6 +325,7 @@ static void maparrow_frame(void) {
         float yaw_p = have ? rs.yaw : 180;
         float theta_deg, map_rot = 0;  // map_rot: the minimap's turn (degrees, CCW) from north-up
         bool rim = false, near_c = false;
+        float near_f = 0.8f;  // (the arrow's size up close; MAPTRUE: smaller while it overlaps Link's)
         float dist_m = -1, lab_x = 0, lab_y = 0;  // (rim pin label) metres to the partner (-1 unknown), its spot
         if (!mini) theta_deg = yaw_p - 180;
         else {
@@ -408,7 +409,21 @@ static void maparrow_frame(void) {
             // (2026-12-02, MAPFIX2) Within ~20 m the partner's arrow (0.56 units per metre) lay on top of Link's own
             // and hid it (2026-12-01 shot em3_mini_d1: only the partner's arrow was seen): it is pushed out from the
             // centre, along the true direction, to just clear Link's arrow, and drawn a bit smaller.
-            if (mapfix2_on() && !rim) {
+            // (2026-12-05, MAPTRUE, GitHub #19 + user's play-test) That ring made a partner 1.6 m away look ~27 m away,
+            // and within 2.5 m its direction was held in SCREEN terms, so on the rotating minimap it stayed put while
+            // the map turned under it. Now up close the arrow is at the true spot from both positions (pv already
+            // carries the minimap's turn, so it turns with the map every frame), smaller and a bit see-through so
+            // Link's own arrow still shows. SAVAGEWIND_COOP_MAPTRUE=0: the ring as before.
+            static int maptrue_c = -1;
+            bool maptrue = pred && env_on("SAVAGEWIND_COOP_MAPTRUE", &maptrue_c);
+            if (maptrue && !rim) {
+                float vx = x - m[3], vy = y - m[7];
+                if (sqrtf(vx * vx + vy * vy) < 17.0f * sc) {
+                    x = m[3] + (m[0] * pvx + m[1] * pvy) * d * k, y = m[7] + (m[4] * pvx + m[5] * pvy) * d * k;
+                    near_c = d * k < 5.0f;  // (overlapping Link's arrow, ~9 m: smaller, see-through; else full size)
+                    near_f = 0.7f;
+                }
+            } else if (mapfix2_on() && !rim) {
                 float vx = x - m[3], vy = y - m[7], L = sqrtf(vx * vx + vy * vy), minl = 17.0f * sc;
                 if (L < minl) {
                     float ux = 0, uy = 0;
@@ -456,8 +471,8 @@ static void maparrow_frame(void) {
             }
         }
         CoopMapArrow *g = &out[n++];
-        g->x = x, g->y = y, g->angle = theta_deg * 3.14159265f / 180, g->size = (mini ? 14 * looks_arrow_size() : 26) * sc * (near_c ? 0.8f : 1),
-        g->alpha = alpha * (rim ? 0.7f : 1);
+        g->x = x, g->y = y, g->angle = theta_deg * 3.14159265f / 180, g->size = (mini ? 14 * looks_arrow_size() : 26) * sc * (near_c ? near_f : 1),
+        g->alpha = alpha * (rim ? 0.7f : near_c ? 0.8f : 1);
         g->tint = coop_net_player_tint(pid);
         g->pid = pid, g->hover = 0;
         g->rim = rim, g->dist = rim ? dist_m : -1, g->lx = lab_x, g->ly = lab_y;

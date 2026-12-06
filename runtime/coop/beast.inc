@@ -82,6 +82,47 @@ static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
     return ok;
 }
 
+// (#72, 2026-12-05) The old man on the plateau decides "how many shrines are done" by the saved s32
+// DungeonClearCounter (event flow Npc_King_Vagrant006: >= 1 / 2 / 3 branches), not by the Clear_DungeonNNN flags. Only
+// the monk's blessing scene (Demo033_0) adds 1 to it. A shrine shared by a partner (flag set, we were not inside)
+// never raised it, so he kept saying one shrine was missing and gave no paraglider. Repair: in the overworld, with no
+// event running (never between a blessing's flag and its +1), raise the counter to the number of Clear_DungeonNNN
+// flags that are on. Never lowers it. SAVAGEWIND_COOP_SHRINECOUNT=0: off.
+static void shrine_count_frame(Cpu *c) {
+    static uint64_t next_ns;
+    static int on_c = -1;
+    static uint32_t crcs[200];
+    static int ncrc;
+    uint64_t now = plat_now_ns();
+    if (now < next_ns) return;
+    next_ns = now + 3000000000ull;
+    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world() || event_running()) return;
+    char area[96];
+    local_area(area, sizeof area);
+    if (strcmp(area, "MainField")) return;
+    if (!ncrc) {
+        char nm[32];
+        for (int i = 0; i < 200; i++) snprintf(nm, sizeof nm, "Clear_Dungeon%03d", i), crcs[ncrc++] = crc_of(nm);
+    }
+    uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
+    if (!in_guest(tp)) return;
+    uint32_t count = LD32(tp + 0x08);
+    uint64_t ptrs = LD64(tp + 0x10);
+    int cleared = 0;
+    for (uint32_t i = 0; i < count && i < FLAG_MAX && in_guest(ptrs); i++) {
+        uint64_t f = LD64(ptrs + 8ull * i);
+        if (!in_guest(f) || !(LD8(f + 0xb) & 1)) continue;
+        uint32_t crc = LD32(f + 0xc);
+        for (int k = 0; k < ncrc; k++)
+            if (crcs[k] == crc) { cleared++; break; }
+    }
+    int32_t have = 0;
+    if (!gdt_get_s32("DungeonClearCounter", &have) || have >= cleared) return;
+    bool ok = gdt_set_s32(c, "DungeonClearCounter", cleared);  // (the store shows it from the next frame)
+    LOG("[coop] shrine count: %d shrines cleared but the shrine counter was %d (a partner's shrine): set to %d (%s)\n",
+        cleared, have, cleared, ok ? "ok" : "failed");
+}
+
 static struct { volatile int pending; char name[64]; int set; int32_t value; } s32_dev;  // `coop s32 <name> [value]`
 static void s32_dev_frame(Cpu *c) {
     if (!s32_dev.pending) return;
@@ -347,6 +388,7 @@ static void beast_rot_ev(const uint8_t *data, int len) {
 
 static void beast_frame(Cpu *c) {
     s32_dev_frame(c);
+    shrine_count_frame(c);
     watch_frame();
     beast_rot_frame(c, plat_now_ns());
     static uint64_t next_ns, wrong_since;

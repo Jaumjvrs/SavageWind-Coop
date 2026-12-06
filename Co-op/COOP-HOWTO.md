@@ -15,8 +15,8 @@ is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.4.2 uses protocol 116 and will not
-   join a 0.4.1 or older room, so ask your friend to update too).
+1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.4.3 uses protocol 117 and will not
+   join a 0.4.2 or older room, so ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -132,6 +132,10 @@ Each player plays their own copy of the game; the mod keeps the important parts 
   **Off**, each player sees their own. Meeting Sidon and the Test of Strength intro are always each player's own.
 - **Player damage** (Options > Co-op, host's choice): **On**, players can hurt each other with weapons, arrows and
   bombs (never down to 0 hearts); **Off**, they can't.
+- **Live world in menus** (Options > Co-op > **Rules** tab, host's choice for everyone, **Off** by default): **On**, your
+  game keeps running while your pause menu, map or weapon wheel is open, so enemies keep moving and can hit you; if
+  an enemy hits you, the menu closes and you take the hit. **Hits in menus** (host's choice, **On** by default):
+  **Off**, nobody can be hurt while their menu is open. Other screens (saving, loading, item and story pop-ups) still pause.
 - **Lynels:** the Ploymus Mountain Lynel and the Coliseum Ruins Lynel are the same Lynel for everyone (at the
   Coliseum, the host's Lynel is used). Wild horses are each player's own; the horse you ride is shown to the others.
 - **HUD scaling** (Options > Co-op > **Player** tab, or pause menu > System > Options > **Gameplay**; each player
@@ -235,7 +239,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (currently **116**, since 0.4.2).
+Every player in a room needs the same co-op protocol (currently **117**, since 0.4.3).
 
 ## Problems
 

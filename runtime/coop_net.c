@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 116 // (116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 117 // (117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -875,7 +875,7 @@ static int local_share_rupees = 0, host_share_rupees = -1;  // (108)
 static int local_voice_range = 1, host_voice_range = -1;  // (107) 0..3 (default 1 = 30 m)
 static int local_rest_mode = 0, host_rest_mode = -1;      // (107) COOP_REST_*
 // (111) shared cutscenes / player damage (1 on), the Coliseum Lynel level (0..4): ours, the host's (-1 not heard)
-static int local_story = 1, host_story = -1, local_pvp = 1, host_pvp = -1, local_arena = 0, host_arena = -1;
+static int local_story = 1, host_story = -1, local_pvp = 1, host_pvp = -1, local_arena = 0, host_arena = -1, local_liveworld = 0, host_liveworld = -1, local_lwhits = 1, host_lwhits = -1;
 static void view_reset(int pid) {
     if (pid < 0 || pid >= COOP_MAX_PLAYERS) return;
     memset(&views[pid], 0, sizeof views[pid]);
@@ -3015,6 +3015,12 @@ static void take_names(const CoopNamePacket *p, const struct sockaddr_in *from) 
             host_pvp = pv;
             LOG("[coop] the host's player damage: %s\n", pv ? "on" : "off");
         }
+        int lw = (o2 & COOP_HOST_OPT2_LIVEWORLD) ? 1 : 0;
+        host_lwhits = (o2 & COOP_HOST_OPT2_LWHITS_OFF) ? 0 : 1;
+        if (host_liveworld != lw) {
+            host_liveworld = lw;
+            LOG("[coop] the host's live world in menus: %s\n", lw ? "on" : "off");
+        }
         if (host_arena != ar) {
             host_arena = ar;
             LOG("[coop] the host's Coliseum Lynel level: %d\n", ar);
@@ -3078,7 +3084,7 @@ static void send_names(uint64_t now) {
         b.enemy_hp = (uint16_t)(local_enemy_hp + 1);
         b.revive = (uint16_t)((local_revive + 1) |
                               ((COOP_HOST_OPT2_KNOWN | (local_story ? 0 : COOP_HOST_OPT2_STORY_OFF) |
-                                (local_pvp ? 0 : COOP_HOST_OPT2_PVP_OFF) |
+                                (local_pvp ? 0 : COOP_HOST_OPT2_PVP_OFF) | (local_liveworld ? COOP_HOST_OPT2_LIVEWORLD : 0) | (local_lwhits ? 0 : COOP_HOST_OPT2_LWHITS_OFF) |
                                 ((unsigned)(local_arena & 7) << COOP_HOST_OPT2_ARENA_SHIFT)) << 8));
         b.respawn = (uint8_t)(local_respawn + 1);
         b.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (local_share_prog ? COOP_SHARE_OPT_PROG : 0) |
@@ -3159,6 +3165,28 @@ void coop_net_set_shared_story(bool on) {
 int coop_net_shared_story(void) {
     pthread_mutex_lock(&lock);
     int v = running && !host_mode ? host_story : local_story;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_liveworld(bool on) {
+    pthread_mutex_lock(&lock);
+    local_liveworld = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_liveworld(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_liveworld : local_liveworld;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
+void coop_net_set_lwhits(bool on) {
+    pthread_mutex_lock(&lock);
+    local_lwhits = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_lwhits(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_lwhits : local_lwhits;
     pthread_mutex_unlock(&lock);
     return v;
 }
@@ -4118,7 +4146,7 @@ void coop_net_stop(void) {
     host_share_inv = -1;
     host_voice_range = -1;
     host_rest_mode = -1;
-    host_story = host_pvp = host_arena = -1;  // (111)
+    host_story = host_pvp = host_arena = host_liveworld = host_lwhits = -1;  // (111)
     memset(relay_last_ns, 0, sizeof relay_last_ns);
     voice_rx_r = voice_rx_w = 0;
     room_code[0] = 0;

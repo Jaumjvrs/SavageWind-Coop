@@ -8,6 +8,11 @@ static uint64_t player_pos(float p[3]) {
 
 static void cmd_coop(int argc, char **argv, ControlReply *r) {
     const char *usage = "Usage: coop spawn|spawnsync|preload <actor> [x y z] | outfit | armor <name> | despawn | status";
+    if (argc >= 2 && !strcmp(argv[1], "lwhurt")) {  // (dev, LIVEWORLD) one heart off Link
+        liveworld_dev_hurt();
+        control_field_str(r, "lwhurt", "done");
+        return;
+    }
     if (argc >= 3 && !strcmp(argv[1], "menu")) {
         extern void menu_open_page(int id);
         extern void menu_test_close(void);

@@ -1397,7 +1397,13 @@ static void world_frame(Cpu *c) {
     // SAVAGEWIND_COOP_GAINBUF=0: off.
     static int gainbuf_c = -1;
     bool gainbuf = env_on("SAVAGEWIND_COOP_GAINBUF", &gainbuf_c);
-    static struct { char name[64]; int32_t count; uint64_t at_ns; } recent_gains[8];
+    // (2026-12-05, GitHub #31: "the orbs kept increasing"; a split-screen log had one shrine's clear sent with spirit
+    // orb x2, x1, x1.) During a scene the "before" snapshot is held (below), so the same gain was seen again every
+    // frame and filled several slots. A gain measured from the same "before" now updates its slot (the newest total)
+    // instead of adding one. SAVAGEWIND_COOP_GAINDEDUP=0: as before.
+    static int gaindedup_c = -1;
+    bool gaindedup = env_on("SAVAGEWIND_COOP_GAINDEDUP", &gaindedup_c);
+    static struct { char name[64]; int32_t count, before; uint64_t at_ns; } recent_gains[8];
     static int recent_next;
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
@@ -1408,18 +1414,32 @@ static void world_frame(Cpu *c) {
             for (int j = 0; j < pouch_prev_n; j++)
                 if (!strcmp(pouch_prev[j].name, cur[i].name)) before = pouch_prev[j].count;
             if (cur[i].count <= before || !strncmp(cur[i].name, "Item_Cook_", 10)) continue;
-            snprintf(recent_gains[recent_next].name, sizeof recent_gains[recent_next].name, "%s", cur[i].name);
-            recent_gains[recent_next].count = cur[i].count - before;
-            recent_gains[recent_next].at_ns = now;
-            recent_next = (recent_next + 1) % 8;
+            int s = -1;
+            for (int k = 0; gaindedup && k < 8 && s < 0; k++)
+                if (recent_gains[k].at_ns && recent_gains[k].before == before && !strcmp(recent_gains[k].name, cur[i].name))
+                    s = k;
+            if (s < 0) s = recent_next, recent_next = (recent_next + 1) % 8;
+            snprintf(recent_gains[s].name, sizeof recent_gains[s].name, "%s", cur[i].name);
+            recent_gains[s].count = cur[i].count - before;
+            recent_gains[s].before = before;
+            recent_gains[s].at_ns = now;
         }
     }
+    // (#31) the entries the buffer gave this frame: the check below measures them from the same "before" again
+    bool from_buf[ACQ_ITEMS] = {0};
     if (acq.open && acq.n == 0 && !acq.early && gainbuf) {
         for (int i = 0; i < 8; i++) {
             if (!recent_gains[i].at_ns || now - recent_gains[i].at_ns > 1000000000ull || recent_gains[i].count <= 0)
                 continue;
-            if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
+            int k = 0;
+            while (k < acq.n && strcmp(acq.items[k].name, recent_gains[i].name)) k++;
+            if (k < acq.n && gaindedup) {  // (#31: the same item again, from another "before": add to its entry)
+                acq.items[k].count += recent_gains[i].count;
+                from_buf[k] = true;
+                LOG("[coop] share: %s x%d more just before the flag: counted\n", recent_gains[i].name, recent_gains[i].count);
+            } else if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
                 snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", recent_gains[i].name);
+                from_buf[acq.n] = gaindedup;
                 acq.items[acq.n++].count = recent_gains[i].count;
                 acq.last_item_ns = now;
                 LOG("[coop] share: %s x%d came in just before the flag (kept 1 s): counted\n", recent_gains[i].name,
@@ -1444,7 +1464,11 @@ static void world_frame(Cpu *c) {
                 snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", cur[i].name);
                 acq.items[acq.n++].count = 0;
             }
-            acq.items[k].count += cur[i].count - before;
+            if (from_buf[k]) {  // (#31: the buffer's gain and this one are the same item: keep the larger)
+                if (cur[i].count - before > acq.items[k].count) acq.items[k].count = cur[i].count - before;
+            } else {
+                acq.items[k].count += cur[i].count - before;
+            }
             acq.last_item_ns = now;
         }
     }

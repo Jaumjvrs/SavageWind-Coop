@@ -343,10 +343,16 @@ int coop_net_rest_mode(void);
 #define COOP_HOST_OPT2_PVP_OFF 0x04u
 #define COOP_HOST_OPT2_ARENA_SHIFT 3u
 #define COOP_HOST_OPT2_ARENA_MASK 0x38u
-#define COOP_HOST_OPT2_MASK 0x3fu
+#define COOP_HOST_OPT2_LIVEWORLD 0x40u  // (117, LIVEWORLD #70: the host's "Live world in menus")
+#define COOP_HOST_OPT2_LWHITS_OFF 0x80u  // (117: "Hits in menus" off: no damage while a menu is open)
+#define COOP_HOST_OPT2_MASK 0xffu
 #define COOP_ARENA_LEVELS 4
 void coop_net_set_shared_story(bool on);
 int coop_net_shared_story(void);
+void coop_net_set_liveworld(bool on);
+int coop_net_liveworld(void);
+void coop_net_set_lwhits(bool on);
+int coop_net_lwhits(void);
 void coop_net_set_player_damage(bool on);
 int coop_net_player_damage(void);
 void coop_net_set_arena(int level);

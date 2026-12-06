@@ -654,6 +654,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
 #include "coop/outline.inc"  // (2026-12-01, issue #19) outline on the other players: capsules for the renderer's post pass
 #include "coop/mapmark.inc"  // (coop-mapmark, protocol 95) partner arrows on the map, shared map markers
+#include "coop/liveworld.inc"  // (LIVEWORLD, #70/#63: the world keeps running while a menu is open)
 #include "coop/evcalm.inc"  // (2026-11-18) the avatars during our events: animated, no pushing, hidden in shared cutscenes
 
 #include "coop/npc.inc"  // (2026-11-20) townspeople in the same places for both players (rides in the enemy packet)
@@ -692,6 +693,7 @@ void rt_coop_game_frame(void) {
     puppet_frame();
     Cpu *gc = kernel_current_cpu();
     bool active = gc && coop_net_on() && code_matches();
+    liveworld_frame(gc);  // (LIVEWORLD: the world keeps running in menus, co-op, setting)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
     {
         float lpos[3] = {0}, cam_r[3] = {1, 0, 0};

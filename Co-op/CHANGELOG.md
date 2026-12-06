@@ -1,5 +1,34 @@
 # Savage Wind Co-op - changelog
 
+## 0.4.3 (2026-12-06)
+
+**Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.3** (co-op protocol 117; it does not connect to
+0.4.2 or older).
+
+#### New
+- **Live world in menus (#70, #63, #41)**: a new setting (Options > Co-op > Rules, the host's choice for
+  every player, off by default; co-op protocol 117, so everyone needs the new version). When on, your world keeps
+  running while your pause menu, map or weapon wheel is open: enemies keep moving and can hit you, so pausing is no
+  escape in a fight, and your partner no longer sees your enemies stand frozen.
+  An enemy's hit while your menu is open closes it and you take the hit (the game alone would let it pass); the
+  host can turn that off with **Hits in menus** (right below it; then nobody can be hurt in a menu). Other pauses (saving, loading, pop-ups) are unchanged. Thanks to
+  @ryanharbaoui24-svg, whose PR #64 started this. `SAVAGEWIND_COOP_LIVEWORLD=0/1` overrides the setting;
+  `SAVAGEWIND_COOP_LWHITCLOSE=0` keeps the menu open when hit.
+
+#### Fixed
+- **The old man on the plateau would not give the paraglider (#72)**: he counts finished shrines with his own
+  counter, which only goes up during the monk's blessing at the end of a shrine. A shrine your partner finished while
+  you were outside turned blue for you but did not count, so he kept saying one shrine was missing. The mod now
+  raises that counter to your finished shrines whenever you are in the overworld; affected saves are fixed on load.
+  `SAVAGEWIND_COOP_SHRINECOUNT=0`: off.
+- **Extra Spirit Orbs after a shrine (#31)**: finishing a shrine could give the partner 2-4 orbs instead of 1. The
+  game that cleared it counted the same orb several times while the closing scene played. Now it's 1.
+  `SAVAGEWIND_COOP_GAINDEDUP=0`: as before.
+- **Minimap: a partner close to you (#19)** showed at the wrong spot: pushed out to look ~25 m away, and within a
+  couple of metres it stayed in one place on screen while the rotating minimap turned. It is now at their real spot
+  and turns with the map; while it overlaps your own arrow it is drawn smaller and see-through.
+  `SAVAGEWIND_COOP_MAPTRUE=0`: as before.
+
 ## 0.4.2 (2026-12-05)
 
 **Needs Savage Wind 0.7.0-beta.1.** **Everyone in a room needs 0.4.2** (co-op protocol 116; it does not connect to

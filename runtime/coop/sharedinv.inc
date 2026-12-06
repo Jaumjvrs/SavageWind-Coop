@@ -1124,6 +1124,11 @@ static void sharedinv_frame(Cpu *c) {
     coop_net_set_share_rupees(g_settings.coop_share_rupees);
     coop_net_set_shared_story(g_settings.coop_shared_story);  // (111) host options sent with the names
     coop_net_set_player_damage(g_settings.coop_player_damage);
+    {  // (117) the host's "Live world in menus" (SAVAGEWIND_COOP_LIVEWORLD=0/1 overrides the setting)
+        const char *e = getenv("SAVAGEWIND_COOP_LIVEWORLD");
+        coop_net_set_liveworld(e && *e ? atoi(e) != 0 : g_settings.coop_liveworld != 0);
+        coop_net_set_lwhits(g_settings.coop_lwhits != 0);
+    }
     sinv_dev_frame(c);
 
     uint64_t now = plat_now_ns();
@@ -1410,6 +1415,8 @@ static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
         control_field_int(r, "share_rupees", coop_net_share_rupees());
         control_field_int(r, "shared_story", coop_net_shared_story());  // (111) the host's options as this game uses them
         control_field_int(r, "player_damage", coop_net_player_damage());
+        control_field_int(r, "liveworld", coop_net_liveworld());
+        control_field_int(r, "lwhits", coop_net_lwhits());
         control_field_int(r, "arena", coop_net_arena());
         return;
     }
