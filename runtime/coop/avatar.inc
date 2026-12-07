@@ -2867,11 +2867,13 @@ static void avatar_inputs_reset(void) {
     memset(&astree_end, 0, sizeof astree_end);
     astree_charge_lv = 0;
     nodepos_avatar = nodepos_avatar_initial;
-    uint64_t charge_handle = avl.cf_h, ice_handle = avl.ice_h, fire_handle = avl.fire_h;
+    uint64_t charge_handle = avl.cf_h, ice_handle = avl.ice_h, fire_handle = avl.fire_h, shock_handle = avl.shock_h;
     memset(&avl, 0, sizeof avl);
     avl.cf_h = charge_handle;
     avl.ice_h = ice_handle;
     avl.fire_h = fire_handle;
+    avl.shock_h = shock_handle;
+    if (shock_handle) memset((void *)(uintptr_t)shock_handle, 0, 0x20);
     if (ice_handle) memset((void *)(uintptr_t)ice_handle, 0, 0x20);
     if (fire_handle) memset((void *)(uintptr_t)fire_handle, 0, 0x20);
     avl.sw_was_anim = -1;

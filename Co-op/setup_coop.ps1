@@ -51,6 +51,9 @@ if ($LASTEXITCODE) {
     & $py -m pip install 'oead==1.3.0'
     if ($LASTEXITCODE) { throw 'Could not install the setup dependency. Check the internet connection and run setup again.' }
 }
+# (#78) zstandard reads SWMM's packed copies of character mods (optional: the setup works without it)
+& $py -c 'import zstandard' 2>$null
+if ($LASTEXITCODE) { & $py -m pip install 'zstandard==0.26.0' }
 & $py (Join-Path $coop 'build_overlay.py') --play --game $romfs --out $outDir @modArgs
 if ($LASTEXITCODE) { throw 'Building the overlay failed.' }
 if (!$SkipIni) { Initialize-CoopIni -DataDir $data -GameDir $game -Exclusive:$Exclusive -CreateIfMissing | Out-Null }

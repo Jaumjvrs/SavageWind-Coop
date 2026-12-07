@@ -3,7 +3,7 @@
 Players need no Python install: the co-op setup must work with nothing installed. This copies the build PC's Python 3.12
 (the base install of the venv that has oead) into an output folder (COOP_PY_OUT) in the "embeddable" layout:
 python.exe + python312.dll + the runtime DLLs, DLLs/*.pyd, the standard library zipped (python312.zip, minus tests /
-tkinter / idle), and site-packages with only oead (build_overlay.py's one dependency). A python312._pth file makes it
+tkinter / idle), and site-packages with only oead and zstandard (build_overlay.py's dependencies). A python312._pth file makes it
 ignore any other Python on the PC (no registry, PATH or user site-packages). The package ships it as Co-op/py.
 No game files involved. Run with the oead venv's python (Co-op/build_coop.sh does this).
 """
@@ -46,7 +46,9 @@ with zipfile.ZipFile(os.path.join(OUT, 'python312.zip'), 'w', zipfile.ZIP_DEFLAT
                 z.write(p, os.path.relpath(p, lib))
                 n += 1
 for f in os.listdir(VENV_SITE):  # oead and the C++ runtime DLL its module was built with
-    if f.startswith('oead') and f.endswith('.pyd') or f.startswith('msvcp140') or f == 'oead-1.3.0.dist-info':
+    # (#78, 2026-12-06) also zstandard (BSD): reading SWMM's packed copies of character mods
+    if f.startswith('oead') and f.endswith('.pyd') or f.startswith('msvcp140') or f == 'oead-1.3.0.dist-info' or \
+            f in ('zstandard', 'zstandard-0.26.0.dist-info'):
         src = os.path.join(VENV_SITE, f)
         dst = os.path.join(OUT, 'site-packages', f)
         (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)

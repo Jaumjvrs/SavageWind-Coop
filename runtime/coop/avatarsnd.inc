@@ -480,6 +480,7 @@ static void status_effect_stop(Cpu *c, uint64_t h) {
 }
 static void actor_ice_material(Cpu *c, uint64_t actor, bool show);
 
+#define SHOCK_FX_MAX_NS 3000000000ull
 // Status effects on the avatar: shock sparks, freezing, breaking out of the ice.
 static void status_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1, frozen_fx = -1;
@@ -498,7 +499,9 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
                 actor_ice_material(c, avatar.actor, false);
             status_effect_stop(c, avl.ice_h);
             status_effect_stop(c, avl.fire_h);
+            status_effect_stop(c, avl.shock_h);
         }
+        avl.shock_end_ns = 0;
         avl.ss_was = 0;
         avl.fire_shown = avl.ice_shown = false;
         avl.status_unit = unit;
@@ -533,10 +536,28 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
         }
         avl.ice_shown = ice;
     }
+    // (#31) The shock sparks loop until stopped (the game stops them on its own Link when the shock ends): fired with
+    // a handle and stopped when the partner's shock ends, at the latest SHOCK_FX_MAX_NS after it began. Before, the
+    // avatar kept sparking long after one shock. SAVAGEWIND_COOP_SHOCKSTOP=0: the old one-shot event.
+    static int shock_stop_c = -1;
+    bool shock_stop = env_on("SAVAGEWIND_COOP_SHOCKSTOP", &shock_stop_c);
+    uint64_t tnow = plat_now_ns();
+    if (avl.shock_end_ns && (now != 1 || tnow >= avl.shock_end_ns)) {
+        status_effect_stop(c, avl.shock_h);
+        avl.shock_end_ns = 0;
+        if (said++ < 40 || coop_look_log()) LOG("[coop] snd: status ElectricShock on the avatar -> stopped (%s)\n", now != 1 ? "shock over" : "time cap");
+    }
     if (now == avl.ss_was) return;
     bool ok = true;
     const char *what = "";
-    if (now == 1) what = "ElectricShock", ok = xl_event(c, avatar.actor, "ElectricShock", XL_EV_BOTH);
+    if (now == 1 && shock_stop) {
+        what = "ElectricShock";
+        status_effect_stop(c, avl.shock_h);
+        if (!avl.shock_h) avl.shock_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_ELINK, avl.shock_h);
+        xl_event(c, avatar.actor, "ElectricShock", XL_EV_SLINK);
+        if (elink_live_effect(avl.shock_h)) avl.shock_end_ns = tnow + SHOCK_FX_MAX_NS;
+    } else if (now == 1) what = "ElectricShock", ok = xl_event(c, avatar.actor, "ElectricShock", XL_EV_BOTH);
     if (now == 2) what = "FrozenStart", ok = xl_event(c, avatar.actor, "FrozenStart", XL_EV_SLINK);
     if (now == 3 || (avl.ss_was == 2 && now == 0)) what = "Frozen_End", ok = xl_event(c, avatar.actor, "Frozen_End", XL_EV_BOTH);
     if (what[0] && (said++ < 40 || coop_look_log())) LOG("[coop] snd: status %s on the avatar -> %s\n", what, ok ? "fired" : "failed");

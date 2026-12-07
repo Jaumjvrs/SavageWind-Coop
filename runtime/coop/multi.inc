@@ -242,12 +242,12 @@ static void multi_frame(Cpu *c) {
         multi_exchange(multi_ctx[p]);
         if (!want) {
             MultiCtx *m = multi_ctx[p];
-            uint64_t charge = m->avl.cf_h, ice = m->avl.ice_h, fire = m->avl.fire_h, ripple = m->rip.h, beam = m->magbeam.handle;
+            uint64_t charge = m->avl.cf_h, ice = m->avl.ice_h, fire = m->avl.fire_h, shock = m->avl.shock_h, ripple = m->rip.h, beam = m->magbeam.handle;
             uint64_t stasis = m->stasisfx.handles, ears_mem = m->ears.mem, champ_mem = m->champ.mem;
             uint64_t torch = m->fire_torch.h;
             uint64_t weapon[2] = {m->wfx.h[0], m->wfx.h[1]};
             *m = multi_pristine;
-            m->avl.cf_h = charge, m->avl.ice_h = ice, m->avl.fire_h = fire, m->rip.h = ripple;
+            m->avl.cf_h = charge, m->avl.ice_h = ice, m->avl.fire_h = fire, m->avl.shock_h = shock, m->rip.h = ripple;
             m->magbeam.handle = beam;
             m->stasisfx.handles = stasis;
             m->ears.mem = ears_mem;

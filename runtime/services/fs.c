@@ -2642,6 +2642,10 @@ static bool aoc_usable(void) {
 bool fs_aoc_present(int index) {
     if (index < 1 || index > AOC_MAX || !g_romfs_dir) return false;
     if (!aoc_usable()) return false;
+    // (co-op tests) SAVAGEWIND_NO_AOC=1: the game sees no add-on content, as on a PC without the DLC.
+    static int no_aoc = -1;
+    if (no_aoc < 0) no_aoc = getenv("SAVAGEWIND_NO_AOC") && !strcmp(getenv("SAVAGEWIND_NO_AOC"), "1");
+    if (no_aoc) return false;
     char dir[1100];
     aoc_dir(index, dir, sizeof dir);
     struct stat sb;

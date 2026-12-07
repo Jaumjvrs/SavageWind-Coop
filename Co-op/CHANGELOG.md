@@ -1,5 +1,34 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.2 (2026-12-06)
+
+Plays with 0.5.1, 0.5.0 and 0.4.3 (same co-op protocol 117). With 0.5.1 installed, the launcher offers this update by
+itself.
+
+#### Fixed
+- **Character mods installed only through SWMM were not offered as looks (#78)**: when SWMM keeps only its own packed
+  copy of a mod (no original package left in `SWMM/tmp`), the setup now reads that copy (with the dictionary from your
+  own SWMM install, nothing to download) and registers the character. Tested with Linkle and both Zelda's Ballad
+  versions, two players, Fierce Deity and the Lobster set worn and swapped. The first setup with such mods takes a few
+  minutes longer.
+- **SWMM picked a mod's temporary archive over the installed one (#79)**: the package whose name matches the mod best
+  now wins, and only then the bigger one.
+- **SWMM world mods on their own (e.g. only the HD Texture Pack) were dropped (#69)**: they are applied again.
+- **Shock sparks stayed on the other player's character (#31)**: after one electric shock the partner kept sparking
+  on your screen. The sparks now stop when the shock ends.
+- **Split screen: the picture behind the weapon wheel looked stretched** (a shifted, enlarged second copy of the
+  screen, two rows of hearts). The wheel's soft copy of the world is laid out for a 16:9 screen; in a split-screen
+  half it is now hidden while the world shows live behind the wheel.
+- **Split screen: light strips above and below the weapon wheel**: the dark shade behind the wheel is a square
+  made for 16:9 and covered only the middle of a split-screen half. It now reaches the top and bottom.
+- **A short black flicker when the weapon wheel opens (#74)**, and a stale picture fading over the world when it
+  closes: the wheel now hands over from the game's own still picture to the live world without black frames, and
+  the still picture no longer reappears while the wheel fades out.
+- **SWMM slim mods such as the HD Texture Pack (#69)**: their files are packed in a form only SWMM reads; the setup
+  copied them in as they were, so the HD textures never showed (and save loading crashed beside Linkle). Such a mod
+  now comes from SWMM's own merged copy, where SWMM converted the files. Note: the free HD pack on Nexus is outdated
+  and crashes Savage Wind even without co-op; v1.1 works.
+
 ## 0.5.1 (2026-12-06)
 
 **Update by hand this once:** download the zip and extract its `Co-op` folder over your old one (your saves and

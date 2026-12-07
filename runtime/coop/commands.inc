@@ -39,6 +39,21 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_int(r, "lwcap", lw_wheel_cap);
         return;
     }
+    if (argc >= 3 && !strcmp(argv[1], "lwsettle")) {  // (dev, WHEELFLICK) frames the wheel's still picture stays
+        lw_wheel_settle = (unsigned)atoi(argv[2]);
+        control_field_int(r, "lwsettle", (int)lw_wheel_settle);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "lwlayer")) {  // (dev, WHEELFLICK) frames before the world layer goes on
+        lw_wheel_layer_wait = (unsigned)atoi(argv[2]);
+        control_field_int(r, "lwlayer", (int)lw_wheel_layer_wait);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "lwrestore")) {  // (dev, WHEELFADE) frames before the pictures come back
+        lw_restore_delay = atoi(argv[2]);
+        control_field_int(r, "lwrestore", lw_restore_delay);
+        return;
+    }
     if (argc >= 4 && !strcmp(argv[1], "lwhide")) {  // (dev, LWBGWHEEL) hide pane <name> of screen <slot> behind the wheel
         lw_wheel_hide_slot = (uint32_t)atoi(argv[2]);
         snprintf(lw_wheel_hide_name, sizeof lw_wheel_hide_name, "%s", argv[3]);

@@ -133,10 +133,17 @@ static bool lw_bg_wheel(void) {
     const char *e = getenv("SAVAGEWIND_COOP_LWBGWHEEL");
     return !(e && *e && atoi(e) == 0);
 }
-static uint64_t lw_hidden_pane;  // (the P_Capture_00 we hid: shown again on close)
+static uint64_t lw_hidden_pane, lw_hidden_pane2, lw_grad_pane;  // (the P_Capture_00 / _01 we hid: shown again on close)
+static bool env_on(const char *name, int *cache);
+static volatile unsigned lw_wheel_settle = 6;  // (WHEELFLICK frames; dev `coop lwsettle <n>`)
+static volatile unsigned lw_wheel_layer_wait = 3;  // (WHEELFLICK frames before the world layer is turned on; `coop lwlayer <n>`)
+static volatile int lw_restore_delay = 45;     // (WHEELFADE frames; dev `coop lwrestore <n>`)
+static int lw_restore_left;
+static unsigned lw_wheel_run;  // (frames in a row with the wheel open)
 static void lw_bg_frame(Cpu *c, uint32_t act) {
     int mode = lw_bg_mode();
     bool wheel = (act & 0x04u) && !(act & 0x02u);
+    lw_wheel_run = !wheel ? 0 : lw.frames ? lw_wheel_run + 1 : 1;  // (lw.frames 0: the first frame of this open)
     if (wheel && lw_wheel_layers)
         for (int i = 0; i < 32; i++)
             if (lw_wheel_layers & (1u << i)) lw_layer_n(c, i, 1);
@@ -201,9 +208,12 @@ static void lw_bg_frame(Cpu *c, uint32_t act) {
     }
     if (mode <= 0 || !((act & 0x02u) || (wheel && lw_bg_wheel()))) return;
     if (wheel && mode != 3) mode = 2;  // (the wheel: its capture is not re-made; the picture hidden shows the live world)
-    lw_layer(c, 1);
-    if (!lw_layer_forced) LOG("[coop] liveworld: LWBG mode %d: world layer on behind the %s\n", mode, wheel ? "weapon wheel" : "menu");
-    lw_layer_forced = true;
+    bool own = wheel && lw_wheel_run <= lw_wheel_layer_wait;  // (WHEELFLICK: the game's own first frames: no layer)
+    if (!own) {
+        lw_layer(c, 1);
+        if (!lw_layer_forced) LOG("[coop] liveworld: LWBG mode %d: world layer on behind the %s\n", mode, wheel ? "weapon wheel" : "menu");
+        lw_layer_forced = true;
+    }
     if (mode == 3 || !g_site.screen_mgr) return;
     uint64_t mgr = LD64(g_site.screen_mgr);
     uint32_t slot = wheel ? LW_WHEEL_SCREEN : 0x1du;
@@ -236,6 +246,49 @@ static void lw_bg_frame(Cpu *c, uint32_t act) {
     static bool wheel_said;
     if (wheel && !wheel_said) wheel_said = true, LOG("[coop] liveworld: LWBG wheel: capture pane %llx\n", (unsigned long long)pane);
     if (!in_guest(pane)) return;
+    // (WHEELFLICK, 2026-12-06, #74: "a very slight flicker of black right when you try to switch weapons with the
+    // wheel") turning the world layer back on in the wheel's first frames (while the game makes its still picture)
+    // gave 1-3 black frames per open; the game alone gives none. Now the first lw_wheel_layer_wait frames are the
+    // game's own (its picture), then the layer goes on, and the picture is hidden at frame lw_wheel_settle. Measured
+    // (the window recorded at 60 fps, 3 opens each): layer wait 0/1: 1-3 black frames per
+    // open; 2/3/4: none. 3 and 6 keep a frame of margin for a loaded PC.
+    // (WHEELTALL, 2026-12-06, a split screen play test: "the image looks stretched" behind the wheel) the wheel's
+    // P_Capture_01 draws the game's soft copy of the world laid out for a 16:9 screen; with the still picture hidden it
+    // shows, and in a view of another shape (a split screen half, 960x1080, with wide view) it lands as a shifted,
+    // enlarged second copy (two rows of hearts). Probe (local 960x1080 wide view, each pane hidden in turn): hiding
+    // P_Capture_01 removes the copy and keeps the game's dimming. A 16:9 view keeps it (there it lines up: the soft look).
+    // Hidden from the wheel's first frame (third split video: the copy showed during the game's own first frames).
+    extern float output_view_shape(void);
+    static int wheeltall_c = -1;
+    if (wheel && fabsf(output_view_shape() - 1.0f) > 0.01f && env_on("SAVAGEWIND_COOP_WHEELTALL", &wheeltall_c)) {
+        Cpu sv = *c;
+        c->x[0] = scr, c->x[1] = (uintptr_t)"P_Capture_01", c->x[2] = 0;
+        guest_call(c, A_LW_FIND_PANE);
+        uint64_t soft = c->x[0];
+        *c = sv;
+        if (in_guest(soft) && (LD8(soft + 0x58) & 1u)) {
+            lw_hidden_pane2 = soft;
+            ST8(soft + 0x58, LD8(soft + 0x58) & ~1u);
+        }
+        // The dimming behind the wheel is P_Grad_00, a 1280x1280 square: in a 960-wide half it covers 960x960 px and
+        // leaves light strips at the top and bottom. Stretch it vertically to fill the taller view.
+        if (!lw_grad_pane) {
+            sv = *c;
+            c->x[0] = scr, c->x[1] = (uintptr_t)"P_Grad_00", c->x[2] = 0;
+            guest_call(c, A_LW_FIND_PANE);
+            uint64_t grad = c->x[0];
+            *c = sv;
+            float k = 0.5625f / output_view_shape() * 1.02f;
+            if (in_guest(grad) && k > 1.0f && fabsf(*(float *)(uintptr_t)(grad + 0x4c) - 1.0f) < 0.001f) {
+                lw_grad_pane = grad;
+                *(float *)(uintptr_t)(grad + 0x4c) = k;
+                ST8(grad + 0x58, LD8(grad + 0x58) | 0x10u);
+                LOG("[coop] liveworld: wheel dimming stretched x%.2f for the tall view\n", (double)k);
+            }
+        }
+    }
+    static int wheelflick_c = -1;
+    if (own || (wheel && lw_wheel_run < lw_wheel_settle && env_on("SAVAGEWIND_COOP_WHEELFLICK", &wheelflick_c))) return;
     if (mode == 1) ST8(pane + 0xdb, 1);
     else {
         if (LD8(pane + 0x58) & 1u) lw_hidden_pane = pane;  // (shown again when the menu closes)
@@ -244,7 +297,12 @@ static void lw_bg_frame(Cpu *c, uint32_t act) {
 }
 static void lw_bg_restore(void) {
     if (lw_hidden_pane && in_guest(lw_hidden_pane)) ST8(lw_hidden_pane + 0x58, LD8(lw_hidden_pane + 0x58) | 1u);
-    lw_hidden_pane = 0;
+    if (lw_hidden_pane2 && in_guest(lw_hidden_pane2)) ST8(lw_hidden_pane2 + 0x58, LD8(lw_hidden_pane2 + 0x58) | 1u);
+    if (lw_grad_pane && in_guest(lw_grad_pane)) {
+        *(float *)(uintptr_t)(lw_grad_pane + 0x4c) = 1.0f;
+        ST8(lw_grad_pane + 0x58, LD8(lw_grad_pane + 0x58) | 0x10u);
+    }
+    lw_hidden_pane = lw_hidden_pane2 = lw_grad_pane = 0;
 }
 static int32_t lw_link_life(void) {
     uint64_t pi = player_info_ptr(), a = pi ? LD64(pi + 0x60) : 0;
@@ -291,18 +349,26 @@ static void liveworld_frame(Cpu *c) {
     bool ui_only = act && !((act | req) & ~LW_UI_BITS);
     bool want = ui_only && liveworld_on() && coop_net_on() && local_in_world();
     lw_hit_frame(c, act);
+    if (lw_restore_left > 0 && --lw_restore_left == 0 && !lw.live) lw_bg_restore();
     if (!want) {
         if (lw.live) {
             lw.live = false;
             if (act) {  // (another pause came on top, or co-op ended: the game's own freeze back)
                 if (lw_layer_forced) lw_layer(c, 0);  // (LWBG: the menu's own "world not drawn")
                 lw_layer_forced = false;
+                lw_restore_left = 0;
                 lw_bg_restore();
                 lw_call(c, A_LW_ENTER_PAUSE);
                 LOG("[coop] liveworld: pause bits %x (request %x) came: the world is frozen again\n", act, req);
             } else {
                 lw_layer_forced = false;  // (the game's own exitWorldPause puts the world layer back)
-                lw_bg_restore();
+                // (WHEELFADE, 2026-12-06, a split screen video: on leaving the wheel "a picture appears for a few
+                // frames") the wheel screen still fades out after the close; its still pictures shown again at once
+                // faded out over the live world as a stale ghost (~10 frames). They come back once the fade is over,
+                // or at once when the wheel opens again before that (the game makes a fresh picture then; left hidden,
+                // quick weapon switching opened on a black world, seen in a split-screen recording).
+                lw_restore_left = lw_restore_delay;
+                if (lw_restore_left <= 0) lw_bg_restore();
                 LOG("[coop] liveworld: menu closed after %.1f s (%u frames live)\n",
                     (plat_now_ns() - lw.opened_ns) / 1e9, lw.frames);
             }
@@ -311,6 +377,7 @@ static void liveworld_frame(Cpu *c) {
     }
     if (!lw.live) {
         lw.live = true, lw.frames = 0, lw.opened_ns = plat_now_ns(), lw.life = lw_link_life();
+        if (lw_restore_left > 0) lw_restore_left = 0, lw_bg_restore();
         LOG("[coop] liveworld: %s open: the world keeps running\n", act & 0x04u ? "weapon wheel" : "pause menu / map");
     }
     lw_call(c, A_LW_EXIT_PAUSE);

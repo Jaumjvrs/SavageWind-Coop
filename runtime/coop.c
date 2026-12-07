@@ -584,7 +584,7 @@ static struct {
     struct { uint64_t actor; bool swim; unsigned splashes; } af_s;  // avatarfx_frame
     uint16_t st_was_as; uint8_t st_was_seq;                         // steps_frame
     uint16_t sw_was[2]; uint8_t sw_was_seq[2]; int sw_was_anim; uint8_t sw_was_anim_seq;  // swings_frame
-    int ss_was; uint64_t ice_h, fire_h;                                           // status_frame
+    int ss_was; uint64_t ice_h, fire_h, shock_h, shock_end_ns;                                           // status_frame
     uint32_t status_unit; bool fire_shown, ice_shown;
 } avl = {.sw_was_anim = -1};
 static void environment_publish(Cpu *c, CoopState *s);

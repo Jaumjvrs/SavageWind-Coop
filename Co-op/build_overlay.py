@@ -1202,6 +1202,170 @@ def unyaz(b):
     return bytes(oead.yaz0.decompress(b)) if b[:4] == b'Yaz0' else b
 
 
+# (#78, 2026-12-06) SWMM keeps an installed mod in UKMM's package format: each file Zstandard-compressed with UKMM's
+# dictionary (crates/uk-mod/data/zsdic, built into swmm.exe) and holding a CBOR-encoded resource: {"Binary": bytes}
+# for a model, structured data (Mergeable / Sarc) for actor packs, physics, ... When only that copy is left (no original
+# package in SWMM's tmp), a character mod's models are turned back into the game's Model/*.sbfres here; its other files
+# are dropped, as any character look's non-look files are. The dictionary is read from the player's own swmm.exe (found
+# by its header and checked by its hash), not shipped.
+ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
+UKMM_DICT_HEAD = b'\x37\xa4\x30\xec' + (2036287325).to_bytes(4, 'little')
+UKMM_DICT_LEN = 112640
+UKMM_DICT_SHA256 = 'e0410c5721898d834aa172c82b850285b9d08a25134d29356be80e91c75d85fe'
+_ukmm_dict = None
+
+
+def swmm_exe_candidates():
+    env = os.environ.get('SAVAGEWIND_SWMM_EXE')
+    if env:
+        yield env
+    for base in (os.environ.get('ProgramW6432'), os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')):
+        if base:
+            yield os.path.join(base, 'SWMM', 'swmm.exe')
+    if os.environ.get('LOCALAPPDATA'):
+        yield os.path.join(os.environ['LOCALAPPDATA'], 'Programs', 'SWMM', 'swmm.exe')
+    import shutil
+    for n in ('swmm', 'swmm.exe', 'SWMM'):
+        p = shutil.which(n)
+        if p:
+            yield p
+    home = os.path.expanduser('~')
+    for rel in ('.local/bin/swmm', '.local/share/swmm/swmm', 'Applications/swmm'):
+        yield os.path.join(home, rel)
+
+
+def ukmm_dict():
+    """UKMM's Zstandard dictionary from the player's SWMM program, or None."""
+    global _ukmm_dict
+    if _ukmm_dict is not None:
+        return _ukmm_dict or None
+    import hashlib
+    _ukmm_dict = b''
+    for exe in swmm_exe_candidates():
+        try:
+            if not os.path.isfile(exe) or os.path.getsize(exe) > 512 << 20:
+                continue
+            data = open(exe, 'rb').read()
+        except OSError:
+            continue
+        i = data.find(UKMM_DICT_HEAD)
+        while i >= 0:
+            d = data[i:i + UKMM_DICT_LEN]
+            if hashlib.sha256(d).hexdigest() == UKMM_DICT_SHA256:
+                _ukmm_dict = d
+                print(f'mods: SWMM package dictionary read from {exe}')
+                return d
+            i = data.find(UKMM_DICT_HEAD, i + 1)
+    print('mods: WARNING: SWMM program (swmm.exe) not found: its converted mod files can not be read '
+          '(set SAVAGEWIND_SWMM_EXE to its path)')
+    return None
+
+
+_CBOR_PAIR = re.compile(rb'\x18(.)', re.S)
+
+
+def ukmm_binary(raw):
+    """The bytes of a UKMM {"Binary": [u8...]} resource (CBOR), or None for any other kind."""
+    if raw[:8] != b'\xa1fBinary':
+        return None
+    head, p = raw[8], 9
+    major, info = head >> 5, head & 0x1f
+    if major == 2:  # (a byte string, if a writer ever used one)
+        pass
+    elif major != 4:
+        return None
+    if info < 24:
+        n = info
+    elif info in (24, 25, 26, 27):
+        w = 1 << (info - 24)
+        n, p = int.from_bytes(raw[p:p + w], 'big'), p + w
+    else:
+        return None
+    if major == 2:
+        out = raw[p:p + n]
+    else:
+        # an array of small unsigned ints: a value < 24 is its own byte, 24..255 is 0x18 then the value
+        out = _CBOR_PAIR.sub(rb'\1', raw[p:])
+    return out if len(out) == n else None
+
+
+def swmm_convert_look_dir(d, option=False):
+    """Turn a SWMM-packed character mod (extracted into d) into game files in place: Model/*.bfres (Zstandard + UKMM
+    CBOR) -> Model/*.sbfres (Yaz0). Its other SWMM-packed files are removed (a look uses only its look files).
+    Returns (models converted, files removed, failed)."""
+    if not os.path.isdir(d):
+        return 0, 0, 0
+    packed = []
+    for root, _dirs, files in os.walk(d):
+        for f in files:
+            p = os.path.join(root, f)
+            try:
+                with open(p, 'rb') as fh:
+                    if fh.read(4) == ZSTD_MAGIC:
+                        packed.append(p)
+            except OSError:
+                pass
+    if not packed:
+        return 0, 0, 0
+    zd = ukmm_dict()
+    try:
+        import zstandard
+    except ImportError:
+        zstandard = None
+        print('mods: WARNING: the zstandard module is missing: SWMM-packed mod files can not be read')
+    if not (zd and zstandard):  # (left as they are: a later run with SWMM found converts them)
+        return 0, 0, sum(1 for p in packed if re.search(r'[\\/]Model[\\/][^\\/]+\.bfres$', p))
+    dec = zstandard.ZstdDecompressor(dict_data=zstandard.ZstdCompressionDict(zd, dict_type=zstandard.DICT_TYPE_FULLDICT))
+    conv = removed = failed = 0
+    for p in packed:
+        rel = os.path.relpath(p, d).replace('\\', '/')
+        model = re.search(r'(^|/)Model/[^/]+\.bfres$', rel) is not None
+        data = None
+        if model:
+            try:
+                data = ukmm_binary(dec.decompress(open(p, 'rb').read()))
+            except Exception as e:
+                print(f'mods: WARNING: {rel}: {e}')
+        if data is not None:
+            dst = p[:-len('.bfres')] + '.sbfres'
+            with open(dst, 'wb') as fh:
+                fh.write(bytes(oead.yaz0.compress(data)))
+            conv += 1
+        elif model:
+            failed += 1
+        os.remove(p)
+        if data is None:
+            removed += 1
+    # UKMM splits a pack into its files: Linkle's body (Model/Link), underwear and paraglider came out as loose models,
+    # but the game (and the look builder) read them from Pack/TitleBG.pack. Put them back into a copy of the game's
+    # pack, as the mod's original package has it (seen 2026-12-06: loose only, the player stayed Link).
+    tb_game = os.path.join(GAME, 'Pack', 'TitleBG.pack')
+    tb_mod = os.path.join(d, 'Pack', 'TitleBG.pack')
+    # (not for a SWMM option: laid over the look, a whole copy of the game's pack put the game's Link back; an option
+    # keeps its models loose, which the look builder reads too)
+    if conv and not option and os.path.isfile(tb_game) and not os.path.isfile(tb_mod):
+        gs = oead.Sarc(open(tb_game, 'rb').read())
+        inside = {f.name for f in gs.get_files()}
+        moved = []
+        for root, _dirs, files in os.walk(os.path.join(d, 'Model')):
+            for f in files:
+                rel = 'Model/' + os.path.relpath(os.path.join(root, f), os.path.join(d, 'Model')).replace('\\', '/')
+                if rel in inside:
+                    moved.append((rel, os.path.join(root, f)))
+        if moved:
+            w = oead.SarcWriter.from_sarc(gs)
+            for rel, p in moved:
+                w.files[rel] = open(p, 'rb').read()
+                os.remove(p)
+            os.makedirs(os.path.dirname(tb_mod), exist_ok=True)
+            _align, blob = w.write()
+            with open(tb_mod, 'wb') as fh:
+                fh.write(bytes(blob))
+            print(f'mods: {len(moved)} model(s) put back into its Pack/TitleBG.pack: '
+                  + ', '.join(r.split('/')[-1] for r, _p in moved[:6]) + (' ...' if len(moved) > 6 else ''))
+    return conv, removed - failed, failed
+
+
 # (2026-12-03 PATCHPACK, user report: Linkle lost her hair after a load, fixed by changing the tunic and back) The
 # Linkle mod's armor actor packs are BNP-style PATCHES: Armor_001_Head_B (the Hylian hood worn with the Rito top) holds
 # only its cloth file - no ActorLink, model list or params - so the game could not create it and her head was bare
@@ -2563,6 +2727,11 @@ def main():
         name, sep, d = spec.partition('=')
         if sep:
             look_opts.setdefault(name, []).append(d)
+    for name, d, opt in [(n, d, False) for n, d, _s in look_specs] + [(n, d, True) for n, ds in look_opts.items() for d in ds]:
+        conv, removed, failed = swmm_convert_look_dir(d, opt)  # (#78: SWMM's packed copy of a character mod)
+        if conv or removed or failed:
+            print(f'mods: look {name}: {conv} model(s) read from its SWMM package, {removed} other SWMM-packed file(s) '
+                  f'not used (a look uses only its look files)' + (f', {failed} model(s) could NOT be read' if failed else ''))
     if look_opts:
         look_specs = [(n, merge_look_options(n, d, look_opts[n]) if n in look_opts and os.path.isdir(d) else d, s)
                       for n, d, s in look_specs]

@@ -140,6 +140,8 @@ find_or_create_python() {
         echo "Installing oead==1.3.0 into $venv..." >&2
         "$py" -m pip install 'oead==1.3.0' >&2
     fi
+    # (#78) zstandard reads SWMM's packed copies of character mods; without it the setup still works, without those
+    "$py" -c 'import zstandard' >/dev/null 2>&1 || "$py" -m pip install 'zstandard==0.26.0' >&2 || true
     echo "$py"
 }
 
@@ -347,6 +349,15 @@ permod_enabled_mods_raw() {  # <profile.yml> -> the enabled mods in the profile'
         END { flush() }
     ' "$1"
 }
+# (#69) same as Test-CoopZstdTree: one of the first 300 files starts with the Zstandard magic (SWMM slim packages hold
+# files packed for SWMM, which converts them when it merges; the game can not read them as they are)
+permod_zstd_tree() {
+    local f
+    while IFS= read -r -d '' f; do
+        [[ "$(head -c 4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')" == 28b52ffd ]] && return 0
+    done < <(find "$1" -type f -print0 2>/dev/null | head -z -n 300)
+    return 1
+}
 permod_is_look_dir() {  # same files as Test-CoopLookDir
     local root rel
     for root in "$1" "$1/romfs"; do
@@ -453,7 +464,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     permod_log "SWMM storage $storage, ${#ids[@]} enabled mod(s): $(IFS=';'; echo "${names[*]:-}")"
     (( ${#ids[@]} )) || return 1
     # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
-    local -A pkg_of=() pkg_size=()
+    local -A pkg_of=() pkg_size=() pkg_len=()
     local pk base stem i k best bestlen sz nn pkgs=()
     for pk in "$storage"/tmp/*.bnp "$storage"/tmp/*.7z "$storage"/tmp/*.zip; do  # (#44: SWMM+ "swmm-slim" packages are .zip)
         [[ -f "$pk" ]] || continue
@@ -469,8 +480,10 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         done
         (( best >= 0 )) || continue
         sz="$(stat -c %s "$pk")"
-        # (two packages of one mod, a standalone and an all-in-one: keep the bigger one)
-        if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; fi
+        # (two packages of one mod: the better name match wins (#79: a mod's BCML and UKMM variants both in tmp); the
+        # same match, a standalone and an all-in-one: the bigger one)
+        if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_len[$best]} < bestlen )) ||
+           (( ${pkg_len[$best]} == bestlen && ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; pkg_len[$best]=$bestlen; fi
     done
     permod_log "converted packages in tmp: $(IFS=';'; echo "${pkgs[*]:-}")"
     # (#69, 2026-12-06) SWMM 0.2.6 can leave tmp without a mod's package: the original zip it installed stays in its
@@ -495,7 +508,10 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             (( best >= 0 )) || continue
             [[ -n "${pkg_of[$best]:-}" && -z "${from_mods[$best]:-}" ]] && continue
             sz="$(stat -c %s "$pk")"
-            if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_size[$best]} < sz )); then pkg_of[$best]="$pk"; pkg_size[$best]=$sz; from_mods[$best]=1; fi
+            if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_len[$best]} < bestlen )) ||
+               (( ${pkg_len[$best]} == bestlen && ${pkg_size[$best]} < sz )); then
+                pkg_of[$best]="$pk"; pkg_size[$best]=$sz; pkg_len[$best]=$bestlen; from_mods[$best]=1
+            fi
         done < <(find "$storage/mods" -maxdepth 4 -type f \( -iname '*.bnp' -o -iname '*.7z' -o -iname '*.zip' \) -print0 2>/dev/null)
         for i in "${!from_mods[@]}"; do from_log+=("${names[$i]} <- $(basename "${pkg_of[$i]}")"); done
         (( ${#from_log[@]} )) && permod_log "packages from SWMM's mods folder (none in tmp): $(IFS=';'; echo "${from_log[*]}")"
@@ -522,7 +538,23 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             permod_log "could not unpack $(basename "$pk") for '$name' (install p7zip); taken from SWMM's merged overlay"; skipped+=("$name"); continue
         fi
         unset 'dirs[-1]'; dir="${dirs[0]}"
-        if permod_is_look_dir "$dir"; then
+        islook=0; permod_is_look_dir "$dir" && islook=1
+        # (#78) SWMM's own packed copy of a character mod (UKMM format, Model/*.bfres): build_overlay.py reads its models
+        # back. Like any look, only its look files are used (not added to the merged-overlay fallback: a character mod's
+        # UI/Voice/Event from there crash the game at boot, as on Windows).
+        zstd=0; permod_zstd_tree "$dir" && zstd=1
+        if (( zstd && ! islook )) && { compgen -G "$dir/Model/Armor_*.bfres" >/dev/null || compgen -G "$dir/Model/Link*.bfres" >/dev/null; }; then
+            permod_log "'$name' <- $(basename "$pk"): SWMM's packed copy of a character mod: its models are read from it"
+            islook=1; zstd=0
+        fi
+        if (( zstd )); then
+            if (( ! islook )); then
+                permod_log "'$name' <- $(basename "$pk"): its files are packed for SWMM (Zstandard); taken from SWMM's merged overlay, where SWMM converted them"
+                skipped+=("$name"); continue
+            fi
+            permod_log "WARNING: '$name' <- $(basename "$pk"): some files are packed for SWMM (Zstandard); the game can not read those"
+        fi
+        if (( islook )); then
             # look name as on Windows: "The Linkle Mod (x)" -> Linkle, at most 24 characters, "Linkle 2" for a second one
             nm="$(printf '%s' "$name" | sed -E -e 's/[[:space:]]*[([].*$//' -e 's/[[:space:]]*&.*$//' -e 's/[[:space:]]+[Mm][Oo][Dd][[:space:]]*$//' -e 's/^[Tt][Hh][Ee][[:space:]]+//' | tr -cd 'A-Za-z0-9 _-' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
             nm="${nm:0:24}"; nm="$(printf '%s' "$nm" | sed -E 's/[[:space:]]+$//')"
@@ -541,7 +573,10 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             worldnames+=("$name")
         fi
     done
-    if (( ${#looks[@]} == 0 )); then permod_log "no character look among the SWMM mods; using the merged overlay"; return 1; fi
+    # (#69, 2026-12-06) world mods alone (e.g. the HD Texture Pack) are applied as world mods: falling back to the merged
+    # overlay made it "looks only" (its armor textures look like a character mod) and dropped every world file
+    if (( ${#looks[@]} == 0 && ${#worlds[@]} == 0 && ${#skipped[@]} == 0 )); then permod_log "no character look among the SWMM mods; using the merged overlay"; return 1; fi
+    (( ${#looks[@]} == 0 )) && permod_log "no character look among the SWMM mods; ${#worldnames[@]} world mod(s) applied"
     # (2026-12-04, #44) never drop a mod silently: SWMM's merged overlay comes last as a world layer (build_overlay.py
     # leaves out every file the character-look mods ship); the names go to savagewind-mods.txt
     local fall=() names_out=("${looknames[@]}" "${worldnames[@]}")
@@ -554,7 +589,8 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         fi
     fi
     local nameargs=()
-    for n in "${names_out[@]}"; do nameargs+=(--mod-name "$n"); done
+    local -A seen_name=()  # (#78: a packed look is both a look and a merged-overlay mod)
+    for n in "${names_out[@]}"; do [[ -n "${seen_name[$n]:-}" ]] && continue; seen_name[$n]=1; nameargs+=(--mod-name "$n"); done
     PERMOD_ARGS=("${looks[@]}" "${worlds[@]}" "${fall[@]}" "${nameargs[@]}")
 }
 

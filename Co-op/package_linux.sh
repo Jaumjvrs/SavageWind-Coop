@@ -34,10 +34,11 @@ echo "game library ids: $(echo $ids)"
 
 echo "== 3/4 the setup program (builds the co-op files from the player's game files)"
 V=$L/coop-venv
+"$V/bin/python" -c 'import zstandard' 2>/dev/null || rm -rf "$V"  # (#78: a venv made before zstandard was needed)
 [ -x "$V/bin/pyinstaller" ] || { rm -rf "$V" && python3.12 -m venv "$V" &&
-    "$V/bin/python" -m pip install -q --disable-pip-version-check oead==1.3.0 pyinstaller==6.22.3; }
+    "$V/bin/python" -m pip install -q --disable-pip-version-check oead==1.3.0 zstandard==0.26.0 pyinstaller==6.22.3; }
 "$V/bin/python" -m PyInstaller --noconfirm --clean --log-level WARN --onedir --name coop-overlay \
-    --paths Co-op --hidden-import astree_tables --hidden-import bfres_rename --hidden-import look_clips --hidden-import armor_dye \
+    --paths Co-op --hidden-import astree_tables --hidden-import bfres_rename --hidden-import look_clips --hidden-import armor_dye --hidden-import zstandard \
     --distpath "$L/coop-overlay-dist" --workpath "$L/coop-pyinstaller" \
     --specpath "$L/coop-pyinstaller" Co-op/build_overlay.py
 
