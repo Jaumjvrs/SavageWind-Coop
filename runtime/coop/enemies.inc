@@ -257,6 +257,26 @@ static struct Enemy {
     char name[48];
 } enemies[ENEMY_TABLE];
 static int enemy_count;
+
+// (#80, SAVELOADHP) Loading a save brought the enemies back to their start but not their health: the damage totals
+// (ours and the partner's, kept for the whole session) were applied again to the reloaded copy (a player's log: the
+// plateau Bokoblin re-attached 13/13 with own damage 12, set to 1). A load rewinds the loader's world, so the damage
+// counted until then is forgotten here: both bases move to the current totals (the totals sent stay as they are; the
+// other game keeps its own view until it loads too). When both players load, both start from full health again.
+// Kills are not touched (SESSIONKILLS). SAVAGEWIND_COOP_SAVELOADHP=0: old behaviour.
+static void enemies_save_loaded(void) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_SAVELOADHP", &on_c)) return;
+    // The partner's totals are cut at coop_net (also for enemies not in our table yet: a copy we first meet after the
+    // load must not take the old damage either), so what remote_damage returns starts again from 0 here.
+    int nr = coop_net_damage_forget(), n = 0;
+    for (int i = 0; i < enemy_count; i++) {
+        struct Enemy *e = &enemies[i];
+        if (e->own != e->own_base) n++;
+        e->own_base = e->own, e->remote_base = 0, e->applied_remote = 0, e->hitfx_remote = 0;
+    }
+    LOG("[coop] reload: damage dealt before the load is forgotten here (ours on %d enemies, the others' on %d)\n", n, nr);
+}
 static volatile int enemy_report;  // `coop enemies`: log the table on the game thread
 static uint64_t enemy_scan_ns;
 static uint32_t enemy_area;

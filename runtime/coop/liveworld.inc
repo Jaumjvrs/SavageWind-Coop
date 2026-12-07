@@ -42,6 +42,29 @@ static struct {
 static volatile uint64_t lw_close_until;  // (input.c) close the menu until then
 static volatile uint32_t lw_close_kind;   // 2: pause menu / map (B), 4: weapon wheel (D-pad let go)
 
+// (#80) One Cancel press only backs out one level: with a page of the pause menu open (Load game, Options) a hit
+// left the pause menu itself open, and the held-back hit came only after the player closed it. So the close is
+// pressed again, a few times, while a menu is still open. SAVAGEWIND_COOP_LWRECLOSE=0: one press, as before.
+static struct { int left; uint64_t next_ns; } lw_reclose;
+static void lw_close_arm(uint32_t kind) {
+    uint64_t now = plat_now_ns();
+    if (!__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&lw_close_kind, kind, __ATOMIC_RELAXED);
+        __atomic_store_n(&lw_close_until, now + 250000000ull, __ATOMIC_RELEASE);
+    }
+    static int reclose_c = -1;
+    if (env_on("SAVAGEWIND_COOP_LWRECLOSE", &reclose_c)) lw_reclose.left = 5, lw_reclose.next_ns = now + 450000000ull;
+}
+static void lw_reclose_frame(uint32_t act) {
+    if (lw_reclose.left <= 0) return;
+    uint64_t now = plat_now_ns();
+    if (now < lw_reclose.next_ns || __atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) return;
+    lw_reclose.left--, lw_reclose.next_ns = now + 450000000ull;
+    __atomic_store_n(&lw_close_kind, act & 0x04u, __ATOMIC_RELAXED);
+    __atomic_store_n(&lw_close_until, now + 250000000ull, __ATOMIC_RELEASE);
+    LOG("[coop] liveworld: the menu is still open after the hit: pressing close again (%d left)\n", lw_reclose.left);
+}
+
 // (input.c, the pad poll, after every other button source)
 uint64_t coop_liveworld_buttons(uint64_t b) {
     uint64_t until = __atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE);
@@ -351,6 +374,7 @@ static void liveworld_frame(Cpu *c) {
     lw_hit_frame(c, act);
     if (lw_restore_left > 0 && --lw_restore_left == 0 && !lw.live) lw_bg_restore();
     if (!want) {
+        lw_reclose.left = 0;
         if (lw.live) {
             lw.live = false;
             if (act) {  // (another pause came on top, or co-op ended: the game's own freeze back)
@@ -385,6 +409,7 @@ static void liveworld_frame(Cpu *c) {
     lw_bg_frame(c, act);
     lw_shader_time_one();
     lw.frames++;
+    lw_reclose_frame(act);
     static int hitclose_c = -1;
     int32_t life = lw_link_life();
     static int lwdbg_c = -1;
@@ -412,16 +437,12 @@ static void liveworld_frame(Cpu *c) {
             lw_hit.kind = (int)LD32(r + 0x54), lw_hit.flags = (int)LD32(r + 0x8c);
             LOG("[coop] liveworld: an enemy hit Link (%u quarter hearts, reaction %u) with the %s open: closing it\n",
                 dmg, lvl, act & 0x04u ? "weapon wheel" : "menu");
-            if (!__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&lw_close_kind, act & 0x04u, __ATOMIC_RELAXED);
-                __atomic_store_n(&lw_close_until, plat_now_ns() + 250000000ull, __ATOMIC_RELEASE);
-            }
+            lw_close_arm(act & 0x04u);
         }
     }
     if (life >= 0 && lw.life > 0 && life < lw.life && env_on("SAVAGEWIND_COOP_LWHITCLOSE", &hitclose_c) &&
         !__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(&lw_close_kind, act & 0x04u, __ATOMIC_RELAXED);
-        __atomic_store_n(&lw_close_until, plat_now_ns() + 250000000ull, __ATOMIC_RELEASE);
+        lw_close_arm(act & 0x04u);
         LOG("[coop] liveworld: Link was hit (%d -> %d quarter hearts) with the %s open: closing it\n", lw.life, life,
             act & 0x04u ? "weapon wheel" : "menu");
     }

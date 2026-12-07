@@ -473,6 +473,7 @@ typedef struct {
 void coop_net_set_enemies(const CoopEnemyDamage *e, int n);  // this side's totals (sent with every state packet;
                                                              // n <= COOP_ENEMY_MAX, the host up to COOP_ENEMY_LOCAL_MAX)
 uint32_t coop_net_remote_damage(uint32_t hash);               // the peer's total for that enemy (0: none known)
+int coop_net_damage_forget(void);                         // (#80) we loaded a save: the others' damage so far no longer counts
 // The peer's newest position for that enemy and its age; false when the peer never sent one.
 // as (may be NULL): its AS name, cap bytes.
 bool coop_net_remote_enemy_pos(uint32_t hash, float pos[3], float rot[4], double *age_s, char *as, size_t cap);

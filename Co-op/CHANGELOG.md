@@ -1,5 +1,21 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.3 (2026-12-07)
+
+Plays with 0.5.2, 0.5.1, 0.5.0 and 0.4.3 (same co-op protocol 117). With 0.5.1 or newer installed, the launcher offers
+this update by itself. The first launch rebuilds the co-op files once (a few minutes).
+
+#### Fixed
+- **Enemies kept their lost health after loading a save (#80)**: the enemies went back to where they started, but
+  with the damage dealt before the load. A save load now forgets that damage, yours and your partner's. If only one
+  of you loads, the other still sees the enemy as it was in their own game.
+- **A hit with a page of the pause menu open (#80)**: with Live world and "hits close menus", a hit while Load game,
+  Options or another page was open only went back to the pause menu, and the hit landed only after you closed it.
+  The whole menu now closes and the hit lands right away.
+- **Crash when equipping some armour with a character look (#77)**: e.g. Linkle with the Phantom Ganon Skull. Linkle's
+  version of the skull uses the Climbing Headgear's cloth, a bit bigger than the game's own, and the co-op files kept
+  the game's smaller memory budget for it. Such files now get a big enough budget.
+
 ## 0.5.2 (2026-12-06)
 
 Plays with 0.5.1, 0.5.0 and 0.4.3 (same co-op protocol 117). With 0.5.1 installed, the launcher offers this update by

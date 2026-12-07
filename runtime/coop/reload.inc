@@ -13,6 +13,7 @@
 #define RELOAD_SETTLE_NS 3000000000ull
 #define RELOAD_MAX_NS 60000000000ull
 static struct { bool on, woke; uint64_t since_ns, end_ns; } rguard;
+static void enemies_save_loaded(void);  // (enemies.inc, #80 SAVELOADHP)
 static bool reload_guard(void) { return rguard.on; }
 static void reload_guard_frame(uint64_t now) {
     static int on_c = -1;
@@ -20,7 +21,10 @@ static void reload_guard_frame(uint64_t now) {
     bool ev = framepace_in_event();
     const char *nm = ev ? framepace_event_name() : "";
     if (ev && !strncmp(nm, RELOAD_EVENT, sizeof RELOAD_EVENT - 1)) {
-        if (!rguard.on) LOG("[coop] reload: a save is loading (%s): nothing of the teardown is sent\n", nm);
+        if (!rguard.on) {
+            LOG("[coop] reload: a save is loading (%s): nothing of the teardown is sent\n", nm);
+            enemies_save_loaded();
+        }
         rguard.on = true, rguard.woke = false, rguard.since_ns = now, rguard.end_ns = 0;
         return;
     }

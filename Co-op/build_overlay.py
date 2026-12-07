@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-05-alldye'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-07-clothpack'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -2611,6 +2611,21 @@ def patch_look_rstb(out):
             theirs = game_inner[f]
             for n in mine.get_files():
                 size, game_size = len(unyaz(bytes(n.data))), theirs.get(n.name, 0)
+                # (#77, 2026-12-07) a file the game's pack of that name lacks: Linkle's Phantom Ganon Skull
+                # (Armor_180_Head) carries the Climbing Headgear cloth Physics/Cloth/Armor_053/Armor_053_Head.hkcl
+                # (72,368 B; the game's, in Armor_053_Head, is 71,088 B), so it was skipped and equipping crashed
+                # (write at 0, the same frames as #45). Its game size is taken from the pack named after the file.
+                if not game_size:
+                    own = os.path.splitext(os.path.basename(n.name))[0] + '.sbactorpack'
+                    op = os.path.join(GAME, 'Actor', 'Pack', own)
+                    if own != f and os.path.isfile(op):
+                        if own not in game_inner:
+                            try:
+                                game_inner[own] = {x.name: len(unyaz(bytes(x.data)))
+                                                   for x in oead.Sarc(unyaz(open(op, 'rb').read())).get_files()}
+                            except (OSError, RuntimeError, ValueError):
+                                game_inner[own] = {}
+                        game_size = game_inner[own].get(n.name, 0)
                 ge = game_entry(n.name)
                 if not ge or not game_size or size <= game_size:
                     continue

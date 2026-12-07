@@ -1043,6 +1043,7 @@ typedef struct {
     uint64_t pos_at[REMOTE_ENEMIES];     // when it arrived (0: never)
     uint64_t heard[REMOTE_ENEMIES];      // when the link last sent this enemy at all
     uint32_t flags_seq[REMOTE_ENEMIES];  // packet seq of the flags kept in en[].flags
+    uint32_t dmg_floor[REMOTE_ENEMIES];      // (#80 SAVELOADHP) the total when we loaded a save: only damage past it counts here
     int n;
     CoopEvent out[EVENT_QUEUE];  // unacknowledged, oldest first
     int out_count;
@@ -2227,11 +2228,28 @@ static uint32_t damage_sum(uint32_t hash, int except) {
     }
     return d > 1000000 ? 1000000 : (uint32_t)d;
 }
+// (#80 SAVELOADHP) The total seen here: past the floor set when we last loaded a save (a load rewinds our world; the
+// other players' totals are still sent and relayed whole, damage_sum).
 uint32_t coop_net_remote_damage(uint32_t hash) {
     pthread_mutex_lock(&lock);
-    uint32_t d = damage_sum(hash, -1);
+    uint64_t d = 0;
+    for (int L = 0; L < COOP_MAX_PLAYERS; L++) {
+        if (!link_on(L)) continue;
+        int k = link_find(&wl[L], hash);
+        if (k >= 0 && wl[L].en[k].damage > wl[L].dmg_floor[k]) d += wl[L].en[k].damage - wl[L].dmg_floor[k];
+    }
     pthread_mutex_unlock(&lock);
-    return d;
+    return d > 1000000 ? 1000000 : (uint32_t)d;
+}
+// (#80 SAVELOADHP) we loaded a save: the damage the other players dealt until now no longer counts here
+int coop_net_damage_forget(void) {
+    pthread_mutex_lock(&lock);
+    int n = 0;
+    for (int L = 0; L < COOP_MAX_PLAYERS; L++)
+        for (int k = 0; k < wl[L].n; k++)
+            if (wl[L].dmg_floor[k] != wl[L].en[k].damage) wl[L].dmg_floor[k] = wl[L].en[k].damage, n++;
+    pthread_mutex_unlock(&lock);
+    return n;
 }
 
 static bool finite_pos(const CoopEnemyDamage *e) {
@@ -2259,7 +2277,7 @@ static void take_remote_enemies(int L, const CoopEnemyPacket *p) {
                 k = w->n++;
             }
             w->en[k] = (CoopEnemyDamage){.hash = h};
-            w->pos_seq[k] = 0, w->pos_at[k] = 0, w->heard[k] = 0;
+            w->pos_seq[k] = 0, w->pos_at[k] = 0, w->heard[k] = 0, w->dmg_floor[k] = 0;
         }
         if (!w->heard[k] || (int32_t)(p->seq - w->flags_seq[k]) >= 0) {  // (newest flags win)
             w->en[k].flags = p->e[i].flags & (COOP_ENEMY_POS | COOP_ENEMY_LOADED | COOP_ENEMY_GUEST_RUNS | COOP_ENEMY_SPAWNED |
