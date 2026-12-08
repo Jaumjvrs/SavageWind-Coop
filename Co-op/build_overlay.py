@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-08-mergedrstb'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-08-optmerged'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1381,9 +1381,46 @@ def swmm_convert_look_dir(d, option=False):
                 fh.write(bytes(blob))
             print(f'mods: {len(moved)} model(s) put back into its Pack/TitleBG.pack: '
                   + ', '.join(r.split('/')[-1] for r, _p in moved[:6]) + (' ...' if len(moved) > 6 else ''))
-    if conv and not option and others and SWMM_MERGED:
-        removed -= _swmm_look_from_merged(d, others, SWMM_MERGED)
+    SWMM_PACKED_OTHERS[os.path.normcase(os.path.abspath(d))] = (others, conv, option)
+    # (its other files are taken from SWMM's merged overlay by swmm_looks_from_merged, once its options are read too)
     return conv, removed - failed, failed
+
+
+# (2026-12-08, OPTMERGED, discussion 15 on 0.5.7: Zelda's Ballad's Shield Fix and animations did nothing) Per SWMM-packed
+# look / option folder: (its non-model packed files, models converted, is an option). A packed option kept only its
+# models: its other files (Shield Fix: 33 Weapon_Shield packs; an animation option: AS files in GameROMPlayer) were
+# deleted, and OPTWORLD reads only BNP logs. SWMM's merged overlay holds them converted, with the ticked options applied.
+SWMM_PACKED_OTHERS = {}
+MERGED_WORLD_FILES = []  # (world-layer files copied from the merged overlay: their table entries come from SWMM's too)
+
+
+def swmm_looks_from_merged(look_specs, look_opts):
+    """Each SWMM-packed look takes its other look files from SWMM's merged overlay (_swmm_look_from_merged), with the
+    look files its packed options change added (they are merged into the same files). Returns how many were taken."""
+    if not SWMM_MERGED:
+        return 0
+    n = 0
+    for name, d, _s in look_specs:
+        others, conv, _opt = SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(d)), (set(), 0, False))
+        if not conv:
+            continue
+        want = set(others)
+        if os.environ.get('SAVAGEWIND_COOP_OPTMERGED') != '0':
+            for od in look_opts.get(name, []):
+                o_others = SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(od)), (set(),))[0]
+                want |= {r for r in o_others if not _option_world_rel(r)}
+        if want:
+            n += _swmm_look_from_merged(d, want, SWMM_MERGED)
+    return n
+
+
+def _option_world_rel(r):
+    """An option's world actor pack, by its packed name (UKMM drops the Yaz0 's': Actor/Pack/X.bactorpack): the game's
+    name (Actor/Pack/X.sbactorpack), or None for anything else (look actors included)."""
+    if not r.startswith('Actor/Pack/') or not r.endswith(('.bactorpack', '.sbactorpack')):
+        return None
+    g = r if r.endswith('.sbactorpack') else r[:-len('.bactorpack')] + '.sbactorpack'
+    return None if _LOOK_ACTOR_RE.match(g) else g
 
 
 # (2026-12-08, GitHub discussion 15: Zelda's Ballad's animations and voice gone after 0.5.5) A SWMM-packed character
@@ -1560,6 +1597,7 @@ _LOOK_ACTOR_RE = re.compile(r'^Actor/Pack/(Armor_|Player|GameROMPlayer|Link|Obj_
 
 
 def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
+    global MERGED_RSTB_SRC
     if os.environ.get('SAVAGEWIND_COOP_OPTWORLD') == '0':
         return 0
     import shutil
@@ -1576,6 +1614,16 @@ def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
             for k in dm:
                 if k[0].startswith('Actor/Pack/') and k[0].endswith('.sbactorpack') and not _LOOK_ACTOR_RE.match(k[0]):
                     rels.add(k[0])
+            # (OPTMERGED) a SWMM-packed option: its world actor packs as SWMM converted them (merged overlay, with the
+            # ticked options applied); its own packed copies were deleted (UKMM data)
+            merged_src = {}
+            if SWMM_MERGED and os.environ.get('SAVAGEWIND_COOP_OPTMERGED') != '0':
+                for r in SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(od)), (set(),))[0]:
+                    g = _option_world_rel(r)
+                    p = os.path.join(SWMM_MERGED, *g.split('/')) if g else None
+                    if p and os.path.isfile(p):
+                        merged_src[g] = p
+                        rels.add(g)
             if not rels:
                 continue
             opt_root = os.path.dirname(os.path.dirname(os.path.abspath(od)))  # (<cache>/<mod>/options/<option>)
@@ -1583,8 +1631,11 @@ def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
             shutil.rmtree(out, ignore_errors=True)
             n = 0
             for r in sorted(rels):
-                src = next((p for p in (os.path.join(od, *r.split('/')), os.path.join(base_dir, *r.split('/')),
+                src = merged_src.get(r) or next((p for p in (os.path.join(od, *r.split('/')), os.path.join(base_dir, *r.split('/')),
                                         os.path.join(GAME, *r.split('/'))) if os.path.isfile(p)), None)
+                if r in merged_src:
+                    MERGED_RSTB_SRC = SWMM_MERGED
+                    MERGED_WORLD_FILES.append((r, os.path.join(out, *r.split('/'))))
                 if src is None:
                     continue
                 raw = open(src, 'rb').read()
@@ -2698,6 +2749,11 @@ def merged_rstb_wants(out, want):
                 except OSError:
                     continue
                 note(rel, data, 0)
+    for rel, fp in MERGED_WORLD_FILES:  # (OPTMERGED: an option's world packs taken from the merged overlay)
+        try:
+            note(rel, open(fp, 'rb').read(), 0)
+        except OSError:
+            pass
     print(f'look RSTB: {len(names)} entries from SWMM\'s merged table for the look files it converted')
     return names
 
@@ -2970,6 +3026,7 @@ def main():
         if conv or removed or failed:
             print(f'mods: look {name}: {conv} model(s) read from its SWMM package, {removed} other SWMM-packed file(s) '
                   f'not used (a look uses only its look files)' + (f', {failed} model(s) could NOT be read' if failed else ''))
+    swmm_looks_from_merged(look_specs, look_opts)  # (its voice / animation lists / armor packs, with its options')
     if look_opts and not mods_off:
         for n, d, _s in look_specs:
             if n in look_opts:

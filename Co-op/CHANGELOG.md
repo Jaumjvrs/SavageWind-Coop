@@ -1,5 +1,16 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.7.1 (2026-12-08)
+
+Same co-op protocol as 0.5.6 and 0.5.7 (123), so they play together. Recommended for everyone who uses a character
+mod from SWMM+ with ticked options; the co-op files are rebuilt once at the next start.
+
+#### Fixed
+- **A character mod's ticked SWMM+ options did nothing when SWMM+ keeps the mod packed (discussion #15)**, e.g. the
+  Shield Fix and Replacement Animations options of Zelda's Ballad (Unofficial Standalone Port). Only the options'
+  models were used. Their other files (Shield Fix's 33 shields, an option's animation files) now come from SWMM+'s
+  converted copy, with SWMM+'s own sizes.
+
 ## 0.5.7 (2026-12-08)
 
 Same co-op protocol as 0.5.6 (123), so 0.5.7 plays with 0.5.6. Updating is recommended for everyone who uses a
