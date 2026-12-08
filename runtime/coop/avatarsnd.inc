@@ -469,11 +469,25 @@ static void swings_frame(Cpu *c, const CoopState *rs, bool have) {
 
 // (polish2, 2026-11-20) The ice block while frozen: "Frozen" (ELink, looping) fired WITH a handle so it can be
 // stopped (A_FX_KILL, avatarfx.inc) on the break / when the state ends. SAVAGEWIND_COOP_FROZENFX=1 turns it on.
+// An XLink handle (0x20 bytes) has two halves, like the game's (FUN_710159f9a0): +0 the ELink effect and its
+// generation at +8, +0x10 the SLink sound and its generation at +0x18.
+static bool slink_live_sound(uint64_t h) {
+    uint64_t s = h ? LD64(h + 0x10) : 0;
+    return in_guest(s) && in_guest(s + 0x24) && LD32(s + 0x20) == LD32(h + 0x18);
+}
+static bool xl_handle_live(uint64_t h) { return elink_live_effect(h) || slink_live_sound(h); }
+#define A_SND_KILL 0x700056cc8cull  // (the SLink half of the game's handle stop FUN_710159f9e4: (handle+0x10, -1))
 static void status_effect_stop(Cpu *c, uint64_t h) {
     if (h && elink_live_effect(h)) {
         Cpu saved = *c;
         c->x[0] = h;
         guest_call(c, A_FX_KILL);  // (checks the id itself)
+        *c = saved;
+    }
+    if (h && slink_live_sound(h)) {
+        Cpu saved = *c;
+        c->x[0] = h + 0x10, c->x[1] = 0xffffffffull;
+        guest_call(c, A_SND_KILL);
         *c = saved;
     }
     if (h) memset((void *)(uintptr_t)h, 0, 0x20);
@@ -543,9 +557,12 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
     bool shock_stop = env_on("SAVAGEWIND_COOP_SHOCKSTOP", &shock_stop_c);
     uint64_t tnow = plat_now_ns();
     if (avl.shock_end_ns && (now != 1 || tnow >= avl.shock_end_ns)) {
+        bool snd_was = slink_live_sound(avl.shock_h);
         status_effect_stop(c, avl.shock_h);
         avl.shock_end_ns = 0;
-        if (said++ < 40 || coop_look_log()) LOG("[coop] snd: status ElectricShock on the avatar -> stopped (%s)\n", now != 1 ? "shock over" : "time cap");
+        if (said++ < 40 || coop_look_log())
+            LOG("[coop] snd: status ElectricShock on the avatar -> stopped (%s; sound %s)\n", now != 1 ? "shock over" : "time cap",
+                snd_was ? "was live, stopped" : "not live");
     }
     if (now == avl.ss_was) return;
     bool ok = true;
@@ -554,9 +571,20 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
         what = "ElectricShock";
         status_effect_stop(c, avl.shock_h);
         if (!avl.shock_h) avl.shock_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-        ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_ELINK, avl.shock_h);
-        xl_event(c, avatar.actor, "ElectricShock", XL_EV_SLINK);
-        if (elink_live_effect(avl.shock_h)) avl.shock_end_ns = tnow + SHOCK_FX_MAX_NS;
+        // (SHOCKSND, GitHub #31: the partner's shock sound never stopped) The shock sound loops too. It was fired without a handle, so nothing could stop it. Now sparks and sound are
+        // fired together with one handle, as the game does for its own Link (mode 2 with a handle, FUN_71009f8b4c),
+        // and status_effect_stop ends both halves. SAVAGEWIND_COOP_SHOCKSND=0: the sound fired on its own, as before.
+        static int shock_snd_c = -1;
+        if (env_on("SAVAGEWIND_COOP_SHOCKSND", &shock_snd_c)) {
+            ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_BOTH, avl.shock_h);
+        } else {
+            ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_ELINK, avl.shock_h);
+            xl_event(c, avatar.actor, "ElectricShock", XL_EV_SLINK);
+        }
+        if (xl_handle_live(avl.shock_h)) avl.shock_end_ns = tnow + SHOCK_FX_MAX_NS;
+        if (said < 40 || coop_look_log())
+            LOG("[coop] snd: ElectricShock handle: sparks %s, sound %s\n", elink_live_effect(avl.shock_h) ? "live" : "none",
+                slink_live_sound(avl.shock_h) ? "live" : "none");
     } else if (now == 1) what = "ElectricShock", ok = xl_event(c, avatar.actor, "ElectricShock", XL_EV_BOTH);
     if (now == 2) what = "FrozenStart", ok = xl_event(c, avatar.actor, "FrozenStart", XL_EV_SLINK);
     if (now == 3 || (avl.ss_was == 2 && now == 0)) what = "Frozen_End", ok = xl_event(c, avatar.actor, "Frozen_End", XL_EV_BOTH);

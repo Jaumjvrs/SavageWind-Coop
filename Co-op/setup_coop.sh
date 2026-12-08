@@ -358,6 +358,18 @@ permod_zstd_tree() {
     done < <(find "$1" -type f -print0 2>/dev/null | head -z -n 300)
     return 1
 }
+permod_model_counts() {  # <dir>: "<models> <player models>" (Get-CoopModelCounts)
+    local root all=0 pl=0 n
+    for root in "$1" "$1/romfs"; do
+        [[ -d "$root/Model" ]] || continue
+        while IFS= read -r n; do
+            case "$n" in *.sbfres|*.bfres) ;; *) continue ;; esac
+            all=$((all + 1))
+            case "$n" in Armor_*|Link*|Player_*) pl=$((pl + 1)) ;; esac
+        done < <(ls -1 "$root/Model" 2>/dev/null)
+    done
+    echo "$all $pl"
+}
 permod_is_look_dir() {  # same files as Test-CoopLookDir
     local root rel
     for root in "$1" "$1/romfs"; do
@@ -452,6 +464,62 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
     return 0
 }
 PERMOD_ARGS=()
+# (#89, the Linux side of New-CoopSwmmTargetedLayer) a packed (Zstandard) world mod: only ITS files (manifest.yml
+# "content:"/"aoc:"), as SWMM converted them in its merged overlay, go into a folder of their own (hard links when
+# possible). The whole merged overlay brought the character mods' text, icons and boot packs back in (boot crash).
+permod_manifest_paths() {  # <package dir>: one game path per line (aoc ones as aoc/...)
+    local mf
+    for mf in "$1/manifest.yml" "$1/metadata/manifest.yml"; do
+        [[ -f "$mf" ]] || continue
+        tr -d '\r"'"'" < "$mf" | tr '\\' '/' | awk '
+            /^(content|aoc)[ \t]*:/ { sect = $1; sub(/:.*/, "", sect); next }
+            /^[^ \t-]/ { sect = "" }
+            sect != "" && /^[ \t]*-[ \t]*/ {
+                p = $0; sub(/^[ \t]*-[ \t]*/, "", p); sub(/[ \t]+$/, "", p); sub(/^\/+/, "", p)
+                if (p == "" || index(p, "..")) next
+                print (sect == "aoc" ? "aoc/" p : p) }'
+        return 0
+    done
+}
+permod_package_paths() {  # <package dir> <merged overlay>: its game paths (manifest + its own files), one per line
+    local dir="$1" merged="$2" f rel base ext alt
+    {
+        permod_manifest_paths "$dir"
+        while IFS= read -r -d '' f; do
+            rel="${f#"$dir"/}"
+            case "$rel" in manifest.yml|meta.yml|swmm-origin.yml) continue ;; esac
+            rel="${rel%.zst}"; rel="${rel%.zs}"
+            # (SWMM packs Model/X.bfres.zst; its merged overlay holds the converted Model/X.sbfres)
+            base="${rel%.*}"; ext="${rel##*.}"
+            if [[ "$base" != "$rel" && "$ext" != s* && "$ext" != */* ]]; then
+                alt="$base.s$ext"
+                if [[ -f "$merged/$alt" || ! -f "$merged/$rel" ]]; then rel="$alt"; fi
+            fi
+            printf '%s\n' "$rel"
+        done < <(find "$dir" -type f -print0 2>/dev/null)
+    } | awk '!seen[tolower($0)]++'
+}
+permod_targeted_layer() {  # <mod name> <package dir> <merged overlay> <cache>: prints the folder, or nothing
+    local name="$1" dir="$2" merged="$3" cache="$4" dst p found=0 total=0 missing=0 first_missing=""
+    [[ -d "$merged" ]] || return 0
+    dst="$cache/$(permod_norm "$name")-merged"
+    rm -rf "$dst"
+    while IFS= read -r p; do
+        [[ -n "$p" ]] || continue
+        total=$((total + 1))
+        if [[ ! -f "$merged/$p" ]]; then missing=$((missing + 1)); [[ -n "$first_missing" ]] || first_missing="$p"; continue; fi
+        mkdir -p "$(dirname "$dst/$p")"
+        ln "$merged/$p" "$dst/$p" 2>/dev/null || cp -f "$merged/$p" "$dst/$p"
+        (( found < 8 )) && permod_log "'$name': $p (from SWMM's merged overlay)" >&2
+        found=$((found + 1))
+    done < <(permod_package_paths "$dir" "$merged")
+    (( total )) || { permod_log "'$name': no files in its package" >&2; return 0; }
+    (( found > 8 )) && permod_log "'$name': ... $((found - 8)) more files" >&2
+    (( missing )) && permod_log "'$name': $missing of its $total files are not in SWMM's merged overlay (e.g. $first_missing)" >&2
+    (( found )) || return 0
+    permod_log "'$name': only its own $found files are taken from SWMM's merged overlay" >&2
+    echo "$dst"
+}
 permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the merged look should be kept
     PERMOD_ARGS=()
     if [[ "${SAVAGEWIND_COOP_PERMOD:-}" == "0" ]]; then permod_log "per-mod looks are off (SAVAGEWIND_COOP_PERMOD=0)"; return 1; fi
@@ -516,7 +584,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         for i in "${!from_mods[@]}"; do from_log+=("${names[$i]} <- $(basename "${pkg_of[$i]}")"); done
         (( ${#from_log[@]} )) && permod_log "packages from SWMM's mods folder (none in tmp): $(IFS=';'; echo "${from_log[*]}")"
     fi
-    local cache="$COOP_DIR/$PROFILE/looks-cache" looks=() worlds=() dir slug nm lbase n j fam dirs=() od
+    local cache="$COOP_DIR/$PROFILE/looks-cache" looks=() worlds=() targets=() tl dir slug nm lbase n j fam dirs=() od
     local -A used=()
     local skipped=() looknames=() worldnames=()
     for i in "${!ids[@]}"; do
@@ -539,17 +607,32 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         fi
         unset 'dirs[-1]'; dir="${dirs[0]}"
         islook=0; permod_is_look_dir "$dir" && islook=1
+        # (#88) a texture pack has Link/armor models too: a world mod when it has 200+ models and under a third of
+        # them are player models (Armor_*, Link*, Player_*), as on Windows (Get-CoopModelCounts)
+        read -r mall mpl < <(permod_model_counts "$dir")
+        worldpack=0; (( mall >= 200 && mpl * 3 < mall )) && worldpack=1
+        hasplayer=$islook
+        { compgen -G "$dir/Model/Armor_*.bfres" >/dev/null || compgen -G "$dir/Model/Link*.bfres" >/dev/null; } && hasplayer=1
+        if (( hasplayer && worldpack )); then
+            permod_log "'$name': a world mod, not a character: only $mpl of its $mall models are Link/armor models (a texture pack retextures those too)"
+            islook=0
+        elif (( hasplayer )); then
+            permod_log "'$name': a character mod: $mpl of its $mall models are Link/armor models"
+        fi
         # (#78) SWMM's own packed copy of a character mod (UKMM format, Model/*.bfres): build_overlay.py reads its models
         # back. Like any look, only its look files are used (not added to the merged-overlay fallback: a character mod's
         # UI/Voice/Event from there crash the game at boot, as on Windows).
         zstd=0; permod_zstd_tree "$dir" && zstd=1
-        if (( zstd && ! islook )) && { compgen -G "$dir/Model/Armor_*.bfres" >/dev/null || compgen -G "$dir/Model/Link*.bfres" >/dev/null; }; then
+        if (( zstd && ! islook && ! worldpack )) && { compgen -G "$dir/Model/Armor_*.bfres" >/dev/null || compgen -G "$dir/Model/Link*.bfres" >/dev/null; }; then
             permod_log "'$name' <- $(basename "$pk"): SWMM's packed copy of a character mod: its models are read from it"
             islook=1; zstd=0
         fi
         if (( zstd )); then
             if (( ! islook )); then
                 permod_log "'$name' <- $(basename "$pk"): its files are packed for SWMM (Zstandard); taken from SWMM's merged overlay, where SWMM converted them"
+                tl=""
+                [[ "${SAVAGEWIND_COOP_TARGETFALLBACK:-}" == "0" ]] || tl="$(permod_targeted_layer "$name" "$dir" "$1" "$cache")"
+                if [[ -n "$tl" ]]; then targets+=(--world-fallback "$tl"); worldnames+=("$name"); continue; fi
                 skipped+=("$name"); continue
             fi
             permod_log "WARNING: '$name' <- $(basename "$pk"): some files are packed for SWMM (Zstandard); the game can not read those"
@@ -575,7 +658,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     done
     # (#69, 2026-12-06) world mods alone (e.g. the HD Texture Pack) are applied as world mods: falling back to the merged
     # overlay made it "looks only" (its armor textures look like a character mod) and dropped every world file
-    if (( ${#looks[@]} == 0 && ${#worlds[@]} == 0 && ${#skipped[@]} == 0 )); then permod_log "no character look among the SWMM mods; using the merged overlay"; return 1; fi
+    if (( ${#looks[@]} == 0 && ${#worlds[@]} == 0 && ${#targets[@]} == 0 && ${#skipped[@]} == 0 )); then permod_log "no character look among the SWMM mods; using the merged overlay"; return 1; fi
     (( ${#looks[@]} == 0 )) && permod_log "no character look among the SWMM mods; ${#worldnames[@]} world mod(s) applied"
     # (2026-12-04, #44) never drop a mod silently: SWMM's merged overlay comes last as a world layer (build_overlay.py
     # leaves out every file the character-look mods ship); the names go to savagewind-mods.txt
@@ -591,7 +674,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     local nameargs=()
     local -A seen_name=()  # (#78: a packed look is both a look and a merged-overlay mod)
     for n in "${names_out[@]}"; do [[ -n "${seen_name[$n]:-}" ]] && continue; seen_name[$n]=1; nameargs+=(--mod-name "$n"); done
-    PERMOD_ARGS=("${looks[@]}" "${worlds[@]}" "${fall[@]}" "${nameargs[@]}")
+    PERMOD_ARGS=("${looks[@]}" "${worlds[@]}" "${targets[@]}" "${fall[@]}" "${nameargs[@]}")
 }
 
 if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then

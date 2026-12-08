@@ -282,6 +282,71 @@ function Get-CoopSwmmPlusDir([string]$GameDir, [string]$DataDir = '') {
 # (#69, 2026-12-06) SWMM's slim packages (e.g. the HD Texture Pack) hold files packed for SWMM: Zstandard-compressed and
 # renamed (Model/X.Tex.bfres for the game's Yaz0 Model/X.Tex.sbfres). SWMM converts them when it merges; the game can
 # not read them as they are. $true when one of the first $Max files under $Dir starts with the Zstandard magic.
+# (#89) the game paths an SWMM package declares (manifest.yml "content:" and "aoc:" lists), as @(rel paths); aoc ones
+# get an 'aoc/' prefix like SWMM's merged overlay
+function Get-CoopSwmmManifestPaths([string]$Dir) {
+    $out = @()
+    foreach ($mf in @((Join-Path $Dir 'manifest.yml'), (Join-Path $Dir 'metadata\manifest.yml'))) {
+        if (!(Test-Path -LiteralPath $mf -PathType Leaf)) { continue }
+        $sect = ''
+        foreach ($line in [IO.File]::ReadAllLines($mf)) {
+            if ($line -match '^(content|aoc)\s*:') { $sect = $Matches[1]; continue }
+            if ($line -match '^\S') { $sect = ''; continue }
+            if ($sect -and $line -match '^\s*-\s*(.+?)\s*$') {
+                $p = $Matches[1].Trim('''', '"').Replace('\', '/').TrimStart('/')
+                if (!$p -or $p.Contains('..')) { continue }
+                $out += $(if ($sect -eq 'aoc') { "aoc/$p" } else { $p })
+            }
+        }
+        break
+    }
+    return $out
+}
+
+# (#89) a packed (Zstandard) world mod: only ITS files, as SWMM converted them in its merged overlay, go into a folder
+# of their own (hard links when possible). Taking the whole merged overlay brought the character mods' text, icons
+# and boot packs back in and crashed the game at boot. Returns the folder, or '' when none of its files are there.
+function New-CoopSwmmTargetedLayer([string]$Name, [string]$Dir, [string]$MergedOverlay, [string]$Cache) {
+    if (!$MergedOverlay -or !(Test-Path -LiteralPath $MergedOverlay -PathType Container)) { return '' }
+    # its own files, as SWMM packed them (Model/X.bfres.zst), name the merged overlay's converted ones (Model/X.sbfres)
+    $paths = @(Get-CoopSwmmManifestPaths $Dir)
+    $seen = @{}
+    foreach ($p in $paths) { $seen[$p.ToLowerInvariant()] = 1 }
+    try {
+        foreach ($f in [IO.Directory]::EnumerateFiles($Dir, '*', [IO.SearchOption]::AllDirectories)) {
+            $rel = $f.Substring($Dir.TrimEnd('\', '/').Length + 1).Replace('\', '/')
+            if ($rel -match '^(manifest|meta|swmm-origin)\.yml$') { continue }
+            $rel = $rel -replace '\.zst?$', ''
+            $cands = @($rel)
+            if ($rel -match '^(.*\.)([^./]+)$' -and !$Matches[2].StartsWith('s')) { $cands = @(($Matches[1] + 's' + $Matches[2]), $rel) }
+            $hit = @($cands | Where-Object { Test-Path -LiteralPath (Join-Path $MergedOverlay $_) -PathType Leaf }) | Select-Object -First 1
+            $p = if ($hit) { $hit } else { $cands[0] }
+            if (!$seen.ContainsKey($p.ToLowerInvariant())) { $seen[$p.ToLowerInvariant()] = 1; $paths += $p }
+        }
+    } catch {}
+    if (!$paths.Count) { Write-Host "mods: '$Name': no files in its package"; return '' }
+    $slug = Get-CoopNormName $Name
+    if (!$slug) { $slug = 'mod' }
+    $dst = Join-Path $Cache "$slug-merged"
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue }
+    $found = 0; $missing = @()
+    foreach ($p in $paths) {
+        $src = Join-Path $MergedOverlay $p
+        if (!(Test-Path -LiteralPath $src -PathType Leaf)) { $missing += $p; continue }
+        $to = Join-Path $dst $p
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+        try { New-Item -ItemType HardLink -Path $to -Target $src -ErrorAction Stop | Out-Null }
+        catch { Copy-Item -LiteralPath $src -Destination $to -Force }
+        if ($found -lt 8) { Write-Host "mods: '$Name': $p (from SWMM's merged overlay)" }
+        $found++
+    }
+    if ($found -gt 8) { Write-Host "mods: '$Name': ... $($found - 8) more files" }
+    if ($missing.Count) { Write-Host "mods: '$Name': $($missing.Count) of its $($paths.Count) files are not in SWMM's merged overlay (e.g. $($missing[0]))" }
+    if (!$found) { return '' }
+    Write-Host "mods: '$Name': only its own $found files are taken from SWMM's merged overlay"
+    return $dst
+}
+
 function Test-CoopZstdTree([string]$Dir, [int]$Max = 300) {
     if (!$Dir -or !(Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
     $n = 0
@@ -316,6 +381,26 @@ function Test-CoopLookDir([string]$Dir) {
     }
     return $false
 }
+# (#88, HD texture pack read as a character: 2 h build, 49 GiB) A texture pack retextures everything, Link and the
+# armors too, so it has the player model files a character mod has. A character mod is mostly player models (on this
+# PC: Linkle 97 of 97, Zelda 68 of 107); an HD pack 56 of 1999. A mod with at least 200 models of which under a third
+# are player models (Armor_*, Link*, Player_*) is a world mod. Returns @(models, player models).
+function Get-CoopModelCounts([string]$Dir) {
+    $all = 0; $pl = 0
+    if (!$Dir) { return @(0, 0) }
+    foreach ($root in @($Dir, (Join-Path $Dir 'romfs'))) {
+        $md = Join-Path $root 'Model'
+        if (!(Test-Path -LiteralPath $md -PathType Container)) { continue }
+        foreach ($f in [System.IO.Directory]::EnumerateFiles($md)) {
+            $n = [System.IO.Path]::GetFileName($f)
+            if ($n -notmatch '\.s?bfres$') { continue }
+            $all++
+            if ($n -match '^(Armor_|Link|Player_)') { $pl++ }
+        }
+    }
+    return @($all, $pl)
+}
+function Test-CoopWorldPack([int[]]$Counts) { return ($Counts[0] -ge 200 -and $Counts[1] * 3 -lt $Counts[0]) }
 # (#78) the same for SWMM's packed copy of a mod (UKMM format: Model\X.bfres for the game's Model\X.sbfres)
 function Test-CoopSwmmPackedLookDir([string]$Dir) {
     if (!$Dir) { return $false }
@@ -591,7 +676,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     if ($fromMods.Count) { Write-Host "mods: packages from SWMM's mods folder (none in tmp): $((@($mods | Where-Object { $fromMods.ContainsKey($_.Id) } | ForEach-Object { "$($_.Name) <- $($byMod[$_.Id].Name)" })) -join '; ')" }
     $cache = Join-Path $DataDir 'looks-cache'
     $lookArgs = @(); $worldArgs = @(); $used = @{}
-    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @()
+    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @(); $targetArgs = @()
     foreach ($m in $mods) {
         if (!$byMod.ContainsKey($m.Id)) {
             # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
@@ -612,13 +697,22 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
             continue
         }
         $isLook = Test-CoopLookDir $dir
+        $mc = Get-CoopModelCounts $dir
+        $worldPack = Test-CoopWorldPack $mc
+        $hasPlayer = $isLook -or (Test-CoopSwmmPackedLookDir $dir)
+        if ($hasPlayer -and $worldPack) {
+            Write-Host "mods: '$($m.Name)': a world mod, not a character: only $($mc[1]) of its $($mc[0]) models are Link/armor models (a texture pack retextures those too)"
+            $isLook = $false
+        } elseif ($hasPlayer) {
+            Write-Host "mods: '$($m.Name)': a character mod: $($mc[1]) of its $($mc[0]) models are Link/armor models"
+        }
         # (#78) SWMM's own packed copy of a character mod (UKMM format: Model\*.bfres, Zstandard): build_overlay.py reads
         # its models back (with the dictionary in the player's swmm.exe). Like any character look, only its look files
         # are used: NOT added to the merged-overlay fallback (a character mod's UI/Voice/Event from there crashed every
         # co-op game at boot, Pack/Bootup_Graphics.pack, seen in testing). Later runs find the
         # converted .sbfres in the cache: an ordinary look then.
         $zstd = Test-CoopZstdTree $dir
-        if ($zstd -and !$isLook -and (Test-CoopSwmmPackedLookDir $dir)) {
+        if ($zstd -and !$isLook -and !$worldPack -and (Test-CoopSwmmPackedLookDir $dir)) {
             Write-Host "mods: '$($m.Name)' <- $($pk.Name): SWMM's packed copy of a character mod: its models are read from it"
             $isLook = $true
             $zstd = $false
@@ -626,8 +720,11 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         if ($zstd) {
             if (!$isLook) {
                 # (#69) its files as SWMM packed them would be new files the game never reads (and broke save loading
-                # beside Linkle): SWMM's merged overlay holds them converted
+                # beside Linkle): SWMM's merged overlay holds them converted. (#89) Only this mod's own files from it.
                 Write-Host "mods: '$($m.Name)' <- $($pk.Name): its files are packed for SWMM (Zstandard); taken from SWMM's merged overlay, where SWMM converted them"
+                $tl = ''
+                if ($env:SAVAGEWIND_COOP_TARGETFALLBACK -ne '0') { $tl = New-CoopSwmmTargetedLayer $m.Name $dir $MergedOverlay $cache }
+                if ($tl) { $targetArgs += @('--world-fallback', $tl); $worldNames += $m.Name; continue }
                 $skipped += $m.Name
                 continue
             }
@@ -651,7 +748,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     }
     # (#69, 2026-12-06) world mods alone (e.g. the HD Texture Pack) are applied as world mods: falling back to the merged
     # overlay made it "looks only" (its armor textures look like a character mod) and dropped every world file
-    if (!$lookArgs.Count -and !$worldArgs.Count -and !$skipped.Count) { Write-Host 'mods: no character look among the SWMM mods; using the merged overlay'; return @() }
+    if (!$lookArgs.Count -and !$worldArgs.Count -and !$targetArgs.Count -and !$skipped.Count) { Write-Host 'mods: no character look among the SWMM mods; using the merged overlay'; return @() }
     if (!$lookArgs.Count) { Write-Host "mods: no character look among the SWMM mods; $($worldNames.Count) world mod(s) applied, $($skipped.Count) from SWMM's merged overlay" }
     $fallArgs = @()
     if ($skipped.Count) {
@@ -667,7 +764,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     }
     $nameArgs = @()  # (savagewind-mods.txt: the looks, then the world mods, then the merged ones; highest priority first)
     foreach ($n in @($lookNames + $worldNames + $(if ($fallArgs.Count) { $skipped } else { @() })) | Select-Object -Unique) { $nameArgs += @('--mod-name', $n) }  # (#78: a packed look is both)
-    return @($lookArgs + $worldArgs + $fallArgs + $nameArgs)
+    return @($lookArgs + $worldArgs + $targetArgs + $fallArgs + $nameArgs)
 }
 function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {
     $modArgs = @()

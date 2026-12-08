@@ -1,5 +1,28 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.5 (2026-12-08)
+
+Same co-op protocol as 0.5.4 (119), so 0.5.5 plays with 0.5.4. Updating is still recommended for everyone. With
+0.5.1 or newer installed, the launcher offers this update by itself. With mods installed, the co-op files are rebuilt
+once at the next start.
+
+#### Fixed
+- **A big texture pack was treated as a character mod (#88)**: a mod with hundreds of models, only a few of them Link
+  or armor (like an HD texture pack), made the setup build a character look from it: a long build, a lot of memory
+  and disk, and its world textures left out. Such mods now count as world mods; character mods are still recognised.
+- **A crash at start with a small SWMM world mod beside a character mod (#89)**: a world mod that SWMM keeps packed
+  (for example Horse's Ancient Gear Revisited or Epona Equipment Unlock) brought in SWMM's whole merged mod folder,
+  including the character mods' text, icons and boot files. Now only that mod's own files are taken from it, and the
+  setup log lists them.
+- **After loading the host's save, an enemy killed since that save died again at once (#85)**: with Host saves for
+  everyone on, loading a save now brings back every enemy that save has alive, in both games.
+- **After the host's load, an enemy you had provoked did not go back to its place (#85)**: right after the load the host
+  handed it to a guest whose game had not loaded yet. The host now keeps every enemy until all players have loaded.
+- **The electric shock sound kept playing on the partner's Link (#31)**: the buzz now stops with the sparks.
+- **Goddess Statue trades (#54, with Shared progression on)**: buying a heart or stamina gave the upgrade to both players
+  but took the 4 orbs from the buyer only. Now both players pay.
+- **Options > Co-op > Rules > Extra enemies** now reads Off / x2 / x3 / x4 (it said "1/2/3 more", which read like a total).
+
 ## 0.5.4 (2026-12-07)
 
 **Both players must update**: co-op protocol 119, so 0.5.4 does not play with 0.5.3 or older. With 0.5.1 or newer

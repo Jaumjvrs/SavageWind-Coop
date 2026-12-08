@@ -739,6 +739,7 @@ void rt_coop_game_frame(void) {
         bloodmoon_frame(gc);
         publish_local(gc);
         reload_guard_frame(plat_now_ns());  // (after publish_local: local_in_world current)
+        enemy_load_watch(plat_now_ns());  // (LOADHOLD, enemies.inc: also while our own load runs)
         splithud_frame();  // (split map: after publish_local, which keeps local_in_world current)
         coop_weather_frame(gc);
         lightning_frame(gc);

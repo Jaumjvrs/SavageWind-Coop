@@ -337,6 +337,8 @@ static struct {
     int32_t prev_life;   // quarter hearts (12..120), 0 = no baseline
     int32_t prev_stam;   // 1000..3000, 0 = no baseline
     int32_t prev_orbs;   // Obj_DungeonClearSeal count, -1 = unknown
+    int32_t orb_drop;    // (STATUEORBS) orbs lost while max hearts/stamina stayed the same, not yet sent
+    uint64_t orb_drop_ns;
     bool prog_was_on;
 
     int32_t prev_rupees;   // (108) CurrentRupee snapshot, -1 = unknown
@@ -1313,7 +1315,7 @@ static void sharedinv_frame(Cpu *c) {
     if (!prog_on) {
         sinv.prev_life = 0;
         sinv.prev_stam = 0;
-        sinv.prev_orbs = -1;
+        sinv.prev_orbs = -1, sinv.orb_drop = 0;
         sinv.prog_was_on = false;
         memset(sinv.prog_peer_sess, 0, sizeof sinv.prog_peer_sess);
         sinv.prog_flag_n = sinv.prog_flag_pos = 0;
@@ -1335,13 +1337,20 @@ static void sharedinv_frame(Cpu *c) {
                 sinv.prog_was_on = true;
                 LOG("[coop] sharedinv: progression baseline max_hearts=%d max_stamina=%d orbs=%d\n", life, stam, orbs);
             } else {
+                // (STATUEORBS, GitHub #54: "buying a heart gives the heart to both players but only spends the orbs
+                // of one") A Goddess Statue takes the orbs during its talk and adds the heart or stamina later, so the
+                // drop and the rise are seen on different frames. Orbs lost in the last 60 s count toward the trade.
+                // SAVAGEWIND_COOP_STATUEORBS=0: only a drop on the same frame counts, as before.
+                static int statue_orbs = -1;
+                bool orbs_early = env_on("SAVAGEWIND_COOP_STATUEORBS", &statue_orbs);
+                if (sinv.orb_drop && now - sinv.orb_drop_ns > 60000000000ull) sinv.orb_drop = 0;
                 if (life != sinv.prev_life || stam != sinv.prev_stam) {
                     int8_t orb_d = 0;
-                    if (!inv_on && orbs >= 0 && sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs) {
-                        int32_t diff = orbs - sinv.prev_orbs;
-                        if (diff < -4) diff = -4;
-                        orb_d = (int8_t)diff;
-                    }
+                    int32_t lost = (orbs >= 0 && sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs) ? sinv.prev_orbs - orbs : 0;
+                    if (orbs_early) lost += sinv.orb_drop;
+                    sinv.orb_drop = 0;
+                    if (!inv_on && (life > sinv.prev_life || stam > sinv.prev_stam) && lost > 0)
+                        orb_d = (int8_t)(lost > 4 ? -4 : -lost);
                     CoopSharedInv ev = {0};
                     ev.kind = COOP_SINV_PROG;
                     ev.orb_delta = orb_d;
@@ -1356,6 +1365,8 @@ static void sharedinv_frame(Cpu *c) {
                     sinv.prev_stam = stam;
                     sinv.prev_orbs = orbs;
                 } else if (orbs >= 0) {
+                    if (sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs)
+                        sinv.orb_drop += sinv.prev_orbs - orbs, sinv.orb_drop_ns = now;
                     sinv.prev_orbs = orbs;
                 }
             }

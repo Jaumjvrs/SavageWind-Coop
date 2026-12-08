@@ -264,7 +264,74 @@ static int enemy_count;
 // counted until then is forgotten here: both bases move to the current totals (the totals sent stay as they are; the
 // other game keeps its own view until it loads too). When both players load, both start from full health again.
 // Kills are not touched (SESSIONKILLS). SAVAGEWIND_COOP_SAVELOADHP=0: old behaviour.
+// (LOADKILLS, GitHub #85: an enemy killed after the save came back at its spawn after the load and died at once) With the host's save rule on, every player loads the host's save together, so the whole
+// group's world rewinds: kills made since that save are undone for everyone. The session's kill list (SESSIONKILLS,
+// gate.inc) is meant for a player who loads alone; it set those kills again after the load and the enemy died as
+// soon as it was set up. It is forgotten now when the host's save rule is on. SAVAGEWIND_COOP_LOADKILLS=0: kept.
+// (LOADHOLD, GitHub #85: an enemy provoked before the load did not go back to its place after it) Right after the host's load it handed a nearby enemy to the guest, whose game had not
+// loaded yet: the host's reloaded enemy then followed the guest's old, provoked one. After our load the host keeps
+// every enemy until each guest's world went away and came back (its load), +3 s, or 30 s at most.
+// SAVAGEWIND_COOP_LOADHOLD=0: off.
+static bool hostsave_on(void);
+static void sk_clear(const char *why);
+#define LOADHOLD_SETTLE_NS 3000000000ull
+#define LOADHOLD_MAX_NS 30000000000ull
+static struct { uint64_t load_ns; uint32_t players; bool out[COOP_MAX_PLAYERS]; uint64_t back_ns[COOP_MAX_PLAYERS]; } eload;
+static int loadhold_c = -1;
+// (host, each frame from enemies_frame) watch every guest's world flag after our load: its load takes it away
+static void enemy_load_watch(uint64_t now) {
+    if (!eload.load_ns || !coop_net_is_host() || !env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c)) return;
+    // (the players at the load's start: our own load stops their packets, so a player can drop out of the live list)
+    uint32_t players = eload.players | coop_net_players(5.0);
+    bool any_out = false, all_back = true;
+    for (int g = 1; g < COOP_MAX_PLAYERS; g++) {
+        if (!(players & (1u << g))) continue;
+        CoopState rs;
+        double age = 99;
+        coop_net_view(g);
+        bool in = coop_net_get_remote(&rs, &age) && age <= 1.0 && (rs.flags & COOP_FLAG_IN_WORLD);
+        coop_net_view(-1);
+        if (!in) {
+            if (!eload.out[g]) LOG("[coop] enemies: player %d is loading too\n", g);
+            eload.out[g] = true, eload.back_ns[g] = 0;
+        } else if (eload.out[g] && !eload.back_ns[g]) {
+            eload.back_ns[g] = now;
+        } else if (!eload.out[g] && !reload_guard()) {
+            // (in the world once our own load is over: it got the load message when ours began, so its load is
+            // done too; seen in testing: a guest's load fits inside the host's, which never sees it away)
+            LOG("[coop] enemies: player %d is in the world after our load\n", g);
+            eload.out[g] = true, eload.back_ns[g] = now;
+        }
+        if (eload.out[g]) {
+            any_out = true;
+            if (!eload.back_ns[g] || now - eload.back_ns[g] <= LOADHOLD_SETTLE_NS) all_back = false;
+        }
+    }
+    if (any_out && all_back && !reload_guard()) {
+        eload.load_ns = 0;
+        LOG("[coop] enemies: load hold over: every player loaded too; enemies may change hands again\n");
+    } else if (now - eload.load_ns > LOADHOLD_MAX_NS) {
+        eload.load_ns = 0;
+        LOG("[coop] enemies: load hold over (time cap)\n");
+    }
+}
+// (host, per enemy) still holding enemies for guest gid after our load
+static bool enemy_load_hold(int gid, uint64_t now) {
+    if (!eload.load_ns || gid < 0 || gid >= COOP_MAX_PLAYERS || !env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c))
+        return false;
+    if (reload_guard()) return true;
+    return !(eload.back_ns[gid] && now - eload.back_ns[gid] > LOADHOLD_SETTLE_NS);
+}
 static void enemies_save_loaded(void) {
+    static int kills_c = -1;
+    if (hostsave_on() && env_on("SAVAGEWIND_COOP_LOADKILLS", &kills_c)) sk_clear("everyone loads the host's save");
+    if (coop_net_is_host() && env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c)) {
+        memset(&eload, 0, sizeof eload);
+        eload.load_ns = plat_now_ns();
+        eload.players = coop_net_players(5.0);
+        for (int i = 0; i < enemy_count; i++) enemies[i].guest_runs = false;
+        LOG("[coop] enemies: a load: the host keeps every enemy until the other players have loaded too\n");
+    }
     static int on_c = -1;
     if (!env_on("SAVAGEWIND_COOP_SAVELOADHP", &on_c)) return;
     // The partner's totals are cut at coop_net (also for enemies not in our table yet: a copy we first meet after the
@@ -3026,9 +3093,9 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         got = coop_net_get_remote(&rs, &rage);
         coop_net_view(-1);
     }
-    if (!handoff_on() || !got || rage > 1.0 || !(rs.flags & COOP_FLAG_IN_WORLD) ||
-        !(heard_long && (flags & COOP_ENEMY_LOADED))) {
-        e->guest_runs = false;  // (the guest is not there, or does not have it loaded)
+    if (enemy_load_hold(gid, now) || !handoff_on() || !got || rage > 1.0 ||
+        !(rs.flags & COOP_FLAG_IN_WORLD) || !(heard_long && (flags & COOP_ENEMY_LOADED))) {
+        e->guest_runs = false;  // (the guest is not there, or does not have it loaded; LOADHOLD: or not loaded yet)
     } else if (hand_failed(e, gid, now) && !e->guest_runs) {
         // (HANDFAIL: this guest's copy could not run it last time: the host keeps it)
     } else if (now >= e->no_handoff_until) {

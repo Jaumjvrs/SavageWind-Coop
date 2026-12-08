@@ -208,7 +208,7 @@ const CoopMenuRow k_rows[] = {
     {R_HOSTSAVE, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Host saves for everyone",
      "Host: only the host saves and loads. When the host saves, every player's game saves too; when the host loads a save, every player loads the save made at the same moment. The others can't save or load themselves."},
     {R_EXTRA, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
-     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
+     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with copies of their kind: x2 doubles each group, x3 triples it, x4 makes it four times as big. For a harder fight with more players. Experimental."},
     {R_PVP, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
      "Host: players can hurt each other with weapons, arrows and bombs (never down to 0 hearts)."},
     {R_EHP_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Enemy life",
@@ -234,7 +234,7 @@ const CoopMenuRow k_rows[] = {
     {R_HOSTSAVE_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Host saves for everyone",
      "Host: only the host saves and loads. When the host saves, every player's game saves too; when the host loads a save, every player loads the save made at the same moment. The others can't save or load themselves."},
     {R_EXTRA_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
-     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
+     "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with copies of their kind: x2 doubles each group, x3 triples it, x4 makes it four times as big. For a harder fight with more players. Experimental."},
     {R_PVP_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
      "Host: players can hurt each other with weapons, arrows and bombs (never down to 0 hearts)."},
 
@@ -420,7 +420,7 @@ bool liveworld_row(int id) { return id == R_LIVEWORLD || id == R_LIVEWORLD_L; }
 bool lwhits_row(int id) { return id == R_LWHITS || id == R_LWHITS_L; }
 bool hostsave_row(int id) { return id == R_HOSTSAVE || id == R_HOSTSAVE_L; }
 bool extra_row(int id) { return id == R_EXTRA || id == R_EXTRA_L; }
-const char *const k_extra[4] = {"Off", "1 more", "2 more", "3 more"};
+const char *const k_extra[4] = {"Off", "x2", "x3", "x4"};
 const char *const k_outline[3] = {"Off", "When hidden", "Always"};
 const char *const k_outline_w[4] = {"Thin", "Normal", "Thick", "Extra thick"};
 bool outline_row(int id) { return id == R_OUTLINE || id == R_OUTLINE_L; }
