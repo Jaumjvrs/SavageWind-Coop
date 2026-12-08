@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-08-boltfx'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-08-mergedrstb'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1393,6 +1393,11 @@ def swmm_convert_look_dir(d, option=False):
 # holds them converted: those the mod itself has are taken from there. With several character mods the merged copy
 # is the top one's (logged). SAVAGEWIND_COOP_PACKEDLOOKFILES=0: off. Returns how many files were taken.
 SWMM_MERGED = None
+# (2026-12-08, discussion 15 crash: 0xC0000409, c0000005 write at 0 in FUN_71015795e8 while Zelda's Ballad's
+# Armor_Default packs loaded) Files taken from SWMM's merged overlay can hold files the game's own packs don't have or
+# have smaller (her cloth), so our table kept too small an entry. SWMM's merged table sized them all: patch_look_rstb
+# takes its entry for every file of the look folders (the larger wins). SAVAGEWIND_COOP_MERGEDRSTB=0: off.
+MERGED_RSTB_SRC = None
 
 
 def _swmm_look_from_merged(d, others, merged):
@@ -1443,6 +1448,8 @@ def _swmm_look_from_merged(d, others, merged):
         except Exception as e:
             print(f'mods: WARNING: SWMM merged Pack/TitleBG.pack: {e}')
     if loose or inner:
+        global MERGED_RSTB_SRC
+        MERGED_RSTB_SRC = merged
         print(f'mods: {len(loose) + len(inner)} of its other look file(s) taken from SWMM\'s merged overlay, where SWMM '
               f'converted them (' + ', '.join(r.split('/')[-1] for r in (inner + loose)[:6])
               + (' ...' if len(loose) + len(inner) > 6 else '') + '; with several character mods: the top one\'s)')
@@ -2627,6 +2634,74 @@ def armor_dye_actors(parts_of, pack_dir=None, skip_done=False):
     return written
 
 
+def _rstb_plain_name(name, data):
+    """The table's name of a file: Yaz0 files drop the 's' of their extension (X.sbactorpack -> X.bactorpack)."""
+    dot = name.rfind('.')
+    if data[:4] == b'Yaz0' and dot >= 0 and name[dot + 1:dot + 2] == 's':
+        return name[:dot + 1] + name[dot + 2:]
+    return name
+
+
+def merged_rstb_wants(out, want):
+    """(MERGEDRSTB, see MERGED_RSTB_SRC) When look files came from SWMM's merged overlay: every file of the look
+    folders - loose, inside their packs, and inside packs in packs (TitleBG.pack's GameROMPlayer) - gets SWMM's merged
+    table entry when that is larger. Grows `want`; returns the names it set (they may be added to the table)."""
+    import struct
+    import zlib
+    src = MERGED_RSTB_SRC
+    if not src or os.environ.get('SAVAGEWIND_COOP_MERGEDRSTB') == '0':
+        return set()
+    p = os.path.join(src, 'System', 'Resource', 'ResourceSizeTable.product.srsizetable')
+    try:
+        t = unyaz(open(p, 'rb').read())
+    except (OSError, RuntimeError):
+        print(f'look RSTB: SWMM merged table not readable ({p})')
+        return set()
+    if t[:4] != b'RSTB':
+        return set()
+    ncrc, nname = struct.unpack_from('<II', t, 4)
+    by_crc = {struct.unpack_from('<I', t, 12 + i * 8)[0]: struct.unpack_from('<I', t, 16 + i * 8)[0]
+              for i in range(ncrc)}
+    by_name = {}
+    off = 12 + ncrc * 8
+    for i in range(nname):
+        rec = off + i * 132
+        by_name[bytes(t[rec:rec + 128]).split(b'\x00')[0].decode('utf-8', 'replace')] = \
+            struct.unpack_from('<I', t, rec + 128)[0]
+    def merged_size(name):
+        v = by_name.get(name)
+        return v if v is not None else by_crc.get(zlib.crc32(name.encode()) & 0xffffffff)
+    names = set()
+    def note(name, data, depth):
+        nm = _rstb_plain_name(name, data)
+        m = merged_size(nm)
+        if m:
+            want[nm] = max(want.get(nm, 0), m)
+            names.add(nm)
+        if depth < 2 and nm.endswith(('.pack', '.bactorpack')):
+            try:
+                s = oead.Sarc(unyaz(data))
+            except (RuntimeError, ValueError):
+                return
+            for f in s.get_files():
+                note(f.name, bytes(f.data), depth + 1)
+    for sub in sorted(os.listdir(out)):
+        dd = os.path.join(out, sub)
+        if not sub.startswith('coop_look') or not os.path.isdir(dd):
+            continue
+        for root, _dirs, files in os.walk(dd):
+            for f in files:
+                fp = os.path.join(root, f)
+                rel = os.path.relpath(fp, dd).replace(os.sep, '/')
+                try:
+                    data = open(fp, 'rb').read()
+                except OSError:
+                    continue
+                note(rel, data, 0)
+    print(f'look RSTB: {len(names)} entries from SWMM\'s merged table for the look files it converted')
+    return names
+
+
 def patch_look_rstb(out):
     """(2026-11-30) The game sizes each model's loader heap from its ResourceSizeTable entry, and a model *inside a
     pack* keeps the game's entry: a mod's bigger model (Zelda's Ballad Link, 523,592 B against Link's 465,792 B and an
@@ -2779,12 +2854,13 @@ def patch_look_rstb(out):
         ge = game_entry(name) or 0
         if size > game_size and ge:
             want[name] = max(want.get(name, 0), ge * size // max(game_size, 1) + 4096)
+    merged_names = merged_rstb_wants(out, want)
     grown = 0
     adds = {}
     for name, need in sorted(want.items()):
         off = entry(name)
         if off is None:
-            if name in sets_want and need:  # (a file the game has no entry for: added)
+            if (name in sets_want or name in merged_names) and need:  # (a file the game has no entry for: added)
                 adds[zlib.crc32(name.encode()) & 0xffffffff] = need
             continue
         have, = struct.unpack_from('<I', d, off)

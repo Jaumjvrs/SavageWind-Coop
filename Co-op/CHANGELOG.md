@@ -1,5 +1,16 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.7 (2026-12-08)
+
+Same co-op protocol as 0.5.6 (123), so 0.5.7 plays with 0.5.6. Updating is recommended for everyone who uses a
+character mod from SWMM+; the co-op files are rebuilt once at the next start.
+
+#### Fixed
+- **0.5.6 crashed while loading the world with a character mod that SWMM+ keeps packed (discussion #15)**, e.g.
+  Zelda's Ballad (Unofficial Standalone Port): 0.5.6 takes her armor files from SWMM+'s converted copy, but not
+  SWMM+'s sizes for them, so a file the game doesn't know got no room and the game crashed. Those files now get
+  SWMM+'s own sizes.
+
 ## 0.5.6 (2026-12-08)
 
 **Both players must update**: co-op protocol 123, so 0.5.6 does not play with 0.5.5 or older. With 0.5.1 or newer
