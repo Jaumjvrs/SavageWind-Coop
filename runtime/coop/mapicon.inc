@@ -59,6 +59,15 @@ static int star_slot_of_tag(float y) {  // -1: not one of our tags
     return -1;
 }
 static int star_slot(int pid) { return pid == coop_net_partner_id() ? 0 : 1 + pid; }
+// (120, PING: coop/ping.inc) A player's ping is a stamp too, tagged the same way with its own heights: PING_TAG_Y -
+// player id. Shared map markers (mapmark.inc) leave such stamps out.
+#define PING_TAG_Y (-7790.5f)
+static bool ping_tagged_stamp(uint64_t o) {
+    float y = LDF32(o + 0x2c);
+    for (int p = 0; p < COOP_MAX_PLAYERS; p++)
+        if (y == PING_TAG_Y - (float)p) return true;
+    return false;
+}
 static bool multistars_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_MULTISTARS");

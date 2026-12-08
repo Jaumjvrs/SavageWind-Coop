@@ -180,6 +180,9 @@ static struct Enemy {
     uint64_t noticed_ns;   // (NOTICE) when this following copy noticed our Link by itself (0: not)
     uint64_t echo_log_ns;  // (ALERTSWAP) last "an echo" log line
     char played_prev[32];  // (NOTICE) the AS we told it to play before `playing`
+    char body_src[32];     // (BODYSLOT) the host's slot-0 AS we last derived slot 1 from
+    char body_as[40];      // (BODYSLOT) the slot-1 AS we play for it ("" while trying)
+    int body_try;          // (BODYSLOT) times body_as was put back since it was chosen (trace lines)
     uint64_t rise_ns;      // (STALRISE) when a buried Stal body here was last told to rise
     int rise_n;            // (STALRISE) rise tries since it was last up here
     uint64_t fight_ns;     // (softlock, host) when the side running it last showed a battle AS
@@ -235,6 +238,7 @@ static struct Enemy {
     uint64_t apart_skip_ns;  // (STALAPART) the knock did not take here then: no new try for a while
     bool apart_took;       // (STALAPART) our own AS went to the falling-apart ones after the hit
     uint64_t apart_try_ns; // (STALAPARTRETRY) the last knock-apart try (0: none yet since the apart began)
+    bool down_copy;        // (DOWNCOPY) apart_ns is a knock-down here (not a Stal falling apart): see enemies_frame.inc
     bool skull_off;        // (STALSKULL) this head copy was unlinked from its body here (link saved in skull_link)
     uint8_t skull_link[16];
     uint64_t skull_body;   // (STALSKULL) the body actor it was unlinked from
@@ -1821,6 +1825,68 @@ static bool notice_as(const char *as) {
 static bool enemy_noticed(const struct Enemy *e, uint64_t now) {
     return notice_on() && e->following && e->noticed_ns && now - e->noticed_ns < NOTICE_NS;
 }
+// (BODYSLOT, #92 "enemies slide without animation") Enemies with two AS slots (Lynel) move their legs on slot 1:
+// the runner plays Body_<slot-0 AS> there when the list has one (Wait -> Body_Wait, Move_Gear2 -> Body_Move_Gear2),
+// else the same AS (QuickTurn on both slots; probe_slide 2026-12-08). The packet carries slot 0 only (it is full:
+// 1472 B), so the copy derives slot 1; before this its slot 1 kept the pose of its last own AS (Search) and the legs
+// did not walk while the body moved. The copy plays Body_<AS> there (read back at once) and keeps it.
+// SAVAGEWIND_COOP_BODYSLOT=0: off.
+static bool bodyslot_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_BODYSLOT", &on);
+}
+// Slot 0's AS: layer 0, else (BODYSLOT) layer 1/2. A walking Lynel plays its Move_*_Gear AS on slot 0's layer 1 with
+// layer 0 empty (probe_slide 2026-12-08): the runner sent "" and the copy stayed in Wait while its body moved.
+static void enemy_as_name(Cpu *c, uint64_t actor, char *out, size_t cap) {
+    player_as_name(c, actor, out, cap);
+    for (int l = 1; !out[0] && l < 3 && bodyslot_on(); l++) as_name_layer(c, actor, 0, l, out, cap);
+}
+static bool bodytrace_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SAVAGEWIND_COOP_BODYTRACE") != NULL;
+    return on;
+}
+static void enemy_body_slot(Cpu *c, struct Enemy *e, const char *as) {
+    if (!bodyslot_on() || !as[0]) return;
+    uint64_t asc = LD64(e->actor + ACTOR_AS);
+    if (!in_guest(asc)) return;
+    // The host's Wait (layer 0) ends its layer-1 Move; ours did not (probe_slide 3: Wait on layer 0 with
+    // Move_Normal_Gear1 still on layer 1, walking in place). Our AI is off: whatever else is there we played.
+    char l0[64], l1[64];
+    as_name_layer(c, e->actor, 0, 0, l0, sizeof l0);
+    as_name_layer(c, e->actor, 0, 1, l1, sizeof l1);
+    if (l0[0] && l1[0] && strcmp(l1, l0) && !strcmp(l0, as)) stop_anim_l(c, e->actor, 0, 1);
+    if (LD32(asc + 0xb8) < 2) return;
+    char cur1[64];
+    as_name_slot(c, e->actor, 1, cur1, sizeof cur1);
+    if (strcmp(e->body_src, as)) {
+        // A new slot-0 AS: Body_<AS> if the list has it (read back at once), else the game's own. (probe_slide 7: Body_Wait read back right after the play,
+        // but the next frame showed Body_Move_Normal_Gear1 again - something of the copy's own (its horse-like
+        // movement, the AI being off) keeps the last walk gear on slot 1 - so the choice is kept below.)
+        char want[40];
+        snprintf(e->body_src, sizeof e->body_src, "%s", as);
+        e->body_as[0] = 0;
+        // Only Body_<AS>: without one the game fills slot 1 itself (Lynel QuickTurn, probe_slide 7), and a Hinox
+        // (4 slots, no Body_ ASes) has slot 1 empty on the host's side (probe_slide hinox): nothing to add there.
+        snprintf(want, sizeof want, "Body_%s", as);
+        if (strcmp(cur1, want)) {
+            play_anim(c, e->actor, want, 1);  // (an unknown name: the game's lookup fails, nothing changes)
+            as_name_slot(c, e->actor, 1, cur1, sizeof cur1);
+        }
+        if (!strcmp(cur1, want)) snprintf(e->body_as, sizeof e->body_as, "%s", want);
+        else if (bodytrace_on()) LOG("[coop] bodytrace %s: no %s (slot 1: the game's own %s)\n", e->name, want, cur1);
+        e->body_try = 0;
+        return;
+    }
+    // Kept: put it back when something else replaced it - only a Body_ loop (the walk gear the copy keeps putting
+    // back). A one-shot on both slots (QuickTurn) ends into the game's own follow-up (WaitStop, Body_Wait): left alone.
+    if (e->body_as[0] && !strncmp(e->body_as, "Body_", 5) && strcmp(cur1, e->body_as)) {
+        if (bodytrace_on() && e->body_try < 3)
+            LOG("[coop] bodytrace %s: slot 1 showed %s again: back to %s\n", e->name, cur1, e->body_as);
+        e->body_try++;
+        play_anim(c, e->actor, e->body_as, 1);
+    }
+}
 static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     float p[3], rot[4];
     double age = 99;
@@ -1930,6 +1996,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     if (!e->following) {
         e->playing[0] = 0;  // Only an animation applied during this follow period can be released on takeover.
         e->played_prev[0] = 0, e->noticed_ns = 0;
+        e->body_src[0] = e->body_as[0] = 0, e->body_try = 0;
         // (wake, 2026-11-14) The AS our own AI chose last: its current action waits on it (see enemy_wake).
         player_as_name(c, e->actor, e->own_as, sizeof e->own_as);
         enemy_ai(e, false);
@@ -1974,7 +2041,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     }
     if (enemy_anim_on() && as[0] && !e->ice_held) {
         char cur[64];
-        player_as_name(c, e->actor, cur, sizeof cur);
+        enemy_as_name(c, e->actor, cur, sizeof cur);
         uint64_t now = plat_now_ns();
         // (NOTICE) our game's own AS, not one we played: our Link was noticed. Kept while the hand-over comes.
         bool own_notice = notice_on() && !e->animal && life > 0 && e->playing[0] && strcmp(cur, e->playing) &&
@@ -2026,6 +2093,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
                 LOG("[coop] enemy %s %u plays the host's %s (was %s)\n", e->name, e->hash, as, cur);
             }
         }
+        enemy_body_slot(c, e, as);
     }
 }
 
@@ -2228,6 +2296,19 @@ static bool enemy_inject_knock(uint64_t actor, int damage) {
     ST32(r + 0x5c, 2);
     ST32(r + 0x6c, 0);
     ST32(r + 0x7c, d);
+    return true;
+}
+// (DOWNCOPY, enemies_frame.inc) The knock-down hit (receiver kind 22, level 8: probe_knockinj 2026-12-08, a
+// Bokoblin went BlownOff -> DownWait -> DownRecover) with no life kept: +1 first, then a 1-damage hit (as enemy_kick).
+static bool enemy_inject_down(struct Enemy *e) {
+    uint64_t r = LD64(e->actor + ENEMY_RECEIVER);
+    if (!in_guest(r)) return false;
+    int32_t life = (int32_t)LD32(e->actor + ENEMY_LIFE);
+    bool plus = life > 0 && life < e->base;
+    if (plus) ST32(e->actor + ENEMY_LIFE, (uint32_t)(life + 1));
+    enemy_inject(e->actor, plus ? 1 : 0, 22);
+    ST32(r + 0x7c, 8);
+    e->last = life;
     return true;
 }
 // (2026-12-01) A hit the game can take through its damage receiver, or, when that receiver is not there (a Stal head
@@ -2834,7 +2915,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     }
 }
 static struct { volatile uint64_t actor; int mode; } target_dev;  // `coop target` (dev): 0 show, 1 avatar, 2 player
-static struct { volatile uint64_t actor; int damage, kind; } inject_dev;
+static struct { volatile uint64_t actor; int damage, kind, level; } inject_dev;  // (level: receiver +0x7c, 0 = 2)
 static struct { volatile uint64_t actor; } kill_dev;  // `coop kill` (dev): life 0, no hit
 static volatile int equip_dev;  // `coop equip` (dev)
 static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it plays and its output signals, to the log

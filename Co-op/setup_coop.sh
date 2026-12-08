@@ -413,6 +413,7 @@ permod_slim() {  # <archive> <tmp> <tool> [<opt>...]
     permod_slim_tree "$raw" "$tmp/01007EF00011E000/romfs"
     for o in "$@"; do
         [[ -d "$raw/options/$o" ]] && permod_slim_tree "$raw/options/$o" "$tmp/options/$o/01007EF00011E000/romfs"
+        [[ -d "$raw/options/$o/logs" ]] && mkdir -p "$tmp/options/$o" && cp -r "$raw/options/$o/logs" "$tmp/options/$o/"
     done
     rm -rf "$raw"
     [[ -d "$tmp/01007EF00011E000/romfs" ]]
@@ -420,11 +421,13 @@ permod_slim() {  # <archive> <tmp> <tool> [<opt>...]
 permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked romfs dir, then each option's, one per line
     local arc="$1" cache="$2" optstr="${3:-}" stamp romfs tmp tool="" o opts=()
     [[ -n "$optstr" ]] && IFS='|' read -r -a opts <<< "$optstr"
-    stamp="$(stat -c '%s|%Y' "$arc")|4|$optstr"
+    # (stamp 5, 2026-12-08: packed looks are converted again, --swmm-merged)
+    # (stamp 6, 2026-12-08: the ticked options' logs/ too, for their deepmerge.aamp; an option with only logs counts)
+    stamp="$(stat -c '%s|%Y' "$arc")|6|$optstr"
     romfs="$cache/01007EF00011E000/romfs"
     if [[ -f "$cache/.stamp" && "$(head -n 1 "$cache/.stamp")" == "$stamp" && -d "$romfs" ]]; then
         printf '%s\n' "$romfs"
-        for o in "${opts[@]}"; do [[ -d "$cache/options/$o/01007EF00011E000/romfs" ]] && printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; done
+        for o in "${opts[@]}"; do [[ -d "$cache/options/$o" ]] && printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; done
         return 0
     fi
     # (2026-12-04, #44) every tool in turn until one unpacks it (.zip "swmm-slim" packages: also unzip; 7zr reads no zip)
@@ -438,14 +441,17 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
         if [[ "$tool" == bsdtar ]]; then
             bsdtar -xf "$arc" -C "$tmp" '01007EF00011E000/romfs' >/dev/null 2>&1 || true
             bsdtar -xf "$arc" -C "$tmp" 'logs' >/dev/null 2>&1 || true  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
-            for o in "${opts[@]}"; do bsdtar -xf "$arc" -C "$tmp" "options/$o/01007EF00011E000/romfs" >/dev/null 2>&1 || true; done
+            for o in "${opts[@]}"; do
+                bsdtar -xf "$arc" -C "$tmp" "options/$o/01007EF00011E000/romfs" >/dev/null 2>&1 || true
+                bsdtar -xf "$arc" -C "$tmp" "options/$o/logs" >/dev/null 2>&1 || true
+            done
         elif [[ "$tool" == unzip ]]; then
             local pats=('01007EF00011E000/romfs/*' 'logs/*')
-            for o in "${opts[@]}"; do pats+=("options/$o/01007EF00011E000/romfs/*"); done
+            for o in "${opts[@]}"; do pats+=("options/$o/01007EF00011E000/romfs/*" "options/$o/logs/*"); done
             unzip -qo "$arc" "${pats[@]}" -d "$tmp" >/dev/null 2>&1 || true
         else
             local incl=('-ir!01007EF00011E000/romfs/*' '-i!logs/*')
-            for o in "${opts[@]}"; do incl+=("-ir!options/$o/01007EF00011E000/romfs/*"); done
+            for o in "${opts[@]}"; do incl+=("-ir!options/$o/01007EF00011E000/romfs/*" "-ir!options/$o/logs/*"); done
             "$tool" x -y -bd "-o$tmp" "$arc" "${incl[@]}" >/dev/null 2>&1 || true
         fi
         [[ -d "$tmp/01007EF00011E000/romfs" ]] && { ok=1; break; }
@@ -458,7 +464,7 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
     printf '%s\n' "$romfs"
     local miss=0
     for o in "${opts[@]}"; do
-        if [[ -d "$cache/options/$o/01007EF00011E000/romfs" ]]; then printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; else miss=$((miss + 1)); fi
+        if [[ -d "$cache/options/$o" ]]; then printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; else miss=$((miss + 1)); fi
     done
     (( miss )) && permod_log "$miss ticked SWMM option(s) not found in $(basename "$arc")" >&2
     return 0
@@ -523,7 +529,7 @@ permod_targeted_layer() {  # <mod name> <package dir> <merged overlay> <cache>: 
 permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the merged look should be kept
     PERMOD_ARGS=()
     if [[ "${SAVAGEWIND_COOP_PERMOD:-}" == "0" ]]; then permod_log "per-mod looks are off (SAVAGEWIND_COOP_PERMOD=0)"; return 1; fi
-    local storage
+    local storage packedlook=0 permod_merged="$1"
     storage="$(permod_storage "$1")" || { permod_log "no SWMM storage (profiles + tmp folders) found next to $1; using its merged look"; return 1; }
     local yml="$storage/profiles/$(permod_profile_name)/profile.yml"
     [[ -f "$yml" ]] || { permod_log "no SWMM profile file $yml; using the merged look"; return 1; }
@@ -626,6 +632,8 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         if (( zstd && ! islook && ! worldpack )) && { compgen -G "$dir/Model/Armor_*.bfres" >/dev/null || compgen -G "$dir/Model/Link*.bfres" >/dev/null; }; then
             permod_log "'$name' <- $(basename "$pk"): SWMM's packed copy of a character mod: its models are read from it"
             islook=1; zstd=0
+            # (build_overlay.py --swmm-merged: only for the top character mod; the merged copy of a file is the top mod's)
+            if (( ${#looknames[@]} == 0 )); then packedlook=1; else permod_log "'$name': under another character mod: its voice and animation lists are not taken from SWMM's merged overlay"; fi
         fi
         if (( zstd )); then
             if (( ! islook )); then
@@ -674,6 +682,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     local nameargs=()
     local -A seen_name=()  # (#78: a packed look is both a look and a merged-overlay mod)
     for n in "${names_out[@]}"; do [[ -n "${seen_name[$n]:-}" ]] && continue; seen_name[$n]=1; nameargs+=(--mod-name "$n"); done
+    (( packedlook )) && nameargs+=(--swmm-merged "$permod_merged")
     PERMOD_ARGS=("${looks[@]}" "${worlds[@]}" "${targets[@]}" "${fall[@]}" "${nameargs[@]}")
 }
 

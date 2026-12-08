@@ -656,6 +656,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
 #include "coop/outline.inc"  // (2026-12-01, issue #19) outline on the other players: capsules for the renderer's post pass
 #include "coop/mapmark.inc"  // (coop-mapmark, protocol 95) partner arrows on the map, shared map markers
+#include "coop/ping.inc"  // (120, PING, #87) a spot pointed out with the scope, shown to the other players
 #include "coop/liveworld.inc"  // (LIVEWORLD, #70/#63: the world keeps running while a menu is open)
 #include "coop/evcalm.inc"  // (2026-11-18) the avatars during our events: animated, no pushing, hidden in shared cutscenes
 
@@ -773,6 +774,7 @@ void rt_coop_game_frame(void) {
             ears_frame(gc, &rs, have);     // (2026-11-11) a hood folds the avatar's ears
             doors_frame(gc, have ? avatar.actor : 0);  // (2026-11-21) doors the other player opens open here too
             glidefx_frame(gc, &rs, have);  // (2026-11-11) the paraglider's wind while the avatar glides
+            boltfx_frame(gc, &rs, have && rage < 1.0);  // (BOLTWARN, #31-a) a storm's warning sparks on the partner's gear
             avatarsnd_frame(gc, &rs, have);  // (2026-11-14) footsteps, swings, status effects (after the gear is placed)
             if (look_report) look_report = 0, look_log(&rs, have);
         }
@@ -837,6 +839,7 @@ void rt_coop_game_frame(void) {
         story_frame(gc);
         mapicon_frame(gc);  // (2026-11-15: the partner as a star on the map)
         mapmark_frame(gc);  // (2026-11-21: the partner as an arrow on the map; shared map markers)
+        ping_frame(gc);  // (120, #87: pings)
         trees_frame(gc);  // (2026-11-15: trees cut down in both games)
         critters_frame(gc);  // (2026-11-16: placed critters caught / killed in both games)
         fire_frame(gc);  // (2026-11-19: campfires / cooking pots lit or put out in both games)
@@ -952,12 +955,13 @@ void rt_coop_game_frame(void) {
         inject_dev.actor = 0;
         if (in_guest(a)) {
             bool took = enemy_inject(a, inject_dev.damage, inject_dev.kind);
+            if (took && inject_dev.level > 0) ST32(LD64(a + ENEMY_RECEIVER) + 0x7c, (uint32_t)inject_dev.level);
             if (!took) {  // (2026-12-01) no damage receiver here (a Stal head's own actor): write the life instead
                 int32_t life = (int32_t)LD32(a + ENEMY_LIFE);
                 ST32(a + ENEMY_LIFE, (uint32_t)(life > inject_dev.damage ? life - inject_dev.damage : 0));
             }
-            LOG("[coop] inject %llx damage %d kind %d (%s)\n", (unsigned long long)a, inject_dev.damage,
-                inject_dev.kind, took ? "hit" : "no damage receiver: life written");
+            LOG("[coop] inject %llx damage %d kind %d level %d (%s)\n", (unsigned long long)a, inject_dev.damage,
+                inject_dev.kind, inject_dev.level, took ? "hit" : "no damage receiver: life written");
         }
     }
     if (flinch_dev_actor) {

@@ -18,6 +18,7 @@
 // turns it off whatever the setting.
 
 extern bool freecam_game_view(float eye[3], float at[3]);
+extern int freecam_game_views(float eye[][3], float at[][3], int max);  // (TAGCAM: the frame's view cameras)
 extern bool freecam_active(void);
 void rt_world_projection(float out[4]);  // (nvn/output_scale.c)
 
@@ -598,6 +599,29 @@ static void looks_tags_frame(Cpu *c) {
     bool names_on = looks_tags_on() && g_settings.coop_names;
     int arrow_mode = rev_ui ? g_settings.coop_partner_arrow : 0;
     bool cam_ok = ui_ok && !framepace_in_event() && !freecam_active() && freecam_game_view(eye, at);
+    {   // (2026-12-08, TAGCAM, GitHub #31: a partner's name tag drawn twice, flickering) The game's view cameras take
+        // turns being the last one updated, and after a warp (or a knock-down, the report) some of them are elsewhere
+        // than the one drawn (probe_tagcam: one at Link, others easing in from the map's origin), so the tag jumped
+        // between two places every frame. Use the one nearest our Link from this frame's and the last one's.
+        // SAVAGEWIND_COOP_TAGCAM=0: the last updated, as before.
+        static int tagcam_on = -1;
+        float ve[8][3], va[8][3];
+        int nv = cam_ok && env_on("SAVAGEWIND_COOP_TAGCAM", &tagcam_on) ? freecam_game_views(ve, va, 8) : 0;
+        const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
+        int best = -1;
+        float bd = 0;
+        for (int i = 0; i < nv && in_guest(player_info_ptr()); i++) {
+            float dd = dist3(ve[i], me);
+            if (isfinite(dd) && (best < 0 || dd < bd)) best = i, bd = dd;
+        }
+        if (best >= 0 && dist3(ve[best], eye) > 0.5f) {
+            static int said;
+            if (said++ < 10)
+                LOG("[coop] looks: tags from the view camera %.1f m from our Link (the last updated was %.1f m)\n", bd,
+                    dist3(eye, me));
+            memcpy(eye, ve[best], sizeof eye), memcpy(at, va[best], sizeof at);
+        }
+    }
     if (cam_ok) rt_world_projection(proj);
     if (cam_ok && !(proj[0] > 1e-4f && proj[1] > 1e-4f)) cam_ok = false;
     float f[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}, r[3] = {0}, u[3] = {0};

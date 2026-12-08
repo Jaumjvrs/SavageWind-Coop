@@ -10,6 +10,8 @@
 #define AVATAR_ACTOR_SND "Dm_CoopLinkS"
 static bool pack_exists(const char *actor);
 static bool look_on(const char *env);
+static uint64_t boltwarn_ns;     // (BOLTWARN, defined with boltfx_frame below; set by avatarbolt.inc)
+static bool boltwarn_on(void);
 static void fire_held_publish(Cpu *c, CoopState *s);  // (fire.inc)
 static bool evcalm_hide(const float pos[3]);  // (coop/evcalm.inc)
 #define EVCALM_PARK_M 60.0f
@@ -127,6 +129,21 @@ static void as_name_slot(Cpu *c, uint64_t actor, int slot, char *out, size_t cap
 }
 
 static void player_as_name(Cpu *c, uint64_t actor, char *out, size_t cap) { as_name_slot(c, actor, 0, out, cap); }
+// The AS a slot's layer plays ("" when none or no such layer).
+static void as_name_layer(Cpu *c, uint64_t actor, int slot, int layer, char *out, size_t cap) {
+    out[0] = 0;
+    uint64_t as = LD64(actor + ACTOR_AS);
+    if (!in_guest(as) || slot >= (int)LD32(as + 0xb8)) return;
+    uint64_t tab = LD64(as + 0xc0);
+    if (!in_guest(tab) || layer >= (int)LD32(tab + (uint64_t)slot * 0x50 + 0x20)) return;
+    Cpu saved = *c;
+    c->x[0] = as; c->x[1] = (uint64_t)slot; c->x[2] = (uint64_t)layer;
+    guest_call(c, A_CURRENT_AS);
+    uint64_t obj = c->x[0];
+    *c = saved;
+    uint64_t name = obj ? LD64(obj + 8) : 0;
+    if (name) snprintf(out, cap, "%s", (const char *)(uintptr_t)name);
+}
 
 // Every AS the actor plays, "slot.layer=name ..." (diagnostics). The AS controller (actor+0x560) has a slot count at
 // +0xb8 and slots of 0x50 bytes at *(+0xc0); a slot's layer count is at +0x20 (what 0x70014a0040 checks).
@@ -632,6 +649,7 @@ static bool hurt_flash_on(void) {
 }
 static float LDF32(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
 static uint64_t rune_aim_ns;  // (n5, runes.inc) when our Link last aimed a rune (ItemCommonReady / Start)
+static volatile uint64_t ping_scope_ns;  // (120, ping.inc) when our Link last looked through the scope
 static uint64_t arrows_bow_ns;  // (arrows.inc) when our Link last had the bow out (drawn / shooting / reloading)
 static uint64_t arrow_on_string(void);  // (arrows.inc) our arrow on the bow string, or 0
 static uint64_t astree_pad_until_ns;    // (astree.inc astree_settle) the paused-idle Slate pose is being sent
@@ -737,6 +755,7 @@ static void publish_local(Cpu *c) {
             s.anim_upper == COOP_ANIM_UPPER_BOW_SHOOT || s.anim_upper == COOP_ANIM_UPPER_BOW_RELOAD)
             arrows_bow_ns = now;
         if (s.anim_upper == COOP_ANIM_UPPER_RUNE_AIM) rune_aim_ns = now;  // (n5, runes.inc: our Cryonis may break a copy)
+        if (s.anim_upper == COOP_ANIM_UPPER_SCOPE) ping_scope_ns = now;  // (120, ping.inc: X pings while it is up)
         // Action-instance counter: increments on every distinct action/attack so peer restarts playback
         static uint8_t local_anim_seq = 0;
         static char last_action_as[64] = "";
@@ -769,6 +788,7 @@ static void publish_local(Cpu *c) {
         s.anim_upper_seq = local_anim_upper_seq;
         s.face = local_face(c, pa);
         local_aim(c, pa, &s);  // (coop/aim.inc)
+        if (boltwarn_on() && boltwarn_ns && plat_now_ns() - boltwarn_ns < 500000000ull) s.aim_flags |= COOP_AIM_BOLTWARN;
 
         local_look(c, pa, &s);
         fire_held_publish(c, &s);
@@ -2515,6 +2535,107 @@ static void gear_bow_pose(Cpu *c, const CoopState *rs, const CoopGear *g, struct
     if (aim_diag_on()) LOG("[coop] aimdiag bow pose: %s -> %s (playing %s)\n", g->name, names[pose], as_layer_name(rec));
 }
 
+// (2026-12-08, CHEMFX, GitHub #92: the partner's Flameblade / Frostblade / Thunderblade showed no fire, ice or sparks)
+// An elemental weapon shows its element through its own AS (ChemFull; ChemCharge while it recharges), which its
+// effect set reacts to. The overlay gives those puppets their AS list and names them in coop_chem_anim (one a line):
+// their puppet plays ChemFull once it is placed. SAVAGEWIND_COOP_CHEMFX=0: off (and with older overlays).
+static bool chem_puppet(const char *name) {
+    static int state = -1;  // -1 not read, 0 none, 1 list
+    static char list[4096];
+    if (state < 0) {
+        state = 0;
+        const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY");
+        if (dir && *dir && look_on("SAVAGEWIND_COOP_CHEMFX")) {
+            char path[600];
+            snprintf(path, sizeof path, "%s/coop_chem_anim", dir);
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                size_t n = fread(list + 1, 1, sizeof list - 2, f);
+                fclose(f);
+                list[0] = '\n', list[n + 1] = 0;  // (each name between newlines)
+                state = 1;
+                int names = 0;
+                for (size_t i = 1; i <= n; i++) {
+                    if (list[i] == '\r') list[i] = '\n';  // (a list written with CRLF line ends)
+                    names += list[i] == '\n' && list[i - 1] != '\n';
+                }
+                LOG("[coop] chemfx: %d elemental weapon puppet(s) in the overlay\n", names);
+            }
+        }
+    }
+    if (state != 1 || !name[0] || strlen(name) > 60) return false;
+    char key[66];
+    snprintf(key, sizeof key, "\n%s\n", name);
+    return strstr(list, key) != NULL;
+}
+// (2026-12-08, second look) ChemFull alone showed nothing: the effect set (ELink2DB) has no ChemFull trigger at all.
+// Its keys are ChemOn / ChemOff (effects ChemSword_Fire, ChemSword_Fire_On, ...), which the real weapon's own AI
+// fires; the puppet has none. So the puppet fires ChemOn while the partner holds it (right-hand bone) and ChemOff when
+// it goes back on their back (a one-shot event with no handle keeps a looping effect on until ChemOff).
+// (2026-12-08, third look, ELink2DB read with local/xlink_dump.py) ChemOn/ChemOff are golem / Blight keys: the
+// elemental weapons' users have none. Their constant element is a key the game's chemical code HOLDS by name while
+// the weapon is charged (no trigger in the table): Chemical_Fire (ChemSword_Fire + Fire_Light_20; Lsword/Spear the
+// same key), Chemical_IceMagic (ChemSword_Ice), Chemical_Electricity (ChemSword_Electric), for _033 / _034 / _035 of
+// Weapon_Sword / Weapon_Lsword / Weapon_Spear. The puppet holds that key with a handle while the partner has the
+// weapon in hand and stops it when it goes on their back or the puppet changes.
+static bool xl_event_h(Cpu *c, uint64_t actor, const char *key, int mode, uint64_t handle);  // (coop/avatarfx.inc)
+static uint64_t elink_live_effect(uint64_t handle);                                          // (coop/avatarfx.inc)
+static struct { uint64_t actor, h; bool on; } chemfx;
+static const char *chem_key(const char *weapon) {
+    if (!starts(weapon, "Weapon_Sword_") && !starts(weapon, "Weapon_Lsword_") && !starts(weapon, "Weapon_Spear_")) return NULL;
+    size_t n = strlen(weapon);
+    if (n < 4) return NULL;
+    const char *t = weapon + n - 4;
+    return !strcmp(t, "_033") ? "Chemical_Fire" : !strcmp(t, "_034") ? "Chemical_IceMagic"
+         : !strcmp(t, "_035") ? "Chemical_Electricity" : NULL;
+}
+static void chem_hold_stop(Cpu *c) {
+    if (chemfx.h && chemfx.on && elink_live_effect(chemfx.h)) {
+        Cpu saved = *c;
+        c->x[0] = chemfx.h;
+        guest_call(c, 0x700056d010ull);  // (A_FX_KILL)
+        *c = saved;
+    }
+    if (chemfx.h) memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
+    chemfx.on = false;
+}
+static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
+    if (!chem_puppet(p->name)) return;
+    if (!p->bow_pose) {  // (1: placed, element off; 2: in the hand, element on)
+        if (!as_layer_rec(p->actor, 0, 0)) return;
+        play_anim(c, p->actor, "ChemFull", 0);
+        p->bow_pose = 1;
+    }
+    if (chemfx.actor != p->actor) {  // (a new puppet: the old one's effect went with it)
+        if (chemfx.h) memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
+        chemfx.actor = p->actor, chemfx.on = false;
+        if (p->bow_pose == 2) p->bow_pose = 1;
+    }
+    uint8_t want = g->bone == COOP_BONE_WEAPON_R ? 2 : 1;
+    // (the game can end a held effect, e.g. a load or the pause menu's switch: hold it again)
+    if (want == 2 && chemfx.on && !elink_live_effect(chemfx.h)) chemfx.on = false, p->bow_pose = 1;
+    if (want == p->bow_pose) return;
+    const char *key = chem_key(g->name);
+    bool ok = false;
+    if (want == 2 && key) {
+        if (!chemfx.h) chemfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        if (chemfx.h) {
+            chem_hold_stop(c);
+            memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
+            ok = xl_event_h(c, p->actor, key, 0, chemfx.h) && elink_live_effect(chemfx.h);
+            chemfx.on = ok;
+        }
+    } else {
+        chem_hold_stop(c);
+        ok = true;
+    }
+    p->bow_pose = want;
+    static int said;
+    if (said++ < 10)
+        LOG("[coop] chemfx: %s (%s) %s: %s\n", p->name, g->name, want == 2 ? "in the partner's hand" : "on their back",
+            want == 2 ? (ok ? key : key ? "key held, no effect" : "no element key") : "element stopped");
+}
+
 static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_SWORD");
@@ -2537,6 +2658,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (k == COOP_GEAR_WEAPON) weapon_placed = true;
         gear_diag_recv(c, rs, k, g);  // (dev, SAVAGEWIND_COOP_AIMDIAG=1)
         if (k == COOP_GEAR_BOW) gear_bow_pose(c, rs, g, p);
+        if (k == COOP_GEAR_WEAPON) gear_chem_pose(c, g, p);
         if (k == COOP_GEAR_GLIDER) glider_trail(p->actor, true), glider_tail_key(c, p, true), xprobe_frame(p->actor);
     }
     return weapon_placed;
@@ -2854,6 +2976,68 @@ static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
     m[7] += 1.0f;  // (the chest, not the feet)
     memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX), m, sizeof m);
     memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX2), m, sizeof m);
+}
+
+// ---- (BOLTWARN, protocol 123, GitHub #31-a: "the sparks before a strike show on my metal gear, but my partner sees
+// nothing on me") A storm's lightning groups warn a metal target ~10 s before they strike it; the sparks are drawn by
+// the target's own element object through the effect set "Chemical" (key Chemical_LightningSign_OT). In each game
+// the target is that game's own Link's gear (avatarbolt.inc); the partner's gear puppets have no element object, so
+// their game never warns them. Now the warned game sends COOP_AIM_BOLTWARN (avatarbolt.inc boltwarn_scan) and the
+// partner's game shows the same effect on a model-less effect puppet (overlay Dm_CoopBoltFx, ElinkUser Chemical) at
+// the avatar's back. SAVAGEWIND_COOP_BOLTWARN=0: off (neither sent nor shown).
+#define BOLTFX_ACTOR "Dm_CoopBoltFx"
+#define BOLTFX_KEY "Chemical_LightningSign_OT"
+// (boltwarn_ns, declared at the top: the sender's last frame a group warned a target at our Link)
+static struct { struct Pup pup; uint64_t h; bool on; } boltfx;
+static int boltwarn_on_c = -1;
+// OFF by default (2026-12-08): the signal works both ways and the effect starts ("shown"), but nothing is drawn on
+// the model-less Dm_CoopBoltFx, even restarted every 8 frames (local/probe_boltfx_show.sh, boltfx_refire/): the
+// game's warning sparks likely emit from the warned gear's model. Next try: an actor with a (metal) model.
+static bool boltwarn_on(void) {
+    if (boltwarn_on_c < 0) boltwarn_on_c = getenv("SAVAGEWIND_COOP_BOLTWARN") && !strcmp(getenv("SAVAGEWIND_COOP_BOLTWARN"), "1");
+    return boltwarn_on_c;
+}
+static void boltfx_stop(Cpu *c) {
+    if (boltfx.h && boltfx.on && elink_live_effect(boltfx.h)) {
+        Cpu saved = *c;
+        c->x[0] = boltfx.h;
+        guest_call(c, 0x700056d010ull);  // (A_FX_KILL)
+        *c = saved;
+    }
+    if (boltfx.h) memset((void *)(uintptr_t)boltfx.h, 0, 0x20);
+    boltfx.on = false;
+}
+static void boltfx_frame(Cpu *c, const CoopState *rs, bool have) {
+    static int ok = -1;
+    if (ok < 0) ok = boltwarn_on() && pack_exists(BOLTFX_ACTOR);
+    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    static int force = -1;  // (dev: SAVAGEWIND_COOP_BOLTFX_SHOW=1 holds the sparks on the avatar for a close screenshot)
+    if (force < 0) force = getenv("SAVAGEWIND_COOP_BOLTFX_SHOW") && !strcmp(getenv("SAVAGEWIND_COOP_BOLTFX_SHOW"), "1");
+    bool warn = ok && av && have && ((rs->aim_flags & COOP_AIM_BOLTWARN) || force);
+    if (!warn && boltfx.on) {
+        boltfx_stop(c);
+        LOG("[coop] boltwarn: the partner's warning sparks end\n");
+    }
+    if (boltfx.pup.actor && !warn) boltfx.on = false;
+    if (!pup_need(c, &boltfx.pup, warn ? BOLTFX_ACTOR : "")) return;
+    float m[12];
+    memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+    m[7] += 1.2f;  // (the gear on the back, about chest high)
+    memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX), m, sizeof m);
+    memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX2), m, sizeof m);
+    static int refire = -1, rf_n;  // (dev: SAVAGEWIND_COOP_BOLTFX_REFIRE=N restarts the effect every N frames)
+    if (refire < 0) refire = getenv("SAVAGEWIND_COOP_BOLTFX_REFIRE") ? atoi(getenv("SAVAGEWIND_COOP_BOLTFX_REFIRE")) : 0;
+    if (refire > 0 && boltfx.on && ++rf_n >= refire) { rf_n = 0; boltfx_stop(c); }
+    if (boltfx.on && elink_live_effect(boltfx.h)) return;
+    if (!boltfx.h) boltfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!boltfx.h) return;
+    memset((void *)(uintptr_t)boltfx.h, 0, 0x20);
+    bool was = boltfx.on;
+    boltfx.on = xl_event_h(c, boltfx.pup.actor, BOLTFX_KEY, 0, boltfx.h) && elink_live_effect(boltfx.h);
+    static unsigned said;
+    if (!was && said++ < 20)
+        LOG("[coop] boltwarn: the partner's gear is warned by their storm: sparks on their avatar %s\n",
+            boltfx.on ? "shown" : "NOT shown (the effect did not start)");
 }
 
 #include "astree.inc"  // (protocol 29) the player's own AS trees on the avatar (tree mode)

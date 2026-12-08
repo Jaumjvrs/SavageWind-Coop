@@ -12,6 +12,7 @@
 // parameter list at meta+0x148, add a string / a bool by name (each returns a bool).
 #define A_EVT_PARAM_STR 0x70011134d0ull   // (x0 list, x1 SafeString *value, x2 SafeString *name)
 #define A_EVT_PARAM_BOOL 0x70011138f8ull  // (x0 list, x1 const u8 *value, x2 SafeString *name)
+static struct { bool on; float m[12]; } evt_req;  // (STORYSPOT) when on, the request's matrix (row-major 3x4)
 static uint64_t evt_mem;  // guest scratch: metadata 0x200, request 0x60, two names 0x80 each; arguments from +0x400
 static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const char *entry, const char *sname,
                              const char *sval, const char *bname, bool bval) {
@@ -58,6 +59,7 @@ static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const cha
         *c = saved;
     }
     memcpy((void *)(uintptr_t)req, (void *)(uintptr_t)(actor + ACTOR_MTX), 0x30);
+    if (evt_req.on) memcpy((void *)(uintptr_t)req, evt_req.m, 0x30);  // (STORYSPOT, story_frame below)
     ST32(req + 0x30, 0x101);
     ST64(req + 0x38, meta);
     ST64(req + 0x40, 0);
@@ -79,6 +81,7 @@ static bool event_start(Cpu *c, uint64_t actor, const char *flow, const char *en
 static struct { volatile int pending; char flow[64], entry[64]; uint64_t actor; } event_dev;
 static uint64_t event_dev_last_actor;  // (evdump: where the event keeps the actor it was started with)
 static volatile int evdump_dev;
+static float evdump_x;  // (dev: `coop evdump <actor hex> <x>` also lists floats near x in the event object)
 static bool text_at(uint64_t p, char *out, size_t cap);
 static struct { volatile int pending; char pat[48]; } evscan_dev;  // `coop evscan <text>` (dev, RE)
 static void event_dev_frame(Cpu *c) {
@@ -142,6 +145,15 @@ static void event_dev_frame(Cpu *c) {
             int n = 0;
             while (n < 48 && s[n] >= 0x20 && s[n] < 0x7f) n++;
             if (n >= 3 && !s[n]) LOG("[coop] evdump %llx +0x%x -> \"%s\"\n", (unsigned long long)ev, o, s);
+        }
+        if (evdump_x != 0) {  // (dev: floats within 6 m of x, with the 12 floats from 3 before: a matrix row?)
+            for (uint32_t o = 12; o < 0x2000; o += 4) {
+                float f = *(const float *)(uintptr_t)(ev + o);
+                if (!(fabsf(f - evdump_x) < 6.0f)) continue;
+                const float *w = (const float *)(uintptr_t)(ev + o - 12);
+                LOG("[coop] evdump x +0x%x: %.3f %.3f %.3f [%.3f] %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", o, w[0], w[1],
+                    w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+            }
         }
         LOG("[coop] evdump done\n");
     }
@@ -299,7 +311,7 @@ static float story_range(const char *flow, const char *entry) {
     return castle_story_range(flow, entry, beast_enter ? 400.0f : STORY_RADIUS);
 }
 static uint64_t story_busy_until;  // (dev `coop storybusy <s>`, FAKE: we act as if an event (a talk) ran until then)
-static struct { EvStory e; bool pending; uint64_t at, idle_since; } story_in;  // the other player's event, to start here
+static struct { EvStory e; bool pending, spot, ride; uint64_t at, idle_since; } story_in;  // the other player's event, to start here
 static struct { char flow[48], entry[48]; uint64_t at; } story_done[8];  // events that ran here (dedup)
 static struct { char flow[48], entry[48]; uint64_t at; } story_mine;  // the event we started for them (not sent back)
 static void story_ack(const char *flow, const char *entry, bool started);
@@ -314,8 +326,16 @@ static void story_ev(const uint8_t *data, int len) {
         story_ack(e.flow, e.entry, false);
         return;
     }
-    story_in.e = e, story_in.pending = true, story_in.at = plat_now_ns(), story_in.idle_since = 0;
+    story_in.e = e, story_in.pending = true, story_in.spot = story_in.ride = false, story_in.at = plat_now_ns(), story_in.idle_since = 0;
     LOG("[coop] story: the other player's cutscene %s / %s\n", e.flow, e.entry);
+}
+static struct { CoopStoryReq q; uint64_t at; } story_req_in;  // (STORYSPOT) the other game's latest scene start matrix
+static void storyreq_ev(const uint8_t *data, int len) {
+    if (len != (int)sizeof(CoopStoryReq)) return;
+    CoopStoryReq q;
+    memcpy(&q, data, sizeof q);
+    if (!coop_storyreq_ok(&q)) return;
+    story_req_in.q = q, story_req_in.at = plat_now_ns();
 }
 // ---- waiting for the partner (2026-11-13: if one finishes first, the game should wait for the other one to
 // finish talking to play the cutscene, so everyone always sees the same thing). When a shared cutscene starts here
@@ -447,7 +467,7 @@ static bool calldemo_watch(uint64_t ev, char flow[48], char entry[48]) {
 }
 // A cutscene started here (a new event, or one called from inside the running event): remember it (dedup), answer
 // the other game if it was theirs, else tell them and wait for them when they will get it.
-static void story_started(Cpu *c, const char *flow, const char *entry, uint64_t now, uint32_t here) {
+static void story_started(Cpu *c, const char *flow, const char *entry, uint64_t now, uint32_t here, uint64_t ev) {
     bool replayed = story_mine.at && now - story_mine.at < 30000000000ull && !strcmp(flow, story_mine.flow) &&
                     !strcmp(entry, story_mine.entry);
     if (replayed) story_mine.at = 0, story_ack(flow, entry, true);  // (the other game waits for this)
@@ -468,6 +488,15 @@ static void story_started(Cpu *c, const char *flow, const char *entry, uint64_t 
         snprintf(e.flow, sizeof e.flow, "%s", flow);
         snprintf(e.entry, sizeof e.entry, "%s", entry);
         memcpy(e.pos, (void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
+        // (STORYSPOT) first the scene's start matrix: the running event keeps its request's at +0x1a4 (probe_storycam,
+        // 2026-12-08: at the Shrine of Resurrection terminal it is the terminal's place, no turn)
+        CoopStoryReq q = {{0}, {0}};
+        snprintf(q.flow, sizeof q.flow, "%s", flow);
+        if (in_guest(ev) && in_guest(ev + 0x1a4 + 0x30)) memcpy(q.m, (void *)(uintptr_t)(ev + 0x1a4), sizeof q.m);
+        bool qok = in_guest(ev) && coop_storyreq_ok(&q) && dist3(e.pos, (float[3]){q.m[3], q.m[7], q.m[11]}) < 40.0f;
+        if (qok) qok = coop_net_send_event(COOP_EV_STORYREQ, &q, sizeof q);
+        if (qok) LOG("[coop] story: sent the scene's start place %.2f %.2f %.2f (turn %.2f %.2f)\n", q.m[3], q.m[7], q.m[11],
+                     q.m[0], q.m[2]);
         bool sent = coop_net_send_event(EV_STORY, &e, sizeof e);
         LOG("[coop] story: cutscene %s / %s here: %s\n", flow, entry, sent ? "told the other player" : "queue full");
         // wait for the partner when it will get the cutscene (same area, in range, in the world)
@@ -502,7 +531,7 @@ static void story_frame(Cpu *c) {
         char flow[48], entry[48];
         if (in_guest(ev) && text_at(LD64(ev + 0x68), flow, sizeof flow) && text_at(LD64(ev + 0xc0), entry, sizeof entry))
         {
-            story_started(c, flow, entry, now, here);
+            story_started(c, flow, entry, now, here, ev);
             shrine_door_scene_started(flow);  // (coop/gate.inc: the partner's pedestal scene with ours)
         }
     }
@@ -518,7 +547,7 @@ static void story_frame(Cpu *c) {
         if (ok && (!strncmp(of, "Demo", 4) || !strncmp(of, "SDemo_", 6))) ok = story_shared(of, oe);
         for (size_t i = 0; ok && i < sizeof solo / sizeof *solo; i++)
             if (!strncmp(of, solo[i], strlen(solo[i]))) ok = false;
-        if (ok) story_started(c, flow, entry, now, here);
+        if (ok) story_started(c, flow, entry, now, here, 0);  // (a called cutscene: the running event's matrix is not its own)
     }
     static uint64_t monk_sent_ns;  // (the monk's barrier was signalled: its scene should start within a few frames)
     if (monk_sent_ns && now - monk_sent_ns > 5000000000ull && !in_guest(ev) && local_in_world()) {
@@ -595,7 +624,60 @@ static void story_frame(Cpu *c) {
     bool monk = story_monk(e->flow, e->entry) && monk_signal(c);
     if (monk) monk_sent_ns = now;
     if (monk) LOG("[coop] story: the monk's barrier signalled here (the other player talks to the monk)\n");
-    if (monk || event_start(c, pa, e->flow, e->entry) || (pa != link && event_start(c, link, e->flow, e->entry))) {
+    // (2026-12-08, STORYSPOT, GitHub #91: the partner's copy of a cutscene showed the wrong camera) Some scenes place
+    // their camera from the event request's matrix and play Link's part from where he stands and faces. The other game
+    // started the scene from its own request (at the Shrine of Resurrection terminal: the terminal's place, no turn),
+    // we from our Link's, so our camera aimed at an empty floor or into the stone (probe_storycam REAL=1, Demo701).
+    // So when we are close (< 40 m), our Link is first put on the other player's place, turned their way (EvStory pos;
+    // their latest state's yaw; the facing is the body's Havok rotation around the position cell: probe_linkyaw), and
+    // a frame later the scene starts. Not for memories (their own actor) or the monk.
+    // SAVAGEWIND_COOP_STORYSPOT=0: off.
+    static int spot_on = -1;
+    CoopState spot_rs;
+    double spot_age = 99;
+    bool spot = !monk && pa == link && d < 40.0f && env_on("SAVAGEWIND_COOP_STORYSPOT", &spot_on) &&
+                coop_net_get_remote(&spot_rs, &spot_age) && spot_age < 5.0 && isfinite(spot_rs.yaw);
+    if (spot && !story_in.spot) {  // (not while our Link rides a horse / Sidon / the seal / the bike: moving the body
+        char ras[64] = "";        // alone would leave it off its mount; the scene then starts from where we are)
+        if (in_guest(link)) as_name_slot(c, link, 0, ras, sizeof ras);
+        if (ras[0] && mount_riding_kind(ras) >= 0) {
+            LOG("[coop] story: %s: our Link rides (%s): not moved to the other player's place\n", e->flow, ras);
+            story_in.spot = story_in.ride = true;
+        }
+    }
+    if (story_in.ride) spot = false;
+    if (spot && !story_in.spot) {
+        story_in.spot = true;
+        uint64_t cell = control_cell_addr(&control_cell_player_pos);
+        float a = spot_rs.yaw * 3.14159265f / 180.0f, cs = cosf(a), sn = sinf(a), h = a * 0.5f;
+        float col0[4] = {cs, 0, -sn, 0}, col1[4] = {0, 1, 0, 0}, col2[4] = {sn, 0, cs, 0};
+        float q[4] = {0, sinf(h), 0, cosf(h)};
+        bool ok = cell && control_mem_poke(cell, (void *)e->pos, 12) && control_mem_poke(cell - 0x50, col0, 16) &&
+                  control_mem_poke(cell - 0x40, col1, 16) && control_mem_poke(cell - 0x30, col2, 16) &&
+                  control_mem_poke(cell + 0x10, q, 16) && control_mem_poke(cell + 0x20, q, 16);
+        if (ok) {
+            double y = e->pos[1];
+            control_cell_set(&control_cell_player_fall_top, &y);
+            control_cell_set(&control_cell_player_fall_top2, &y);
+        }
+        LOG("[coop] story: our Link put on the other player's place and facing for %s (%.1f %.1f %.1f, yaw %.0f; was "
+            "%.0f m away): %s\n", e->flow, e->pos[0], e->pos[1], e->pos[2], spot_rs.yaw, d, ok ? "done" : "failed");
+        if (ok) return;  // (the scene starts next frame, from there)
+    }
+    // ... and with the request the other game's scene started from (COOP_EV_STORYREQ, sent before EV_STORY): with it
+    // the camera matched the other game's frame for frame (probe_storycam, 2026-12-08); without it (an older event
+    // order, a called cutscene) only our Link's place and facing change.
+    const CoopStoryReq *sq = &story_req_in.q;
+    if (spot && story_req_in.at && now - story_req_in.at < 60000000000ull && !strcmp(sq->flow, e->flow) &&
+        dist3(e->pos, (float[3]){sq->m[3], sq->m[7], sq->m[11]}) < 40.0f) {
+        evt_req.on = true;
+        memcpy(evt_req.m, sq->m, sizeof evt_req.m);
+        LOG("[coop] story: %s starts from the other game's scene place %.2f %.2f %.2f\n", e->flow, sq->m[3], sq->m[7],
+            sq->m[11]);
+    }
+    bool spot_started = monk || event_start(c, pa, e->flow, e->entry);
+    evt_req.on = false;
+    if (spot_started || (pa != link && event_start(c, link, e->flow, e->entry))) {
         story_in.pending = false;
         // (the event becomes the manager's active one a frame or more later: recognise it by its names)
         snprintf(story_mine.flow, sizeof story_mine.flow, "%s", e->flow);

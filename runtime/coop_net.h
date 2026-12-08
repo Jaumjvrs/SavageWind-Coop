@@ -68,7 +68,8 @@ typedef struct {
     uint8_t moon_day;         // COOP_MOON_DAY_*
     uint16_t bloodmoon;        // host's running count of blood moon cutscenes
 } CoopState;
-enum { COOP_AIM_ON = 1, COOP_AIM_PITCH = 2, COOP_AIM_YAW = 4, COOP_AIM_FLAGS = 7 };
+// COOP_AIM_BOLTWARN (protocol 123, #31-a, not aim): a storm is warning a metal target at the sender's Link now (sparks)
+enum { COOP_AIM_ON = 1, COOP_AIM_PITCH = 2, COOP_AIM_YAW = 4, COOP_AIM_BOLTWARN = 8, COOP_AIM_FLAGS = 15 };
 
 // (protocol 22) Upper-body action states for slot 1 skeletal blending
 enum {
@@ -922,6 +923,39 @@ typedef struct {
     float warn;      // WARN: the warning value, finite 0..64; STRIKE: 0
 } CoopDropBolt;
 bool coop_dropbolt_ok(const CoopDropBolt *e);  // (the receiver's validation; tests)
+// (121, STORYSPOT, #91) A shared cutscene's start matrix in the sender's game (the event request's place and facing:
+// some scenes aim their camera from it). Sent right before EV_STORY; the other game starts the same scene from it
+// (runtime/coop/story.inc).
+#define COOP_EV_STORYREQ 51
+typedef struct {
+    char flow[48];  // the cutscene's flow name, terminated
+    float m[12];    // row-major 3x4: rotation (unit rows) and translation m[3], m[7], m[11]
+} CoopStoryReq;
+bool coop_storyreq_ok(const CoopStoryReq *e);  // (the receiver's validation; tests)
+// (120, PING, GitHub #87) A player pointed at a spot (the scope + ZL, runtime/coop/ping.inc): ADD shows it to the
+// other players in the same area for `secs` seconds (a marker in the world and on the map; one per player, a new one
+// replaces the old), DEL takes the player's marker `id` away again. Not saved anywhere.
+#define COOP_EV_PING 50
+enum { COOP_PING_ADD = 1, COOP_PING_DEL = 2 };
+typedef struct {
+    uint8_t what;    // COOP_PING_*
+    uint8_t owner;   // the player who placed it (< COOP_MAX_PLAYERS)
+    uint16_t id;     // the owner's marker number, not 0
+    uint32_t area;   // the sender's area (crc), not 0
+    float pos[3];    // ADD: world position, finite, |x|, |y|, |z| <= 10000; DEL: 0
+    uint16_t secs;   // ADD: 1..600; DEL: 0
+    uint8_t pad[2];  // 0
+} CoopPing;
+bool coop_ping_ok(const CoopPing *e);  // (the receiver's validation; tests)
+// The markers to draw in the world (ping.inc -> ui/menu.mm). x, y: 0..1 of the game image (on screen: the spot; off
+// screen: on an ellipse near the edge, pointing at it with `angle`, radians, 0 = right, +pi/2 = down).
+typedef struct {
+    float x, y, angle, dist, aspect, alpha, age;  // age: seconds since placed
+    int tint;
+    bool edge, mine;
+    char name[COOP_NAME_LEN];
+} CoopPingMark;
+int coop_ping_marks(CoopPingMark *out, int max);  // (any thread) out NULL: only how many
 #define COOP_EV_MAPMARK 34
 enum { COOP_MAPMARK_ADD = 1, COOP_MAPMARK_DEL = 2 };
 typedef struct {

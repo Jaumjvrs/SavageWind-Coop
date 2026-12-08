@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 119 // (119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 123 // (123: BOLTWARN, state packet aim_flags bit COOP_AIM_BOLTWARN 8 (#31-a: a storm warns the sender's own gear; the partner shows the sparks); 122: PING (120, reliable event COOP_EV_PING 50, #87: a spot pointed at with the scope) merged with STORYSPOT; 121: STORYSPOT, reliable event COOP_EV_STORYREQ 51 (#91: a shared cutscene's start matrix, so the other game's camera matches); 119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -209,6 +209,12 @@ typedef int CoopSocket;
                         //      load + a save id); same datagram sizes
                         // 119: (SWORDBOLT, #31) reliable event COOP_EV_DROPBOLT 49 (CoopDropBolt: the host's storm
                         //      warns / strikes a shared dropped item; the copy gets the same); same datagram sizes
+                        // 121: (STORYSPOT, #91) reliable event COOP_EV_STORYREQ 51 (CoopStoryReq: a shared cutscene's
+                        //      start matrix, sent before EV_STORY); same datagram sizes (120 is the PING branch's)
+                        // 120: (PING, #87) reliable event COOP_EV_PING 50 (CoopPing: a marker one player put on a
+                        //      spot, shown to the others in the same area for a while, or taken away); same datagram
+                        //      sizes
+                        // 122: PING (120) and STORYSPOT (121) merged: both events; same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -2000,6 +2006,27 @@ bool coop_dropbolt_ok(const CoopDropBolt *e) {
     if (!(e->id & COOP_DROP_ID) || !e->area || e->pad[0] || e->pad[1] || e->pad[2] || !isfinite(e->warn)) return false;
     if (e->what == COOP_DROPBOLT_WARN) return e->warn >= 0.0f && e->warn <= 64.0f;
     return e->what == COOP_DROPBOLT_STRIKE && e->warn == 0.0f;
+}
+_Static_assert(sizeof(CoopStoryReq) == 96 && sizeof(CoopStoryReq) <= COOP_EVENT_DATA, "co-op story request (121)");
+bool coop_storyreq_ok(const CoopStoryReq *e) {
+    if (!memchr(e->flow, 0, sizeof e->flow) || !e->flow[0]) return false;
+    for (int i = 0; i < 12; i++)
+        if (!isfinite(e->m[i]) || fabsf(e->m[i]) > 100000.0f) return false;
+    for (int r = 0; r < 3; r++) {  // (each rotation row about unit length)
+        const float *w = e->m + r * 4;
+        float l = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        if (l < 0.9f || l > 1.1f) return false;
+    }
+    return true;
+}
+_Static_assert(sizeof(CoopPing) == 24 && sizeof(CoopPing) <= COOP_EVENT_DATA, "co-op ping (120)");
+bool coop_ping_ok(const CoopPing *e) {
+    if (e->owner >= COOP_MAX_PLAYERS || !e->id || !e->area || e->pad[0] || e->pad[1]) return false;
+    if (e->what == COOP_PING_DEL) return e->secs == 0 && e->pos[0] == 0.0f && e->pos[1] == 0.0f && e->pos[2] == 0.0f;
+    if (e->what != COOP_PING_ADD || e->secs < 1 || e->secs > 600) return false;
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 10000.0f) return false;
+    return true;
 }
 bool coop_bullet_ok(const CoopBullet *e) {
     if (!e->area || e->pad[0] || e->pad[1] || e->pad[2] || !isfinite(e->speed) || e->speed < 0.02f || e->speed > 1.0f)

@@ -247,7 +247,20 @@ static void watch_frame(void) {
 // (Ghidra FUN_71006327fc), only its target sits at +0xd8 instead of +0x110 (vtables read from main's relocations).
 #define BEAST_ROT_VT 0x7001be4ab8ull
 #define BEAST_ROT_VT_FIRE 0x7001be4d18ull
+// 2026-12-08 (issue 92): Kam Urog's floor (shrine CDungeon/Dungeon014, actor DungeonRotateTag) is a third sibling
+// (vtable BEAST_ROT_VT_SPIN, ctor Ghidra FUN_7100631b40): it never stops. Its per-frame code (FUN_7100631ba4) adds
+// speed(+0x84) * frame time to the angle at +0x80 (sign from the int at *(action+0xc8), a fixed setting), wraps it
+// to +-pi and applies it like the others. Each game started it at its own moment, so the two floors were out of step
+// (~0.23 rad in a probe) and things on them disagreed. The host owns such a "spin" part: it sends the angle twice a
+// second and the guest, when more than ~2 degrees off, writes it (its own per-frame code applies it).
+#define BEAST_ROT_VT_SPIN 0x7001be4988ull
 static uint32_t brot_target_off(uint64_t vt) { return vt == BEAST_ROT_VT ? 0x110 : vt == BEAST_ROT_VT_FIRE ? 0xd8 : 0; }
+static bool brot_kind_ok(uint64_t vt) { return brot_target_off(vt) || vt == BEAST_ROT_VT_SPIN; }
+static float brot_wrap(float d) {
+    while (d > 3.14159265f) d -= 6.2831853f;
+    while (d < -3.14159265f) d += 6.2831853f;
+    return d;
+}
 static float LDF(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
 static void STF(uint64_t a, float f) { memcpy((void *)(uintptr_t)a, &f, 4); }
 #define BEAST_ROT_MAX 8
@@ -260,7 +273,7 @@ static bool beast_rot_on(void) {
 static struct BeastRot {
     uint64_t actor, unit, obj, vt;
     uint32_t id, hash, tgt;           // tgt: the action's target angle field (brot_target_off)
-    bool mine, moving, have_remote, seen;
+    bool mine, moving, have_remote, seen, spin, fresh_remote;  // spin: BEAST_ROT_VT_SPIN (host-owned)
     float remote, sent, last, wrote;  // last: the angle last frame; wrote: what we wrote there last frame (follower)
     int still;                        // frames the angle has not changed
     uint64_t sent_ns;
@@ -272,12 +285,13 @@ static void brot_add(Cpu *c, uint64_t a, const char *name, void *ctx) {
     bool fresh = ctx && *(bool *)ctx;
     if (brot_n >= BEAST_ROT_MAX) return;
     uint64_t ai = LD64(a + 0x558), obj = in_guest(ai) ? LD64(ai + 0x190) : 0;
-    if (!in_guest(obj) || !brot_target_off(LD64(obj)) || LD64(obj + 8) != a) return;
+    if (!in_guest(obj) || !brot_kind_ok(LD64(obj)) || LD64(obj + 8) != a) return;
     struct BeastRot *r = &brot[brot_n++];
     memset(r, 0, sizeof *r);
     r->actor = a, r->obj = obj, r->vt = LD64(obj), r->tgt = brot_target_off(r->vt), r->unit = LD64(a + PROC_UNIT), r->id = LD32(r->unit + UNIT_ID), r->hash = actor_hash(c, a);
+    r->spin = r->vt == BEAST_ROT_VT_SPIN;
     r->last = r->wrote = LDF(obj + 0x80);
-    if (fresh) LOG("[coop] beast: moving part %s (hash %u) angle %.3f\n", name, r->hash, r->last);
+    if (fresh) LOG("[coop] beast: moving part %s (hash %u) angle %.3f%s\n", name, r->hash, r->last, r->spin ? " (always turning: the host leads it)" : "");
 }
 static bool brot_alive(const struct BeastRot *r) {
     return in_guest(r->unit) && LD32(r->unit + UNIT_ID) == r->id && LD64(r->unit + UNIT_ACTOR) == r->actor &&
@@ -317,7 +331,8 @@ static void beast_rot_frame(Cpu *c, uint64_t now) {
     static uint64_t scan_ns;
     char area[96];
     uint32_t here = local_area(area, sizeof area);
-    if (!beast_rot_on() || strncmp(area, "MainFieldDungeon/Remains", 24) || !local_in_world()) {
+    if (!beast_rot_on() || (strncmp(area, "MainFieldDungeon/Remains", 24) && strncmp(area, "CDungeon/", 9)) ||
+        !local_in_world()) {
         brot_n = 0, brot_area = 0;
         return;
     }
@@ -334,7 +349,7 @@ static void beast_rot_frame(Cpu *c, uint64_t now) {
                     struct BeastRot n = brot[i];
                     brot[i] = keep[k];
                     brot[i].actor = n.actor, brot[i].obj = n.obj, brot[i].unit = n.unit, brot[i].id = n.id;
-                    brot[i].vt = n.vt, brot[i].tgt = n.tgt;
+                    brot[i].vt = n.vt, brot[i].tgt = n.tgt, brot[i].spin = n.spin;
                 }
     }
     // (2026-11-12 first two-game run: the speed at +0x84 is not 0 at rest in a fresh game (0.00698 until the first
@@ -344,6 +359,19 @@ static void beast_rot_frame(Cpu *c, uint64_t now) {
         if (!brot_alive(r)) continue;
         float ang = LDF(r->obj + 0x80);
         if (!isfinite(ang)) continue;
+        if (r->spin) {
+            if (coop_net_is_host()) {
+                if (now - r->sent_ns > 500000000ull) brot_send(r, ang, now);
+            } else if (r->fresh_remote) {
+                r->fresh_remote = false;
+                float d = brot_wrap(r->remote - ang);
+                if (fabsf(d) > 0.035f) {
+                    if (r->still++ < 5) LOG("[coop] beast: turning part %u %.3f off the host's (%.3f): set\n", r->hash, d, r->remote);
+                    STF(r->obj + 0x80, r->remote);
+                }
+            }
+            continue;
+        }
         bool ours = isfinite(r->wrote) && fabsf(ang - r->wrote) <= 1e-6f;
         bool changed = fabsf(ang - r->last) > 1e-6f && !ours;
         r->last = ang, r->wrote = NAN;
@@ -379,7 +407,12 @@ static void beast_rot_ev(const uint8_t *data, int len) {
     if (!coop_beast_rot_ok(&e) || e.area != brot_area) return;
     for (int i = 0; i < brot_n; i++) {
         struct BeastRot *r = &brot[i];
-        if (r->hash != e.hash || r->moving) continue;  // (our own player turning it right now wins)
+        if (r->hash != e.hash) continue;
+        if (r->spin) {
+            r->have_remote = r->fresh_remote = true, r->remote = e.angle;
+            continue;
+        }
+        if (r->moving) continue;  // (our own player turning it right now wins)
         if (!r->have_remote || fabsf(r->remote - e.angle) > 1e-4f)
             LOG("[coop] beast: the other player turned part %u to %.3f\n", r->hash, e.angle);
         r->mine = false, r->have_remote = true, r->remote = e.angle;

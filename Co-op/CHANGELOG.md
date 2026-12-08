@@ -1,5 +1,40 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.6 (2026-12-08)
+
+**Both players must update**: co-op protocol 123, so 0.5.6 does not play with 0.5.5 or older. With 0.5.1 or newer
+installed, the launcher offers this update by itself. The co-op files are rebuilt once at the next start, and mods
+from SWMM+ are unpacked once more.
+
+#### Fixed
+- **Shared cutscenes showed a different camera to the player who did not start them (#91)**: the other player's Link
+  is now put on the first player's spot and the scene starts from the same place, so both see the same shot.
+- **The partner's weapon draw / sheathe moved only their shoulder (#91)**: the whole upper body plays it now.
+- **An enemy knocked flat by one player stayed standing on the other screen (#91)**: it now falls and gets up on both.
+- **The partner's landings, jumps and wall bumps sounded like scraping metal (#91)**: their body is no longer metal.
+- **Two chests side by side, opened by both players at once (#91)**: each player's chest now counts for the other.
+- **The weapon wheel opened right after a hit (#91)**: any hit now holds the wheel and +/- back for 1.5 s (Live world).
+- **Host saves for everyone (#90)**: the guest's Load screen can no longer load a save by a fast click, and the host's
+  death no longer reloads every player.
+- **A partner's name tag showed twice or flickered (#31)**: the tag now follows the camera you actually see.
+- **Big enemies slid along without walking on the other player's screen (#92)**: Lynels and Hinoxes now walk, gallop
+  and turn on both screens (their walk was never sent, and a Lynel's legs kept their last pose).
+- **Kam Urog shrine (#92)**: the always-turning floor is now in step for both players (it drifted apart, and the
+  things on it disagreed).
+- **Zelda's Ballad from SWMM+ moved and sounded like Link (discussion #15)**: a character mod that SWMM+ keeps
+  packed now keeps its animations and voice when it is the top character mod in the SWMM+ list. This is
+  likely also why Linkle sounded like Link (#93).
+- **A character mod's ticked SWMM+ options that change the world now work (discussion #15)**, e.g. the Shield Fix
+  option of Zelda's Ballad (Unofficial Standalone Port), which fixes how 33 shields sit on her. Before, only the
+  options' look files were used. Your co-op files rebuild once.
+
+#### New
+- **Elemental weapons (#92)**: the fire, ice and lightning on your partner's Flameblade, Frostblade and Thunderblade
+  (and the elemental claymores and spears) now show on your screen while they hold it, and go out when they put it away.
+- **Ping a spot (#87)**: look through the Sheikah Slate scope and press ZL (right click): the other players in the
+  same area see a marker there for 30 s, with your name and the distance, an arrow when it is off screen, and a
+  stamp on the map. ZL again near it removes it. Never saved.
+
 ## 0.5.5 (2026-12-08)
 
 Same co-op protocol as 0.5.4 (119), so 0.5.5 plays with 0.5.4. Updating is still recommended for everyone. With

@@ -276,7 +276,11 @@ static bool obj_name(const char *n) {
                                        // (2026-11-16, play log Dungeon041: the shrine's own machinery moves its
                                        // shutters in each game; shared, they changed hands 2700 times - the two
                                        // games fought over them and they jittered. Their switches are shared.)
-                                       "DgnObj_BoxShutter"};  // (floor switches: switches_frame)
+                                       "DgnObj_BoxShutter",  // (floor switches: switches_frame)
+                                       // (2026-12-08, issue 92, Kam Urog Dungeon014: the beam devices fixed on the
+                                       // turning floor move with it in each game and were claimed as moved in both;
+                                       // the floor's own turn is shared instead: beast.inc spin parts)
+                                       "DgnObj_BeamDevice_Static"};
     for (size_t i = 0; i < sizeof skip / sizeof *skip; i++)
         if (!strncmp(n, skip[i], strlen(skip[i]))) return false;
     return true;

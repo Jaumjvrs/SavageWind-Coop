@@ -1087,6 +1087,21 @@ static bool astree_frame(Cpu *c, bool resync) {
             else
                 t.as[up] = t.as[arm], t.seq[up] = t.seq[arm], t.as[arm] = 0;
         }
+        // (2026-12-08, EQUIPON, GitHub #91 bug 4 "weapon draw / sheathe animations wrong on the other player") The armed
+        // draw and sheathe have the same layout (tree sent: 0.0=WeaponEquipOn 1.0=Wait 2.0=WeaponEquipOn; Off the
+        // same), so the avatar's torso and head stayed in Wait while only Clavicle_R drew. Promoted into 1.0 too, but
+        // only while 0.0 plays it: 2.0 keeps the name long after the draw (0.0/1.0 back in Wait / WaitAttention), and
+        // promoting that would replay the draw on the upper body. SAVAGEWIND_COOP_EQUIPON=0: off.
+        static int equipon_on = -1;
+        static uint16_t on_idx, off_idx;
+        if (equipon_on < 0) {
+            equipon_on = look_on("SAVAGEWIND_COOP_EQUIPON");
+            on_idx = as_name_index("WeaponEquipOn"), off_idx = as_name_index("WeaponEquipOff");
+            LOG("[coop] tree: armed draw/sheathe upper-body promotion: %s\n", equipon_on ? "on" : "off");
+        }
+        if (equipon_on && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] == t.as[arm] &&
+            !t.as[up])
+            t.as[main] = t.as[arm], t.seq[main] = t.seq[arm], t.as[arm] = 0;
     }
     astree_map(&t);
     if (nodepos_av_on < 0) {

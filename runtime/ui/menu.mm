@@ -2707,8 +2707,89 @@ static void coop_party_draw(ImGuiIO &io, float scale) {
         y += row_h + pad;
     }
 }
+// ------------------------------------------------------------------ co-op pings (runtime/coop/ping.inc)
+// A spot a player pointed out with the scope: on screen, a pin over the spot (a beam down to it, a ring on the spot
+// that pulses for the first second) with the owner's name and the distance; off screen, an arrow near the edge that
+// points at it. In the owner's tunic colour; fading out in the last seconds.
+extern "C" int coop_ping_marks(CoopPingMark *out, int max);
+static void coop_pings_draw(ImGuiIO &io, float scale) {
+    CoopPingMark m[COOP_MAX_PLAYERS];
+    int n = coop_ping_marks(m, COOP_MAX_PLAYERS);
+    if (n <= 0 || !g_font) return;
+    static const ImU32 tint_rgb[COOP_TINT_COUNT] = {
+        IM_COL32(255, 210, 60, 255), IM_COL32(255, 120, 110, 255), IM_COL32(130, 170, 255, 255),
+        IM_COL32(130, 240, 140, 255), IM_COL32(255, 230, 100, 255), IM_COL32(205, 150, 255, 255),
+        IM_COL32(190, 190, 190, 255), IM_COL32(255, 255, 255, 255)};
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    float W = io.DisplaySize.x, H = io.DisplaySize.y, s = fmaxf(scale, 0.5f);
+    for (int i = 0; i < n; i++) {
+        const CoopPingMark &g = m[i];
+        int a = (int)(255 * fminf(fmaxf(g.alpha, 0), 1));
+        if (a <= 2) continue;
+        float aspect = g.aspect > 0.1f ? g.aspect : W / H;
+        float iw = W, ih = H;
+        if (W / H > aspect) iw = H * aspect;
+        else ih = W / aspect;
+        float ox = (W - iw) * 0.5f, oy = (H - ih) * 0.5f;
+        float cx = ox + g.x * iw, cy = oy + g.y * ih;
+        ImU32 base = tint_rgb[g.tint >= 0 && g.tint < COOP_TINT_COUNT ? g.tint : 0];
+        ImU32 col = (base & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT);
+        ImU32 dark = IM_COL32(10, 10, 14, a * 220 / 255), white = IM_COL32(255, 255, 255, a);
+        char lbl[64];
+        snprintf(lbl, sizeof lbl, "%s %.0fm", g.name, g.dist);
+        float fs = fmaxf(g_font->FontSize * s * 0.72f, 11.0f);
+        ImVec2 ts = g_font->CalcTextSizeA(fs, FLT_MAX, 0, lbl);
+        float lx, ly;
+        if (!g.edge) {
+            float near_f = g.dist <= 10 ? 1.0f : g.dist >= 200 ? 0.7f : 1.0f - 0.3f * (g.dist - 10) / 190;
+            float rr = 9.0f * s * near_f, beam = 48.0f * s * near_f, head_r = 10.0f * s * near_f;
+            // the ring on the spot (flattened: it lies on the ground), pulsing outward for the first second
+            dl->AddEllipse(ImVec2(cx, cy), ImVec2(rr, rr * 0.45f), dark, 0, 24, 4.0f * s);
+            dl->AddEllipse(ImVec2(cx, cy), ImVec2(rr, rr * 0.45f), col, 0, 24, 2.2f * s);
+            if (g.age < 1.2f) {
+                float t = g.age / 1.2f, pr = rr * (1 + 3 * t);
+                dl->AddEllipse(ImVec2(cx, cy), ImVec2(pr, pr * 0.45f), (base & ~IM_COL32_A_MASK) | ((ImU32)(a * (1 - t)) << IM_COL32_A_SHIFT),
+                               0, 32, 2.5f * s);
+            }
+            // the beam up to the pin's head
+            float hy = cy - beam;
+            dl->AddLine(ImVec2(cx, cy), ImVec2(cx, hy + head_r), dark, 4.5f * s);
+            dl->AddLine(ImVec2(cx, cy), ImVec2(cx, hy + head_r), col, 2.5f * s);
+            // the head: a diamond with a white core
+            ImVec2 top(cx, hy - head_r * 1.3f), rt(cx + head_r, hy), bot(cx, hy + head_r * 1.3f), lf(cx - head_r, hy);
+            dl->AddQuadFilled(ImVec2(top.x, top.y - 2 * s), ImVec2(rt.x + 2 * s, rt.y), ImVec2(bot.x, bot.y + 2 * s),
+                              ImVec2(lf.x - 2 * s, lf.y), dark);
+            dl->AddQuadFilled(top, rt, bot, lf, col);
+            dl->AddCircleFilled(ImVec2(cx, hy), head_r * 0.32f, white, 12);
+            lx = cx - ts.x * 0.5f, ly = top.y - 4 * s - ts.y;
+        } else {
+            float r = 13.0f * s;
+            float fx = cosf(g.angle), fy = sinf(g.angle), rx = -fy, ry = fx;
+            auto P = [&](float f, float sd) { return ImVec2(cx + (fx * f + rx * sd) * r, cy + (fy * f + ry * sd) * r); };
+            ImVec2 tip = P(1.2f, 0), lb = P(-0.8f, -0.78f), notch = P(-0.32f, 0), rb = P(-0.8f, 0.78f);
+            dl->AddTriangleFilled(tip, lb, notch, col);
+            dl->AddTriangleFilled(tip, notch, rb, col);
+            ImVec2 poly[4] = {tip, rb, notch, lb};
+            dl->AddPolyline(poly, 4, dark, ImDrawFlags_Closed, fmaxf(1.8f, r * 0.15f));
+            // a small diamond behind the arrow: "a ping", not a player
+            float dr = r * 0.55f;
+            ImVec2 c0(cx - fx * r * 1.3f, cy - fy * r * 1.3f);
+            dl->AddQuadFilled(ImVec2(c0.x, c0.y - dr * 1.3f), ImVec2(c0.x + dr, c0.y), ImVec2(c0.x, c0.y + dr * 1.3f),
+                              ImVec2(c0.x - dr, c0.y), col);
+            lx = cx - fx * (r * 2.2f + ts.x * 0.5f) - ts.x * 0.5f;
+            ly = cy - fy * (r * 2.2f + ts.y * 0.5f) - ts.y * 0.5f;
+            lx = fminf(fmaxf(lx, ox + 8.0f), ox + iw - ts.x - 8.0f);
+            ly = fminf(fmaxf(ly, oy + 8.0f), oy + ih - ts.y - 8.0f);
+        }
+        for (int k = 0; k < 4; k++) {
+            static const float d[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            dl->AddText(g_font, fs, ImVec2(lx + d[k][0], ly + d[k][1]), IM_COL32(0, 0, 0, a * 200 / 255), lbl);
+        }
+        dl->AddText(g_font, fs, ImVec2(lx, ly), col, lbl);
+    }
+}
 static bool coop_tags_pending(void) {
-    return coop_name_tags(NULL, 0) > 0 || coop_revive_huds(NULL, 0) > 0 || coop_party_rows(NULL, 0) > 0 ||
+    return coop_ping_marks(NULL, 0) > 0 || coop_name_tags(NULL, 0) > 0 || coop_revive_huds(NULL, 0) > 0 || coop_party_rows(NULL, 0) > 0 ||
            coop_partner_arrows(NULL, 0) > 0 || coop_rest_hud(NULL) || coop_voice_local_talking();
 }
 // ------------------------------------------------------------------ co-op map arrows (runtime/coop/mapmark.inc)
@@ -3925,7 +4006,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         bg->AddText(g_font, fs, ImVec2((io.DisplaySize.x - ts.x) * .5f, io.DisplaySize.y * .5f - ts.y * .5f),
                     IM_COL32(235, 235, 235, (int)(235 * tpa)), t);
     }
-    if (!open && !kbd && !sizes && !con) coop_party_draw(io, scale), coop_tags_draw(io, scale);  // (first: under the other overlays)
+    if (!open && !kbd && !sizes && !con) coop_party_draw(io, scale), coop_pings_draw(io, scale), coop_tags_draw(io, scale);  // (first: under the other overlays)
     if (!open && !kbd && !sizes && !con) {
         coop_arrows_draw(io);  // (the other players on the map)
         if (const char *notice = coop_menu_dish_notice(true)) {

@@ -59,6 +59,34 @@ bool freecam_game_view(float eye_out[3], float at_out[3]) {
     return true;
 }
 
+// (2026-12-08, GitHub #31) Every view camera updated in the last presented frame and in the one being made (rt_lookat
+// below): after a warp some of them ease in from the map's origin while the one drawn is already at Link, and "the
+// last updated" takes turns between them, so a name tag drawn from it jumped between two places (looks.inc picks the
+// one nearest our Link from these).
+#define VIEWS_MAX 8
+static float views_eye[2][VIEWS_MAX][3], views_at[2][VIEWS_MAX][3];
+static int views_n[2], views_cur;
+static uint64_t views_frame = ~0ull;
+static void views_add(const float *f) {
+    extern uint64_t renderer_present_count(void);
+    uint64_t pc = renderer_present_count();
+    if (pc != views_frame) views_frame = pc, views_cur ^= 1, views_n[views_cur] = 0;
+    int k = views_cur, n = views_n[k];
+    if (n >= VIEWS_MAX) return;
+    memcpy(views_eye[k][n], f, 12), memcpy(views_at[k][n], f + 3, 12);
+    views_n[k] = n + 1;
+}
+int freecam_game_views(float eye_out[][3], float at_out[][3], int max) {
+    if (!seen || active) return 0;
+    int out = 0;
+    for (int j = 0; j < 2; j++) {
+        int k = views_cur ^ j;
+        for (int i = 0; i < views_n[k] && out < max; i++, out++)
+            memcpy(eye_out[out], views_eye[k][i], 12), memcpy(at_out[out], views_at[k][i], 12);
+    }
+    return out;
+}
+
 static bool view_camera(const float *f) {
     return (fabsf(f[0]) + fabsf(f[1]) + fabsf(f[2])) > 1.0f && f[7] > 0.5f;  // eye off the origin, up near +y
 }
@@ -89,6 +117,31 @@ void rt_lookat(uint64_t cam) {
         if (tc) { memcpy(f, tv, sizeof tv); f[6] = 0, f[7] = 1, f[8] = 0; return; }
     }
     if (!active) {
+        {   // (2026-12-08, GitHub #31: a partner's name tag drawn twice) The view cameras take turns: from one presented
+            // frame to the next the last one updated is one of two or three (probe_tagcam: 7204307c98, 723ffff918,
+            // 7205495c98), with the same eye in calm play. Where they disagree, the co-op tags (looks.inc, from this
+            // eye) would jump between two places every frame: log the first such switches (another camera, eye > 0.5 m
+            // away, twice within 2 frames). SAVAGEWIND_LOG_VIEWCAMS=0: off.
+            static int lv = -1, logs;
+            static uint64_t last_cam;
+            if (lv < 0) lv = !(getenv("SAVAGEWIND_LOG_VIEWCAMS") && !strcmp(getenv("SAVAGEWIND_LOG_VIEWCAMS"), "0"));
+            float dx = f[0] - seen_eye[0], dy = f[1] - seen_eye[1], dz = f[2] - seen_eye[2];
+            extern uint64_t renderer_present_count(void);
+            static uint64_t far_frame = ~0ull;  // (a camera cut switches far once; only a switch back soon after counts)
+            uint64_t pc = lv ? renderer_present_count() : 0;
+            bool far = lv && seen && cam != last_cam && dx * dx + dy * dy + dz * dz > 0.25f &&
+                       f[0] * f[0] + f[1] * f[1] + f[2] * f[2] > 400.0f;  // (not the title / menu cameras at the origin)
+            bool flip = far && far_frame != ~0ull && pc - far_frame <= 2;
+            if (far) far_frame = pc;
+            if (flip && logs < 20) {
+                logs++;
+                LOG("[cam] view camera %llx eye %.2f %.2f %.2f, %.1f m from the last one's (%llx), frame %llu\n",
+                    (unsigned long long)cam, f[0], f[1], f[2], sqrtf(dx * dx + dy * dy + dz * dz),
+                    (unsigned long long)last_cam, (unsigned long long)pc);
+            }
+            last_cam = cam;
+        }
+        views_add(f);
         memcpy(seen_eye, f, sizeof seen_eye);
         memcpy(seen_at, f + 3, sizeof seen_at);
         seen = true;

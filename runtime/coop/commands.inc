@@ -387,6 +387,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "mapmark", "queued");
         return;
     }
+    if (argc >= 2 && !strcmp(argv[1], "ping")) {  // coop ping | ping at x y z | ping clear | ping dump (dev)
+        int op = argc == 2 ? 1 : argc == 6 && !strcmp(argv[2], "at") ? 2 : argc == 3 && !strcmp(argv[2], "clear") ? 3
+               : argc == 3 && !strcmp(argv[2], "dump") ? 4 : 0;
+        if (!op) { control_fail(r, "Usage: coop ping | ping at x y z | ping clear | ping dump"); return; }
+        if (op == 2) for (int i = 0; i < 3; i++) ping_dev.pos[i] = strtof(argv[3 + i], NULL);
+        ping_dev.op = op;
+        ping_dev.pending = 1;
+        control_field_str(r, "ping", "queued");
+        return;
+    }
     if ((argc == 3 || argc == 5) && !strcmp(argv[1], "mapicon")) {  // coop mapicon <x> <y> <z> | clear | flush (dev)
         mapicon_dev.clear = argc == 3 ? (!strcmp(argv[2], "flush") ? 2 : !strcmp(argv[2], "dump") ? 3 : 1) : 0;
         if (argc == 5) for (int i = 0; i < 3; i++) mapicon_dev.pos[i] = strtof(argv[2 + i], NULL);
@@ -574,7 +584,9 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] evanim dev ...)");
         return;
     }
-    if (argc == 2 && !strcmp(argv[1], "evdump")) {  // coop evdump: the running event's name strings (dev)
+    if (argc >= 2 && argc <= 4 && !strcmp(argv[1], "evdump")) {  // coop evdump [actor hex [x]]: the running event's name strings (dev)
+        if (argc >= 3) event_dev_last_actor = strtoull(argv[2], NULL, 16);
+        evdump_x = argc == 4 ? strtof(argv[3], NULL) : 0;
         evdump_dev = 1;
         control_field_str(r, "state", "queued (see the log: [coop] evdump ...)");
         return;
@@ -703,9 +715,10 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] target ...)");
         return;
     }
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "inject")) {  // coop inject <actor hex> <damage> [kind]: dev
+    if (argc >= 4 && argc <= 6 && !strcmp(argv[1], "inject")) {  // coop inject <actor hex> <damage> [kind [level]]: dev
         inject_dev.damage = atoi(argv[3]);
-        inject_dev.kind = argc == 5 ? atoi(argv[4]) : 15;
+        inject_dev.kind = argc >= 5 ? atoi(argv[4]) : 15;
+        inject_dev.level = argc == 6 ? atoi(argv[5]) : 0;
         inject_dev.actor = strtoull(argv[2], NULL, 16);
         control_field_str(r, "state", "queued (see the log: [coop] inject ...)");
         return;
@@ -1462,6 +1475,7 @@ RT_ON_RESET(coop_reset) {
     brot_mem = 0;
     mapicon_mem = 0;
     mapmark_mem = 0;
+    ping_mem = 0;
     guardfx_mem = 0;
     evt_mem = 0;
     pickup_win_mem = 0;

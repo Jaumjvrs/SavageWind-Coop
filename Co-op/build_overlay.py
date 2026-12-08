@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-08-worldpack'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-08-boltfx'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -435,7 +435,12 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
         # model, no effects. runtime/coop/avatarsnd.inc puts it at the avatar's foot and fires "PlayerFootStep".
         setp(t, 'ElinkUser', 'Dummy')
         setp(t, 'SlinkUser', 'PlayerFootStep')
-    if name in (GLIDEFX_ACTOR, STEP_ACTOR):
+    if name == BOLTFX_ACTOR:
+        # (2026-12-08, #31-a) The lightning's warning sparks (key Chemical_LightningSign_OT, effect LightningSign_OT)
+        # are played by the game's element objects through the effect set "Chemical"; the partner's gear puppets have
+        # no element object, so this model-less actor carries that set to the avatar's back while the other game warns.
+        setp(t, 'ElinkUser', 'Chemical')
+    if name in (GLIDEFX_ACTOR, STEP_ACTOR, BOLTFX_ACTOR):
         # (2026-11-11: the little wind effect was missing while the other player glides) Only the paraglider's
         # effect set (ElinkUser / ActorInfo elink PlayerStole2, kept from Dm_PlayerStole2), no model: the game has
         # model-less effect actors too (EfLocater_*). runtime/coop/avatar.inc glidefx_frame creates it only while the
@@ -859,6 +864,7 @@ AVATAR_PHYSICS = None  # (main: the avatar's body, from Mannequin.bphysics)
 HORSE_BODY_ACTOR = 'Dm_CoopHorseBody'  # (2026-11-14: the partner's horse's collision body; runtime/coop/horse.inc)
 HORSE_BODY_PHYSICS = None  # (main: horse_body_physics())
 BODY_ACTOR = 'Dm_CoopBody'  # (the avatar's collision body: physics only, no model; runtime/coop/objects.inc)
+BOLTFX_ACTOR = 'Dm_CoopBoltFx'  # (#31-a: a storm's warning sparks on the partner's gear: effects only, ElinkUser Chemical; runtime/coop/avatarbolt.inc)
 GLIDEFX_ACTOR = 'Dm_CoopGlideFx'  # (the paraglider's wind while the avatar glides: effects only; runtime/coop/avatar.inc)
 AVATAR_FX_ACTOR = 'Dm_CoopLinkF'  # (2026-11-14: Dm_CoopLinkE with the player's effect set Player_GameRom; runtime/coop/avatarfx.inc)
 AVATAR_SND_ACTOR = 'Dm_CoopLinkS'  # (2026-11-14: Dm_CoopLinkF + the player's sound set GameROMPlayer; runtime/coop/avatarsnd.inc)
@@ -897,6 +903,15 @@ def avatar_physics():
     rb = pio.lists['ParamSet'].lists['RigidBodySet'].lists['RigidBodySet_0'].lists['RigidBody_0']
     body = rb.objects[oead.aamp.Name(948250248)]
     setp(body, 'navmesh', 'NOT_USE')  # (a moving player must not cut the nav mesh enemies walk on)
+    # (2026-12-08, GitHub #91 bug 9: the partner's landings and wall bumps sounded like metal scraping) The mannequin's
+    # capsule is Metal; people's bodies are Undefined (no contact sound of their own). Footsteps come from the co-op
+    # (snd), with the ground's material. SAVAGEWIND_COOP_AVATARMETAL=1 at build time keeps Metal.
+    if os.environ.get('SAVAGEWIND_COOP_AVATARMETAL') != '1':
+        shape = rb.objects[oead.aamp.Name('ShapeParam_0')] if oead.aamp.Name('ShapeParam_0') in rb.objects else None
+        if shape is not None:
+            for k in ('material', 'sub_material'):
+                if oead.aamp.Name(k) in shape.params:
+                    setp(shape, oead.aamp.Name(k), 'Undefined')
     return pio.to_binary()
 
 
@@ -1317,9 +1332,12 @@ def swmm_convert_look_dir(d, option=False):
         return 0, 0, sum(1 for p in packed if re.search(r'[\\/]Model[\\/][^\\/]+\.bfres$', p))
     dec = zstandard.ZstdDecompressor(dict_data=zstandard.ZstdCompressionDict(zd, dict_type=zstandard.DICT_TYPE_FULLDICT))
     conv = removed = failed = 0
+    others = set()  # (its other packed files: what SWMM's merged overlay may hold converted, _swmm_look_from_merged)
     for p in packed:
         rel = os.path.relpath(p, d).replace('\\', '/')
         model = re.search(r'(^|/)Model/[^/]+\.bfres$', rel) is not None
+        if not model:
+            others.add(rel)
         data = None
         if model:
             try:
@@ -1363,7 +1381,72 @@ def swmm_convert_look_dir(d, option=False):
                 fh.write(bytes(blob))
             print(f'mods: {len(moved)} model(s) put back into its Pack/TitleBG.pack: '
                   + ', '.join(r.split('/')[-1] for r, _p in moved[:6]) + (' ...' if len(moved) > 6 else ''))
+    if conv and not option and others and SWMM_MERGED:
+        removed -= _swmm_look_from_merged(d, others, SWMM_MERGED)
     return conv, removed - failed, failed
+
+
+# (2026-12-08, GitHub discussion 15: Zelda's Ballad's animations and voice gone after 0.5.5) A SWMM-packed character
+# mod kept only its models: its other look files (the voice bank and the GameROMPlayer pack with its animation lists,
+# both inside Pack/TitleBG.pack, and its armor actor packs) are UKMM data we can't turn back into game files. 0.5.4 only
+# got them by luck, when another packed mod made the whole merged overlay a world layer. SWMM's merged overlay (--swmm-merged)
+# holds them converted: those the mod itself has are taken from there. With several character mods the merged copy
+# is the top one's (logged). SAVAGEWIND_COOP_PACKEDLOOKFILES=0: off. Returns how many files were taken.
+SWMM_MERGED = None
+
+
+def _swmm_look_from_merged(d, others, merged):
+    if os.environ.get('SAVAGEWIND_COOP_PACKEDLOOKFILES') == '0' or not os.path.isdir(merged):
+        return 0
+    import shutil
+    want = set()
+    for r in others:  # (UKMM drops the Yaz0 's' of an extension: Actor/Pack/X.bactorpack is the game's X.sbactorpack)
+        want.add(r)
+        m = re.match(r'^(.*\.)([^./]+)$', r)
+        if m and not m.group(2).startswith('s'):
+            want.add(m.group(1) + 's' + m.group(2))
+    loose = []
+    for r in sorted(want):
+        if not (r.startswith(('Actor/Pack/Armor_', 'Physics/Cloth/Armor_')) or r == 'Sound/Resource/PlayerVoice.bars'):
+            continue
+        src, dst = os.path.join(merged, *r.split('/')), os.path.join(d, *r.split('/'))
+        if os.path.isfile(src) and not os.path.isfile(dst):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
+            loose.append(r)
+    inner = []
+    mtb, tb_mod = os.path.join(merged, 'Pack', 'TitleBG.pack'), os.path.join(d, 'Pack', 'TitleBG.pack')
+    tb_game = os.path.join(GAME, 'Pack', 'TitleBG.pack')
+    if os.path.isfile(mtb) and os.path.isfile(tb_game):
+        try:
+            ms = oead.Sarc(open(mtb, 'rb').read())
+            base = oead.Sarc(open(tb_mod if os.path.isfile(tb_mod) else tb_game, 'rb').read())
+            w = oead.SarcWriter.from_sarc(base)
+            for f in base.get_files():
+                n = f.name
+                hit = n in want
+                if not hit and n.endswith('.sbactorpack'):  # (the mod changes a file inside it: GameROMPlayer's AS)
+                    try:
+                        sub = oead.Sarc(oead.yaz0.decompress(bytes(f.data)))
+                        hit = any(x.name in want for x in sub.get_files())
+                    except Exception:
+                        pass
+                mf = ms.get_file(n) if hit else None
+                if mf is not None:
+                    w.files[n] = bytes(mf.data)
+                    inner.append(n)
+            if inner:
+                os.makedirs(os.path.dirname(tb_mod), exist_ok=True)
+                _align, blob = w.write()
+                with open(tb_mod, 'wb') as fh:
+                    fh.write(bytes(blob))
+        except Exception as e:
+            print(f'mods: WARNING: SWMM merged Pack/TitleBG.pack: {e}')
+    if loose or inner:
+        print(f'mods: {len(loose) + len(inner)} of its other look file(s) taken from SWMM\'s merged overlay, where SWMM '
+              f'converted them (' + ', '.join(r.split('/')[-1] for r in (inner + loose)[:6])
+              + (' ...' if len(loose) + len(inner) > 6 else '') + '; with several character mods: the top one\'s)')
+    return len(loose) + len(inner)
 
 
 # (2026-12-03 PATCHPACK, user report: Linkle lost her hair after a load, fixed by changing the tunic and back) The
@@ -1458,6 +1541,67 @@ def merge_look_options(name, base_dir, opt_dirs):
     except Exception as e:  # (never lose the look over an option: keep the base files)
         print(f'look {name}: WARNING: could not apply its SWMM options ({e}); using its main files only')
         return base_dir
+
+
+# (2026-12-08, discussion 15: Zelda's Ballad Standalone Port's "Shield Fix" option did nothing in co-op) A character
+# mod's SWMM option can change WORLD files, not look files: that Shield Fix is only a logs/deepmerge.aamp patching
+# the GeneralParamList of 33 Weapon_Shield actor packs. A look keeps only its look files, so it was lost (0.5.4 got it
+# by luck from SWMM's merged overlay). Each ticked option's actor packs that are not look packs (its own files and its
+# deepmerge targets, patched over the option's / the mod's / the game's pack) become a world layer of their own.
+# SAVAGEWIND_COOP_OPTWORLD=0: off.
+_LOOK_ACTOR_RE = re.compile(r'^Actor/Pack/(Armor_|Player|GameROMPlayer|Link|Obj_DLC_HeroSoul|Item_Chilled)')
+
+
+def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
+    if os.environ.get('SAVAGEWIND_COOP_OPTWORLD') == '0':
+        return 0
+    import shutil
+    added = 0
+    for od in opt_dirs:
+        try:
+            dm = bnp_deepmerge(od)
+            rels = set()
+            if os.path.isdir(od):
+                for r in tree_rels(od):
+                    r = r.replace('\\', '/')
+                    if r.startswith('Actor/Pack/') and r.endswith('.sbactorpack') and not _LOOK_ACTOR_RE.match(r):
+                        rels.add(r)
+            for k in dm:
+                if k[0].startswith('Actor/Pack/') and k[0].endswith('.sbactorpack') and not _LOOK_ACTOR_RE.match(k[0]):
+                    rels.add(k[0])
+            if not rels:
+                continue
+            opt_root = os.path.dirname(os.path.dirname(os.path.abspath(od)))  # (<cache>/<mod>/options/<option>)
+            out = os.path.join(opt_root, 'coop-world')
+            shutil.rmtree(out, ignore_errors=True)
+            n = 0
+            for r in sorted(rels):
+                src = next((p for p in (os.path.join(od, *r.split('/')), os.path.join(base_dir, *r.split('/')),
+                                        os.path.join(GAME, *r.split('/'))) if os.path.isfile(p)), None)
+                if src is None:
+                    continue
+                raw = open(src, 'rb').read()
+                if any(k[0] == r for k in dm):
+                    m2, done = apply_deepmerge_sarc(raw, dm, (r,))
+                    if m2 is not None:
+                        raw = m2
+                        for nm, size, old in done:
+                            prev = DEEPMERGE_DONE.get(nm)
+                            DEEPMERGE_DONE[nm] = (max(size, prev[0]) if prev else size, old)
+                dst = os.path.join(out, *r.split('/'))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, 'wb') as fh:
+                    fh.write(raw)
+                n += 1
+            if n:
+                seen_dirs.add(os.path.normcase(os.path.abspath(out)))
+                MOD_LAYERS.append((out, False, f'Option:{name}:{os.path.basename(opt_root)}'))
+                print(f'look {name}: option "{os.path.basename(opt_root)}" changes {n} world actor pack(s) '
+                      f'({len(dm)} parameter patch(es)); applied as a world layer (e.g. {sorted(rels)[0]})')
+                added += 1
+        except Exception as e:  # (never lose the build over an option)
+            print(f'look {name}: WARNING: option {od}: its world files were not applied ({e})')
+    return added
 
 
 _BAD_PACKS = set()
@@ -2697,8 +2841,11 @@ def main():
     ap.add_argument('--world-fallback', action='append', default=[], metavar='DIR')
     # (2026-12-04, #44) the mods' names for savagewind-mods.txt (the game's mod list; one per line, highest priority first)
     ap.add_argument('--mod-name', action='append', default=[], metavar='TEXT')
+    # (2026-12-08) SWMM's merged overlay, read for a SWMM-packed character mod's voice / animation lists / armor packs
+    ap.add_argument('--swmm-merged', default='', metavar='DIR')
     args = ap.parse_args()
-    global LOOKS_ONLY, _MOD_SPAN
+    global LOOKS_ONLY, _MOD_SPAN, SWMM_MERGED
+    SWMM_MERGED = args.swmm_merged or None
     # (2026-12-01) ANY mod layer is classified: a layer with a character look gives looks only (its UI/Voice/Event must
     # never enter the overlay: c0000005 at Pack/Bootup_Graphics.pack at boot), so no launcher path can skip it.
     split_mods = bool(args.look) or args.split_mods or bool(args.mods) or bool(args.mods_root) or bool(args.world_mod)
@@ -2747,6 +2894,10 @@ def main():
         if conv or removed or failed:
             print(f'mods: look {name}: {conv} model(s) read from its SWMM package, {removed} other SWMM-packed file(s) '
                   f'not used (a look uses only its look files)' + (f', {failed} model(s) could NOT be read' if failed else ''))
+    if look_opts and not mods_off:
+        for n, d, _s in look_specs:
+            if n in look_opts:
+                look_option_world_layers(n, d, look_opts[n], seen_dirs)
     if look_opts:
         look_specs = [(n, merge_look_options(n, d, look_opts[n]) if n in look_opts and os.path.isdir(d) else d, s)
                       for n, d, s in look_specs]
@@ -2887,9 +3038,11 @@ def main():
     variants.append((BODY_ACTOR, False, False, 'stole', 'NPC'))
     variants.append((HORSE_BODY_ACTOR, False, False, 'stole', 'NPC'))
     variants.append((GLIDEFX_ACTOR, False, False, 'stole', 'NPC'))
+    variants.append((BOLTFX_ACTOR, False, False, 'stole', 'NPC'))
     variants.append((STEP_ACTOR, False, False, 'stole', 'NPC'))
     powers = []
     bow_animations = {}
+    chem_puppets = []  # (2026-12-08) elemental weapon puppets (coop_chem_anim)
     for f in pack_names():
         m = re.match(r'^Weapon_((?:Sword|Lsword|Spear|Shield|Bow)_\d+)\.sbactorpack$', f)
         if not m:
@@ -2927,10 +3080,17 @@ def main():
             eu = str(target['ElinkUser'].v)
             if eu and eu != 'Dummy' and re.match(r'^(Sword|Lsword|Spear)_', m.group(1)) and ELINK_WEAPONS:
                 PUPPET_ELINK[puppet] = eu
-            if m.group(1).startswith('Bow_'):
+            # (2026-12-08, GitHub #92: no fire / ice / thunder on the partner's elemental blade) An elemental weapon
+            # (AI program ChemicalWeapon: Flameblade, Frostblade, Thunderblade...) shows its element through its own AS
+            # list (SmallSword_Fire: ChemCharge / ChemFull) that its effect set reacts to: the puppet gets that list
+            # too, like a bow, and runtime/coop/avatar.inc plays ChemFull on it (coop_chem_anim gate below).
+            chem = wp.get_file('Actor/AIProgram/ChemicalWeapon.baiprog') is not None
+            if m.group(1).startswith('Bow_') or chem:
                 source = str(target['ASUser'].v)
                 if wp.get_file(f'Actor/ASList/{source}.baslist') is not None:
                     bow_animations[puppet] = (wp, source)
+                    if chem:
+                        chem_puppets.append(puppet)
         except (KeyError, IndexError):
             pass
     os.makedirs(OUT, exist_ok=True)
@@ -3088,7 +3248,7 @@ def main():
         f.write(OVERLAY_VERSION + '\n')
     if args.play:
         variants = [v for v in variants if v[0] in ('Dm_CoopLinkE', AVATAR_FX_ACTOR, AVATAR_SND_ACTOR, STEP_ACTOR, 'Dm_CoopSword',
-                                                    'Dm_CoopGlider', BODY_ACTOR, HORSE_BODY_ACTOR, GLIDEFX_ACTOR) or
+                                                    'Dm_CoopGlider', BODY_ACTOR, HORSE_BODY_ACTOR, GLIDEFX_ACTOR, BOLTFX_ACTOR) or
                     v[0].startswith(('Dm_CoopW_', 'Dm_CoopA_'))]
     profiles = LOOK_PROFILES or ([{'k': 1, 'name': 'Mod look', 'dirs': [d for d, _, _ in MOD_LAYERS],
                                     'look': set(LOOK), 'packs': PACK_LOOKS,
@@ -3204,6 +3364,8 @@ def main():
             if 'elink' in e:
                 del e['elink']
             e['slink'] = 'PlayerFootStep'
+        if name == BOLTFX_ACTOR:  # (2026-12-08, #31-a) the element objects' effect set (the lightning warning sparks)
+            e['elink'] = 'Chemical'
         if name in PUPPET_SLINK:  # (2026-11-14) the real weapon's sound set (ActorInfo slink, e.g. Weapon_Sword_Metal)
             wr = byname.get('Weapon_' + name[9:])
             if wr is not None and 'slink' in wr:
@@ -3284,6 +3446,8 @@ def main():
     # Runtime feature gate for overlays built before bow animations were added.
     with open(os.path.join(OUT, 'coop_bow_anim'), 'w'):
         pass
+    with open(os.path.join(OUT, 'coop_chem_anim'), 'w', newline='\n') as f:  # (2026-12-08: the elemental weapon puppets, one a line)
+        f.write(''.join(p + '\n' for p in sorted(chem_puppets)))
     shown = {k: v for k, v in sizes.items() if not k.startswith(('Dm_CoopW_', 'Dm_CoopA_', 'Dm_CoopM_', HORSE_PREFIX))}
     nw = sum(k.startswith('Dm_CoopW_') for k in sizes)
     print(f'{OUT}: {shown} + {nw} weapon/shield/bow puppets + {len(sizes) - len(shown) - nw - nh} armor puppets + '

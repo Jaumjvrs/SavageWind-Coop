@@ -118,7 +118,7 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
             o->pos[0] = m[3], o->pos[1] = m[7], o->pos[2] = m[11];
             mtx_quat(m, o->rot);
         }
-        player_as_name(c, e->actor, o->as, sizeof o->as);
+        enemy_as_name(c, e->actor, o->as, sizeof o->as);  // (BODYSLOT: a layer-1 Move AS too, enemies.inc)
         // (STALSKULL2, 2026-12-03 split-screen test: a skull knocked off went back on here but stayed on the ground on
         // the other screen) A skull its body picked up again (Unite / CatchHead) keeps its last AS here (Wait), so the
         // other side kept its copy loose. Sent as Carried while a Stal body's StalHead link holds it (the other side
@@ -1010,7 +1010,7 @@ static void enemies_frame(Cpu *c) {
                     ST32(brcv + 0x8c, 0);
                 }
             }
-            if (life < e->last && e->apart_ns && !e->mine && stal_body_name(e->name)) {
+            if (life < e->last && e->apart_ns && !e->mine && (stal_body_name(e->name) || e->down_copy)) {
                 // (STALAPART, below) the game's own knock-apart hit on a copy that falls apart here, not our player's:
                 // not sent (it would knock the runner's again while it is in pieces)
                 LOG("[coop] enemy %s %u: apart here: life %d -> %d (the knock-apart hit here: not sent)\n", e->name,
@@ -1331,6 +1331,62 @@ static void enemies_frame(Cpu *c) {
                             "skull %u %s)\n", e->name, e->hash, e->apart_pending ? "waits for its damage receiver" : "in",
                             hd ? hd->hash : 0, how);
                     }
+                }
+            }
+            // (DOWNCOPY, 2026-12-08, GitHub #91 "enemy hit reactions not shown on the other screen": one player's hit
+            // knocked a Bokoblin flat, the other screen showed it standing) A knock-down is AS BlownOff -> DownWait ->
+            // DownRecover with the body thrown by the game's physics (probe_knockinj: receiver kind 22 does it). A copy
+            // that follows only plays the AS names it is sent (and can miss them: from an idle Hide it stayed on Hide
+            // through the runner's knock-down), never the throw. So, as STALAPART does for Stal bodies: when the
+            // runner's copy goes BlownOff, ours gets its AI back and the same kind of hit (no damage kept: life +1,
+            // a 1-damage knock; that hit is not sent), the game knocks it down here, it gets up on its own and follows
+            // again. Not Stal bodies / heads (STALAPART), not animals. SAVAGEWIND_COOP_DOWNCOPY=0: off.
+            static int downcopy_c = -1;
+            bool downer = !stal_body && !stal_body_name(e->name) && !stal_head_name(e->name) && !e->animal;
+            if (e->down_copy && e->apart_ns && (e->mine || !downer)) {
+                e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
+                LOG("[coop] enemy %s %u: knock-down here ends: we run it now\n", e->name, e->hash);
+            }
+            if (downer && !e->mine && !settling && e->actor && env_on("SAVAGEWIND_COOP_DOWNCOPY", &downcopy_c)) {
+                float dp[3], drot[4];
+                double dage = 99;
+                char das[32] = "", dlas[64] = "";
+                bool dfresh = coop_net_remote_enemy_pos(e->hash, dp, drot, &dage, das, sizeof das) &&
+                              dage < ENEMY_FOLLOW_MAX_AGE;
+                player_as_name(c, e->actor, dlas, sizeof dlas);
+                bool own_down = !strncmp(dlas, "BlownOff", 8) || !strncmp(dlas, "Down", 4);
+                if (e->down_copy && e->apart_ns) {
+                    double t = (double)(now - e->apart_ns) / 1e9;
+                    if (e->apart_pending && enemy_inject_down(e)) {
+                        e->apart_pending = false;
+                        LOG("[coop] enemy %s %u: knock-down here: the hit went in after %.2f s\n", e->name, e->hash, t);
+                    }
+                    if (!e->apart_pending && own_down) e->apart_took = true;
+                    const char *end = NULL;
+                    if (life <= 0)
+                        end = "its life is 0 here";
+                    else if (e->apart_pending && t > 1.0)
+                        end = "no damage receiver for the hit";
+                    else if (!e->apart_took && t > 1.5)
+                        end = "the hit did not knock it down";
+                    else if (t > 12.0)
+                        end = "12 s";
+                    else if (e->apart_took && t > 1.0 && !own_down)
+                        end = "up again";
+                    if (end) {
+                        if (!e->apart_took) e->apart_skip_ns = now;
+                        LOG("[coop] enemy %s %u: knock-down here ends after %.1f s (%s; own AS %s, theirs %s): following "
+                            "again\n", e->name, e->hash, t, end, dlas, dfresh ? das : "-");
+                        e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
+                    }
+                } else if (!e->apart_ns && life > 0 && e->following && dfresh && !strncmp(das, "BlownOff", 8) &&
+                           !own_down && !(e->apart_skip_ns && now - e->apart_skip_ns < 5000000000ull)) {
+                    enemy_ai(e, true);
+                    e->following = false;
+                    e->down_copy = true, e->apart_ns = now, e->apart_took = false, e->apart_as[0] = 0;
+                    e->apart_pending = !enemy_inject_down(e);
+                    LOG("[coop] enemy %s %u: the other side's was knocked down: the same knock here (%s)\n", e->name,
+                        e->hash, e->apart_pending ? "waits for its damage receiver" : "in");
                 }
             }
             static int stalhit_c = -1;

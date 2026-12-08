@@ -644,6 +644,29 @@ static int events_main(void) {
         b=d; b.warn=NAN; assert(!coop_dropbolt_ok(&b));
         b=d; b.warn=-1; assert(!coop_dropbolt_ok(&b));
         b=d; b.warn=65; assert(!coop_dropbolt_ok(&b)); }
+    { CoopStoryReq s={"Demo701_0",{1,0,0,-1096.0f, 0,1,0,235.3f, 0,0,1,1879.3f}}, b;  // (121, STORYSPOT)
+        assert(sizeof s==96 && sizeof s<=COOP_EVENT_DATA && COOP_EV_STORYREQ==51 && coop_storyreq_ok(&s));
+        b=s; b.m[0]=0.6f; b.m[2]=0.8f; b.m[8]=-0.8f; b.m[10]=0.6f; assert(coop_storyreq_ok(&b));  // (turned)
+        b=s; b.flow[0]=0; assert(!coop_storyreq_ok(&b));
+        b=s; memset(b.flow,'A',sizeof b.flow); assert(!coop_storyreq_ok(&b));  // (not terminated)
+        b=s; b.m[7]=NAN; assert(!coop_storyreq_ok(&b));
+        b=s; b.m[3]=1e9f; assert(!coop_storyreq_ok(&b));
+        b=s; b.m[5]=0; assert(!coop_storyreq_ok(&b)); }  // (not a rotation)
+    { CoopPing g={COOP_PING_ADD,1,7,77u,{100.5f,20.0f,-300.25f},30,{0}}, b;  // (120, PING)
+        assert(sizeof g==24 && sizeof g<=COOP_EVENT_DATA && COOP_EV_PING==50 && COOP_VERSION>=120 && coop_ping_ok(&g));
+        b=g; b.what=COOP_PING_DEL; assert(!coop_ping_ok(&b));  // (a removal carries no position / time)
+        b.pos[0]=b.pos[1]=b.pos[2]=0; b.secs=0; assert(coop_ping_ok(&b));
+        b=g; b.what=0; assert(!coop_ping_ok(&b));
+        b=g; b.what=3; assert(!coop_ping_ok(&b));
+        b=g; b.owner=COOP_MAX_PLAYERS; assert(!coop_ping_ok(&b));
+        b=g; b.id=0; assert(!coop_ping_ok(&b));
+        b=g; b.area=0; assert(!coop_ping_ok(&b));
+        b=g; b.pad[1]=1; assert(!coop_ping_ok(&b));
+        b=g; b.secs=0; assert(!coop_ping_ok(&b));
+        b=g; b.secs=601; assert(!coop_ping_ok(&b));
+        b=g; b.pos[1]=NAN; assert(!coop_ping_ok(&b));
+        b=g; b.pos[0]=INFINITY; assert(!coop_ping_ok(&b));
+        b=g; b.pos[2]=-10001.0f; assert(!coop_ping_ok(&b)); }
       b=r; b.seconds=0; assert(!coop_revive_ok(&b));
       b=r; b.seconds=61; assert(!coop_revive_ok(&b));
       b=r; b.target=1; assert(!coop_revive_ok(&b));
@@ -1513,7 +1536,7 @@ int main(int argc, char **argv) {
     p.yaw=0; p.anim=COOP_ANIM_COUNT; deliver(sender,&target,&p,0); assert(count()==1);
     p.anim=0; p.anim_upper=COOP_ANIM_UPPER_COUNT; deliver(sender,&target,&p,0); assert(count()==1);
     p.anim_upper=0; p.face=COOP_FACE_COUNT; deliver(sender,&target,&p,0); assert(count()==1);
-    p.face=0; p.aim_flags=8; deliver(sender,&target,&p,0); assert(count()==1);
+    p.face=0; p.aim_flags=16; deliver(sender,&target,&p,0); assert(count()==1);
     p.aim_flags=COOP_AIM_ON|COOP_AIM_PITCH; p.aim_pitch=91; deliver(sender,&target,&p,0); assert(count()==1);
     p.aim_pitch=-30; p.aim_yaw=-128; deliver(sender,&target,&p,0); assert(count()==1);
     p.aim_yaw=20;

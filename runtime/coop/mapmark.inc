@@ -543,7 +543,7 @@ static int mapmark_list(MarkNow *out, int max) {
                     no = 37 + (int)col;
                 }
             } else {
-                if (no < 27 || no > 35 || mapicon_is_tagged_star(o, NULL)) continue;
+                if (no < 27 || no > 35 || mapicon_is_tagged_star(o, NULL) || ping_tagged_stamp(o)) continue;
             }
             float p[3] = {LDF32(o + 0x28), LDF32(o + 0x2c), LDF32(o + 0x30)};
             if (!isfinite(p[0]) || !isfinite(p[1]) || !isfinite(p[2]) || p[0] <= -99999.0f) continue;

@@ -335,8 +335,12 @@ static void hs_guest_frame(Cpu *c, uint64_t gsm, uint64_t ksm, uint64_t now) {
             lw_close_arm(0);
             hsv.back_presses++, hsv.back_next_ns = now + 450000000ull;
         }
-    } else if (hsv.backing && !menu) {
+    }
+    static int block_c = -1;  // (HSLOADBLOCK, liveworld.inc) SAVAGEWIND_COOP_HSLOADBLOCK=0: A works on that screen
+    __atomic_store_n(&hs_block_confirm, hsv.backing && env_on("SAVAGEWIND_COOP_HSLOADBLOCK", &block_c), __ATOMIC_RELEASE);
+    if (hsv.backing && !menu) {
         hsv.backing = false;
+        __atomic_store_n(&hs_block_confirm, 0, __ATOMIC_RELEASE);
         ST32(HS_SCREEN_MODE, 3);
         LOG("[coop] hostsave: the pause menu is closed (%d Cancel presses)\n", hsv.back_presses);
     }
@@ -388,7 +392,16 @@ static void hostsave_frame(Cpu *c) {
         uint32_t id = hs_slot_id(kslot);
         LOG("[coop] hostsave: this game loads slot %d (id %u)\n", kslot, id);
         if (kslot < 0 || kslot >= HS_SLOTS) LOG("[coop] hostsave: not a save slot: nothing sent\n");
-        else if (host && hostsave_on()) hs_send(COOP_HOSTSAVE_LOAD, id);
+        // (HSDEATH, GitHub #85) The Game Over reload after the host's own death is the host's alone, like a guest's
+        // (otherwise every guest reloads whenever the host dies): the revive puts the host back next to the others. Only a load the host chose (pause menu Load) is sent.
+        // SAVAGEWIND_COOP_HSDEATH=0: a Game Over load is sent too, as before.
+        else if (host && hostsave_on()) {
+            static int hsdeath_c = -1;
+            bool death = revive.pending && now - revive.died_ns < 180000000000ull && coop_net_players(5.0) &&
+                         env_on("SAVAGEWIND_COOP_HSDEATH", &hsdeath_c);
+            if (death) LOG("[coop] hostsave: the host's Game Over reload after a death: not sent (the host only)\n");
+            else hs_send(COOP_HOSTSAVE_LOAD, id);
+        }
     }
     hsv.gsm_st = st, hsv.ksm_st = kb, hsv.scene = scene;
     if (!host) hs_guest_frame(c, gsm, ksm, now);

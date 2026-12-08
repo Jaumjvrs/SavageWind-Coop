@@ -525,7 +525,7 @@ function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options
         # Aoc/0010/, and SWMM's manifest.yml / meta.yml beside them. Read as 01007EF00011E000/romfs/<path> (the DLC as
         # romfs/aoc/0010/, where the overlay keeps add-on files); top-level files (the yml) are not game files.
         $slim = !$prefixed -and !$bare -and (($zip.Comment -like 'swmm-slim*') -or ($names -contains 'meta.yml') -or ($names -contains 'manifest.yml'))
-        $want = @('01007EF00011E000/romfs/', 'logs/') + @($Options | ForEach-Object { "options/$_/01007EF00011E000/romfs/" })
+        $want = @('01007EF00011E000/romfs/', 'logs/') + @($Options | ForEach-Object { "options/$_/01007EF00011E000/romfs/"; "options/$_/logs/" })
         foreach ($e in $zip.Entries) {
             $n = $e.FullName.Replace('\', '/')
             if ($n -match ':') { continue }  # (#69: an entry named by a drive path, "Q:\...": not a game file)
@@ -535,9 +535,12 @@ function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options
                 foreach ($o in $Options) { if ($n.StartsWith("options/$o/", [StringComparison]::OrdinalIgnoreCase)) { $opt = "options/$o/"; break } }
                 $rest = $n.Substring($opt.Length)
                 if (!$opt -and $n -like 'options/*') { continue }  # (an option not ticked)
-                if ($rest -notlike '*/*' -or $rest -like 'logs/*') { continue }  # (manifest.yml, meta.yml, ...)
-                if ($rest -match '^(?i)aoc/') { $rest = 'aoc/' + $rest.Substring(4) }
-                $n = $opt + '01007EF00011E000/romfs/' + $rest
+                if ($rest -like 'logs/*' -and $opt) { $n = $opt + $rest }  # (an option's BNP logs: deepmerge.aamp, discussion 15)
+                else {
+                    if ($rest -notlike '*/*' -or $rest -like 'logs/*') { continue }  # (manifest.yml, meta.yml, ...)
+                    if ($rest -match '^(?i)aoc/') { $rest = 'aoc/' + $rest.Substring(4) }
+                    $n = $opt + '01007EF00011E000/romfs/' + $rest
+                }
             }
             if (!$e.Name -or !($want | Where-Object { $n.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
             $target = [IO.Path]::GetFullPath((Join-Path $Dest ($n -replace '/', '\')))
@@ -559,12 +562,14 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     $ErrorActionPreference = 'Continue'
     $fi = Get-Item -LiteralPath $Archive
     $Options = @($Options | Where-Object { $_ -and $_ -notmatch '[\\/:*?"<>|]|^\.' })
-    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|4|$($Options -join ';')"
+    # (stamp 5, 2026-12-08: packed looks are converted again to take their voice/animation lists from SWMM's merged overlay)
+    # (stamp 6, 2026-12-08: the ticked options' logs\ too, for their deepmerge.aamp; discussion 15)
+    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|6|$($Options -join ';')"
     $stampFile = Join-Path $CacheDir '.stamp'
     $romfs = Join-Path $CacheDir '01007EF00011E000\romfs'
     $optDirs = @($Options | ForEach-Object { Join-Path $CacheDir "options\$_\01007EF00011E000\romfs" })
     if ((Test-Path -LiteralPath $stampFile -PathType Leaf) -and ((Get-Content -LiteralPath $stampFile -TotalCount 1) -eq $stampText) -and (Test-Path -LiteralPath $romfs -PathType Container)) {
-        return @(@($romfs) + @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container }))
+        return @(@($romfs) + @($optDirs | Where-Object { Test-Path -LiteralPath (Split-Path (Split-Path $_)) -PathType Container }))
     }
     $script:CoopUnpackWhy = ''
     $tmp = $CacheDir + '.part'
@@ -591,9 +596,9 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
                 $msg = & $tool -xf $Archive -C $tmp '01007EF00011E000/romfs' 2>&1 | Out-String
                 $rc = $LASTEXITCODE
                 & $tool -xf $Archive -C $tmp 'logs' 2>$null | Out-Null  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
-                foreach ($o in $Options) { & $tool -xf $Archive -C $tmp "options/$o/01007EF00011E000/romfs" 2>$null | Out-Null }
+                foreach ($o in $Options) { & $tool -xf $Archive -C $tmp "options/$o/01007EF00011E000/romfs" 2>$null | Out-Null; & $tool -xf $Archive -C $tmp "options/$o/logs" 2>$null | Out-Null }
             } else {
-                $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*" })
+                $incl = @('-ir!01007EF00011E000\romfs\*', '-i!logs\*') + @($Options | ForEach-Object { "-ir!options\$_\01007EF00011E000\romfs\*"; "-ir!options\$_\logs\*" })
                 $msg = & $tool x -y -bd "-o$tmp" $Archive @incl 2>&1 | Out-String
                 $rc = $LASTEXITCODE
             }
@@ -611,7 +616,8 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     }
     Move-Item -LiteralPath $tmp -Destination $CacheDir
     Set-Content -LiteralPath $stampFile -Value $stampText -Encoding ASCII
-    $have = @($optDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+    # (an option with no game files, only logs\deepmerge.aamp - the Shield Fix of discussion 15 - counts too)
+    $have = @($optDirs | Where-Object { Test-Path -LiteralPath (Split-Path (Split-Path $_)) -PathType Container })
     if ($have.Count -lt $optDirs.Count) { Write-Host "mods: $($optDirs.Count - $have.Count) ticked SWMM option(s) not found in $([IO.Path]::GetFileName($Archive))" }
     return @(@($romfs) + $have)
 }
@@ -676,7 +682,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     if ($fromMods.Count) { Write-Host "mods: packages from SWMM's mods folder (none in tmp): $((@($mods | Where-Object { $fromMods.ContainsKey($_.Id) } | ForEach-Object { "$($_.Name) <- $($byMod[$_.Id].Name)" })) -join '; ')" }
     $cache = Join-Path $DataDir 'looks-cache'
     $lookArgs = @(); $worldArgs = @(); $used = @{}
-    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @(); $targetArgs = @()
+    $skipped = @(); $lookNames = @(); $worldNames = @(); $whys = @(); $targetArgs = @(); $packedLook = $false
     foreach ($m in $mods) {
         if (!$byMod.ContainsKey($m.Id)) {
             # (a mod of the same family as one that has a package, e.g. Zelda's standalone and all-in-one: one look is enough)
@@ -715,6 +721,9 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         if ($zstd -and !$isLook -and !$worldPack -and (Test-CoopSwmmPackedLookDir $dir)) {
             Write-Host "mods: '$($m.Name)' <- $($pk.Name): SWMM's packed copy of a character mod: its models are read from it"
             $isLook = $true
+            # (its voice / animation lists / armor packs: from SWMM's merged overlay, build_overlay.py --swmm-merged; only
+            # when it is the top character mod: the merged copy of a file is the top mod's, e.g. Linkle's above it)
+            if (!$lookNames.Count) { $packedLook = $true } else { Write-Host "mods: '$($m.Name)': under another character mod: its voice and animation lists are not taken from SWMM's merged overlay" }
             $zstd = $false
         }
         if ($zstd) {
@@ -764,6 +773,7 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     }
     $nameArgs = @()  # (savagewind-mods.txt: the looks, then the world mods, then the merged ones; highest priority first)
     foreach ($n in @($lookNames + $worldNames + $(if ($fallArgs.Count) { $skipped } else { @() })) | Select-Object -Unique) { $nameArgs += @('--mod-name', $n) }  # (#78: a packed look is both)
+    if ($packedLook -and $MergedOverlay) { $nameArgs += @('--swmm-merged', $MergedOverlay) }
     return @($lookArgs + $worldArgs + $targetArgs + $fallArgs + $nameArgs)
 }
 function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {

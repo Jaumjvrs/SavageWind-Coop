@@ -25,8 +25,36 @@ static bool avatarbolt_on(void) { return env_on("SAVAGEWIND_COOP_AVATARBOLT", &a
 static uint64_t ab_last_obj, ab_last_ns;
 static unsigned ab_shared;
 
+// (BOLTWARN, #31-a) a group in its warning phase (flags 0x10) whose chosen target is at our Link (not a shared drop):
+// boltwarn_ns = now, sent as COOP_AIM_BOLTWARN while fresh (avatar.inc). Any lightning mode: each game warns its own
+// Link's gear by itself.
+static void boltwarn_scan(Cpu *c) {
+    if (!boltwarn_on() || !local_in_world()) return;
+    uint64_t mgr = LD64(A_LTGT_MGR);
+    int ng = in_guest(mgr + 0x78) ? (int)LD32(mgr + 0x68) : 0;
+    uint64_t ga = ng > 0 ? LD64(mgr + 0x70) : 0;
+    for (int g = 0; g < ng && g < 16 && in_guest(ga); g++) {
+        uint64_t grp = LD64(ga + 8 * g);
+        if (!in_guest(grp + 0x1b8) || !(LD32(grp + 0xc8) & 0x10)) continue;
+        uint64_t o = LD64(grp + 0x1b0);
+        float p[3];
+        if (!in_guest(o + 0x200) || !ltgt_pos(c, o, p)) continue;
+        float dx = p[0] - last_local.pos[0], dy = p[1] - last_local.pos[1], dz = p[2] - last_local.pos[2];
+        if (dx * dx + dy * dy + dz * dz > AB_OWN_M * AB_OWN_M) continue;
+        bool drop = false;
+        for (int i = 0; i < drop_n && !drop; i++) drop = drops[i].actor && lt_target_of(drops[i].actor) == o;
+        if (drop) continue;
+        uint64_t now = plat_now_ns();
+        if (!boltwarn_ns || now - boltwarn_ns > 2000000000ull)
+            LOG("[coop] boltwarn: our storm warns our Link's gear at %.1f %.1f %.1f: telling the partner\n", p[0], p[1], p[2]);
+        boltwarn_ns = now;
+        return;
+    }
+}
+
 // (swordbolt_elem_frame after the groups ran, and avatarbolt_frame) a group striking a target at our Link now
 static void avatarbolt_after_groups(Cpu *c) {
+    boltwarn_scan(c);
     if (!avatarbolt_on() || !lightning_shock_orig) return;
     int mode = __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE);
     if (mode == LIGHTNING_NATIVE || !local_in_world()) return;

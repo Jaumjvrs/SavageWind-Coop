@@ -116,7 +116,7 @@ static struct { int left; uint64_t next_ns; } lw_reclose;
 // (#86, FairoxSama: holding the wheel's D-pad when a hit closed the wheel opened it again at once, so the player could
 // not run) After a close for a hit, the buttons that open the weapon wheels (D-pad), the pause menu (+) and the map
 // (-) do nothing until they are let go AND LW_REOPEN_NS after the hit. SAVAGEWIND_COOP_LWREOPEN=0: off.
-#define LW_REOPEN_NS 1000000000ull
+#define LW_REOPEN_NS 1500000000ull  // (1.5 s: GitHub #91 asked for a little longer than 1 s)
 #define LW_REOPEN_BITS ((0xFull << 12) | (3ull << 10))  // (D-pad, plus, minus)
 static volatile uint64_t lw_reopen_until;  // (0: no lockout)
 static volatile int lw_reopen_released;    // the open buttons were let go since the hit
@@ -144,8 +144,13 @@ static void lw_reclose_frame(uint32_t act) {
     LOG("[coop] liveworld: the menu is still open after the hit: pressing close again (%d left)\n", lw_reclose.left);
 }
 
+// (HSLOADBLOCK, hostsave.inc: a guest's Load screen is open while only the host loads) A / a mouse click confirm
+// nothing there until the Cancel presses have closed it (GitHub #85: a click on that screen loaded the guest's own
+// save while the Cancel presses ran).
+static volatile int hs_block_confirm;
 // (input.c, the pad poll, after every other button source)
 uint64_t coop_liveworld_buttons(uint64_t b) {
+    if (__atomic_load_n(&hs_block_confirm, __ATOMIC_ACQUIRE)) b &= ~1ull;  // (A)
     uint64_t until = __atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE);
     if (until && plat_now_ns() >= until) {  // (the close is over: first, so the lockout below covers this frame too)
         __atomic_store_n(&lw_close_until, 0, __ATOMIC_RELEASE);
@@ -458,6 +463,23 @@ static void lw_hit_frame(Cpu *c, uint32_t act) {
         lw_hit.level, life, got >= 0 ? life - got : life);
 }
 
+// (HITLOCK, GitHub #91: hit with no menu open, then the wheel opened at once: the lockout above only came when a hit
+// closed an open menu) A heart loss with no menu open starts the same lockout of the wheel / menu buttons.
+// SAVAGEWIND_COOP_HITLOCK=0: off.
+static void lw_hit_lockout(void) {
+    static int32_t last = -1;
+    static int hitlock_c = -1, reopen_c = -1;
+    int32_t life = lw_link_life();
+    if (life >= 0 && last > 0 && life < last && env_on("SAVAGEWIND_COOP_HITLOCK", &hitlock_c) &&
+        env_on("SAVAGEWIND_COOP_LWREOPEN", &reopen_c)) {
+        __atomic_store_n(&lw_reopen_released, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&lw_reopen_until, plat_now_ns() + LW_REOPEN_NS, __ATOMIC_RELEASE);
+        LOG("[coop] liveworld: Link was hit (%d -> %d quarter hearts): the wheel / menu buttons wait a moment\n", last,
+            life);
+    }
+    last = life;
+}
+
 // A hit on Link while a menu / the wheel / the new-item panel is up (act: the pause bits, 0 for the panel): the
 // enemy's held-back hit is kept for after the close (lw_hit_frame) and the menu closed; a plain heart loss closes it too.
 static void lw_watch_hits(uint32_t act, int32_t *last_life) {
@@ -530,6 +552,8 @@ static void liveworld_frame(Cpu *c) {
         if (ig) {  // (ITEMGET: a hit closes the panel with B like a menu; again while it is still up)
             lw_reclose_frame(0);
             lw_watch_hits(0, &lw_ig.life);
+        } else if (!act && liveworld_on() && coop_net_on() && local_in_world()) {
+            lw_hit_lockout();
         }
         return;
     }

@@ -205,6 +205,7 @@ static void switch_hit_ev(const uint8_t *data, int len);
 #define EV_SWITCH_HIT 6  // (sw_hit_frame: a hit switch lit up by a hit in the sender's game)
 static void story_ev(const uint8_t *data, int len);  // (EV_STORY 7: a cutscene started in the sender's game)
 static void story_ack_ev(const uint8_t *data, int len);  // (EV_STORY_ACK 13: the answer to it)
+static void storyreq_ev(const uint8_t *data, int len);  // (COOP_EV_STORYREQ 51: its start matrix, before EV_STORY)
 static void objects_ev(Cpu *c, const uint8_t *data, int len);  // (EV_OBJ 8: objects.inc)
 static void pvp_areafx_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_AREAFX 9: pvp.inc)
 static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len);  // (COOP_EV_DROP 10 / _GONE 11: drops.inc)
@@ -223,6 +224,7 @@ static void swordbolt_ev(const uint8_t *data, int len);  // (COOP_EV_DROPBOLT 49
 static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29: water.inc)
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
+static void ping_ev(Cpu *c, const uint8_t *data, int len, int origin);  // (COOP_EV_PING 50: ping.inc)
 static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
 static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (108, COOP_EV_SHAREDINV_DISH 42)
 static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GONE 46: gone.inc)
@@ -234,6 +236,7 @@ static bool downed_is_alive(void);
 static int respawn_mode(void);
 static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
 static void sinv_loc_peer(const char *flag);  // (SHARELOC: sharedinv.inc)
+static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
 static void sharedinv_note_applied(const char *name, int32_t delta);
@@ -818,7 +821,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             local_chest_opening(10000000000ull) &&
             (walk_actors(c, share_actor_name, find_hashid, &chest), chest.a)) {
             float cx = LDF32(chest.a + ACTOR_MTX + 12) - me[0], cz = LDF32(chest.a + ACTOR_MTX + 44) - me[2];
-            if (cx * cx + cz * cz < 16.0f) {
+            if (cx * cx + cz * cz < 16.0f && chest_is_ours_now(chest.a, w.hashid)) {
                 peer_world_taken = false;
                 LOG("[coop] share from the other player: %s - we are opening it ourselves right now: chest left "
                 "alone, their items not given\n", w.flag);
@@ -894,6 +897,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         story_ev(data, len);
     } else if (type == 13) {  // EV_STORY_ACK (story.inc: the answer to our cutscene, after we stopped waiting)
         story_ack_ev(data, len);
+    } else if (type == COOP_EV_STORYREQ) {  // (story.inc STORYSPOT: the start matrix of the other game's cutscene)
+        storyreq_ev(data, len);
     } else if (type == 8) {  // EV_OBJ (objects.inc: a carried object let go / broken in the sender's game)
         objects_ev(c, data, len);
     } else if (type == COOP_EV_AREAFX) {  // (pvp.inc: the other player's arrow hit us / their bomb blew up)
@@ -977,6 +982,10 @@ static void wildlife_event(Cpu *c, uint16_t type, const uint8_t *data, int len, 
 static void fauna_event(Cpu *c, const uint8_t *data, int len, int origin);  // (coop/fauna.inc)
 static void dish_event(uint16_t type, const uint8_t *data, int len, int origin);
 static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len, int origin) {
+    if (type == COOP_EV_PING) {
+        ping_ev(c, data, len, origin);
+        return;
+    }
     if (type == COOP_EV_DISH || type == COOP_EV_DISH_RESULT) {
         dish_event(type, data, len, origin);
         return;
@@ -1138,7 +1147,7 @@ static void chest_early_one(Cpu *c, int pid, uint8_t *seq_done, bool all) {
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
     float mx = LDF32(k.a + ACTOR_MTX + 12) - me[0], mz = LDF32(k.a + ACTOR_MTX + 44) - me[2];
-    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f) {
+    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f && chest_is_ours_now(k.a, 0)) {
         LOG("[coop] chest: player %d opens the chest we are opening too: left alone\n", pid);
         return;
     }
@@ -1200,9 +1209,24 @@ static const char *chest_flag_of(uint32_t hid) {  // (the chest's flag name, fro
         if (named[k].hashid == hid && strstr(named[k].name, "_TBox_")) return named[k].name;
     return NULL;
 }
+// (CHESTMINE, GitHub #91: the shrine's two chests stand 2 m apart; the host opened one, and within 10 s the guest
+// opened the other: the host took it for its own opening, kept the guest's share out and left that chest shut, so
+// the host only got the item by opening it again) While we track the chest our Link opens (chest_mine), only THAT
+// chest counts as ours. SAVAGEWIND_COOP_CHESTMINE=0: any chest within 4 m during our opening, as before.
+static struct { uint64_t a; uint32_t hid; } chest_last;  // (the chest we opened last)
+static bool chest_is_ours_now(uint64_t a, uint32_t hid) {
+    static int c_ = -1;
+    if (!env_on("SAVAGEWIND_COOP_CHESTMINE", &c_) || (!chest_item_early_on() && !chest_shut_on())) return true;
+    // (our chest's tracking ends once its flag is on, often mid-scene: the last one still counts as ours; with no
+    // chest tracked at all, the old rule)
+    if (!chest_mine.a && !chest_last.a) return true;
+    return (chest_mine.a && (chest_mine.a == a || (hid && chest_mine.hid == hid))) ||
+           (chest_last.a && (chest_last.a == a || (hid && chest_last.hid == hid)));
+}
 static void chest_mine_end(const char *why) {
     if (chest_mine.a)
         LOG("[coop] chest: our chest %s: %s\n", chest_mine.flag[0] ? chest_mine.flag : "(no flag name)", why);
+    if (chest_mine.a) chest_last.a = chest_mine.a, chest_last.hid = chest_mine.hid;
     memset(&chest_mine, 0, sizeof chest_mine);
 }
 // Every 0.25 s (world_frame).
@@ -1211,7 +1235,10 @@ static void chest_mine_frame(Cpu *c, uint64_t now, const float me[3]) {
     bool opening = local_chest_open_ns && now - local_chest_open_ns < 400000000ull;
     bool started = opening && !was_opening;
     was_opening = opening;
-    if (!local_in_world()) { memset(&chest_mine, 0, sizeof chest_mine); return; }
+    if (!local_in_world()) {
+        memset(&chest_mine, 0, sizeof chest_mine), memset(&chest_last, 0, sizeof chest_last);
+        return;
+    }
     if (!chest_item_early_on() && !chest_shut_on()) return;
     if (started && !chest_mine.a) {
         struct ChestNear k = {{me[0], me[1], me[2]}, 2.5f * 2.5f, 0};
@@ -1295,7 +1322,7 @@ static void chest_shut_ev(Cpu *c, const uint8_t *data, int len) {
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
     float mx = LDF32(hit.a + ACTOR_MTX + 12) - me[0], mz = LDF32(hit.a + ACTOR_MTX + 44) - me[2];
-    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f) {
+    if (local_chest_opening(10000000000ull) && mx * mx + mz * mz < 16.0f && chest_is_ours_now(hit.a, e.hash)) {
         LOG("[coop] chest: the other player's chest %u closed again: we are opening it ourselves, left alone\n", e.hash);
         return;
     }
@@ -1347,6 +1374,7 @@ static void world_frame(Cpu *c) {
         uint8_t data[COOP_EVENT_DATA];
         for (int i = 0; i < 8 && local_in_world() && coop_net_next_event_from(&type, data, &len, &origin); i++)
             if (type == COOP_EV_DISH || type == COOP_EV_DISH_RESULT) dish_event(type, data, len, origin);
+            else if (type == COOP_EV_PING) ping_ev(c, data, len, origin);
         return;
     }
     // Peer events first (they wait in the queue while we are loading).
