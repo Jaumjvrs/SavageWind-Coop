@@ -25,6 +25,73 @@
 #define A_LW_EXIT_PAUSE 0x7000d462d0ull
 #define A_LW_SHADER_ROOT 0x7001e43df0ull
 #define LW_UI_BITS 0x06u  // (0x02 pause menu / map, 0x04 weapon wheel)
+// (#84, FairoxSama: "let the world keep moving when picking up a new item") ITEMGET. The new-item panel (picture and
+// text after picking up an item for the first time) is NOT a pause: it is the event Demo002_0 (entries Demo002_0,
+// Demo002_1, GetAnotherInnerItem, GetAnotherInnerItemPouchFull) showing the screen MessageGet_00 (vtable 0x7001cf5e78);
+// the pause bits stay 0 (pause bit 0x200 is the game's wait for the map around Link to load after a teleport, see
+// tools/patches.py _tp_gate). RE 2026-12-07 (Ghidra + live probes):
+//   - The world stands still because Demo002_0's EventInfo entries do not say is_pause_non_demo_member (default
+//     true; read in 0x7001117efc), kept as bit 24 of the event's flags (event +0x340, 0x7001113bd0); only the event's
+//     members (Link) run. Clearing the bit on the running event each frame let the rest of the world run (a Chuchu
+//     next to Link moved, the clouds moved; without it both stood still); Link stays in the event's pose and the
+//     panel waits for its button as before (with hits off: up 17 s until A while a Chuchu walked
+//     around Link). The game clock (hour) still stops during the event.
+//   - The panel closes on A or B (B tested); a hit closes it with B like a menu (lw_close_arm(0)).
+// SAVAGEWIND_COOP_LWITEM=0: the panel freezes the world, as before.
+#define LW_ITEM_FLOW "Demo002_0"
+#define LW_EV_PAUSE_OTHERS (1ull << 24)  // (event +0x340: is_pause_non_demo_member)
+// The running event object of the flow `flow` (0: none): the event manager's context +0x1d2b8 (+0x68 flow name, +0x1e8
+// stack of indices, depth +0x1f0, +0x10 / +8 event array / count; as in evt member add 0x70011169dc), name at +0x18.
+static uint64_t lw_event_obj(const char *flow) {
+    uint64_t mgr = g_site.event_mgr ? LD64(g_site.event_mgr) : 0, ctx = in_guest(mgr) ? LD64(mgr + 0x1d2b8) : 0;
+    char f[48], ef[48];
+    if (!in_guest(ctx) || !text_at(LD64(ctx + 0x68), f, sizeof f) || strcmp(f, flow)) return 0;
+    uint32_t depth = LD32(ctx + 0x1f0);
+    uint8_t idx = LD8(ctx + 0x1e8 + (depth > 7 ? 0 : depth));
+    uint64_t arr = LD64(ctx + 0x10);
+    uint64_t ev = idx < LD32(ctx + 8) && in_guest(arr) ? LD64(arr + idx * 8ull) : 0;
+    if (!in_guest(ev) || !text_at(LD64(ev + 0x18), ef, sizeof ef) || strcmp(ef, flow)) return 0;
+    return ev;
+}
+static bool liveworld_on(void);
+static struct { uint64_t ev; uint64_t opened_ns; int32_t life; } lw_ig;
+// Once a frame: true while the item panel's event runs with the world kept running.
+static bool lw_itemget_frame(uint32_t act) {
+    static int item_c = -1;
+    uint64_t ev = 0;
+    if (!act && liveworld_on() && coop_net_on() && local_in_world() && env_on("SAVAGEWIND_COOP_LWITEM", &item_c))
+        ev = lw_event_obj(LW_ITEM_FLOW);
+    if (!ev) {
+        if (lw_ig.ev) LOG("[coop] liveworld: new-item panel closed after %.1f s\n", (plat_now_ns() - lw_ig.opened_ns) / 1e9);
+        lw_ig.ev = 0;
+        return false;
+    }
+    uint64_t fl = LD64(ev + 0x340);
+    if (fl & LW_EV_PAUSE_OTHERS) ST64(ev + 0x340, fl & ~LW_EV_PAUSE_OTHERS);
+    if (lw_ig.ev != ev) {
+        lw_ig.ev = ev, lw_ig.opened_ns = plat_now_ns(), lw_ig.life = -1;
+        LOG("[coop] liveworld: new-item panel (event %s, flags %llx): the world keeps running\n", LW_ITEM_FLOW,
+            (unsigned long long)fl);
+    }
+    static int pl_c = -1;  // (dev, SAVAGEWIND_COOP_LWPAUSELOG=1: the nearest enemy's place every second, to see it move)
+    static unsigned n;
+    if (pl_c < 0) pl_c = getenv("SAVAGEWIND_COOP_LWPAUSELOG") && atoi(getenv("SAVAGEWIND_COOP_LWPAUSELOG")) != 0;
+    if (pl_c && (n++ % 60) == 0) {
+        const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
+        float best = 1e9f, bp[3] = {0, 0, 0}, p[3];
+        for (int i = 0; i < enemy_count; i++) {
+            uint64_t a = enemies[i].actor;
+            if (!a || !in_guest(a)) continue;
+            float d = actor_dist(a, me, p);
+            if (d < best) best = d, memcpy(bp, p, sizeof bp);
+        }
+        LOG("[coop] liveworld: item panel dbg: nearest enemy %.1f m at %.2f %.2f %.2f\n", best, bp[0], bp[1], bp[2]);
+    }
+    return true;
+}
+static const char *lw_what(uint32_t act) {
+    return act & 0x02u ? "menu" : act & 0x04u ? "weapon wheel" : !act && lw_ig.ev ? "new-item panel" : "menu";
+}
 #define LW_LINK_LIFE 0x848  // (Link's hearts in quarters, on the player actor)
 
 static bool liveworld_on(void) {
@@ -46,8 +113,20 @@ static volatile uint32_t lw_close_kind;   // 2: pause menu / map (B), 4: weapon 
 // left the pause menu itself open, and the held-back hit came only after the player closed it. So the close is
 // pressed again, a few times, while a menu is still open. SAVAGEWIND_COOP_LWRECLOSE=0: one press, as before.
 static struct { int left; uint64_t next_ns; } lw_reclose;
+// (#86, FairoxSama: holding the wheel's D-pad when a hit closed the wheel opened it again at once, so the player could
+// not run) After a close for a hit, the buttons that open the weapon wheels (D-pad), the pause menu (+) and the map
+// (-) do nothing until they are let go AND LW_REOPEN_NS after the hit. SAVAGEWIND_COOP_LWREOPEN=0: off.
+#define LW_REOPEN_NS 1000000000ull
+#define LW_REOPEN_BITS ((0xFull << 12) | (3ull << 10))  // (D-pad, plus, minus)
+static volatile uint64_t lw_reopen_until;  // (0: no lockout)
+static volatile int lw_reopen_released;    // the open buttons were let go since the hit
 static void lw_close_arm(uint32_t kind) {
     uint64_t now = plat_now_ns();
+    static int reopen_c = -1;
+    if (env_on("SAVAGEWIND_COOP_LWREOPEN", &reopen_c)) {
+        __atomic_store_n(&lw_reopen_released, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&lw_reopen_until, now + LW_REOPEN_NS, __ATOMIC_RELEASE);
+    }
     if (!__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&lw_close_kind, kind, __ATOMIC_RELAXED);
         __atomic_store_n(&lw_close_until, now + 250000000ull, __ATOMIC_RELEASE);
@@ -68,11 +147,24 @@ static void lw_reclose_frame(uint32_t act) {
 // (input.c, the pad poll, after every other button source)
 uint64_t coop_liveworld_buttons(uint64_t b) {
     uint64_t until = __atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE);
-    if (!until) return b;
-    if (plat_now_ns() >= until) {
+    if (until && plat_now_ns() >= until) {  // (the close is over: first, so the lockout below covers this frame too)
         __atomic_store_n(&lw_close_until, 0, __ATOMIC_RELEASE);
-        return b;
+        until = 0;
     }
+    uint64_t reopen = __atomic_load_n(&lw_reopen_until, __ATOMIC_ACQUIRE);
+    if (reopen && !until) {  // (#86: the close is done; the open buttons stay dead for a moment)
+        if (!(b & LW_REOPEN_BITS)) __atomic_store_n(&lw_reopen_released, 1, __ATOMIC_RELAXED);
+        if (plat_now_ns() >= reopen && __atomic_load_n(&lw_reopen_released, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&lw_reopen_until, 0, __ATOMIC_RELEASE);
+            LOG("[coop] liveworld: the wheel / menu buttons work again\n");
+        } else {
+            static uint64_t said;
+            if (said != reopen && (b & LW_REOPEN_BITS))
+                said = reopen, LOG("[coop] liveworld: a wheel / menu button is still held after the hit: ignored\n");
+            b &= ~LW_REOPEN_BITS;
+        }
+    }
+    if (!until) return b;
     if (__atomic_load_n(&lw_close_kind, __ATOMIC_RELAXED) & 0x04u) return b & ~(0xFull << 12);  // (D-pad bits)
     return b | (game_opt_get(GOPT_JUMP_SWAP) ? 4ull : 2ull);  // (Cancel: B, or X with the game's jump swap)
 }
@@ -366,15 +458,53 @@ static void lw_hit_frame(Cpu *c, uint32_t act) {
         lw_hit.level, life, got >= 0 ? life - got : life);
 }
 
+// A hit on Link while a menu / the wheel / the new-item panel is up (act: the pause bits, 0 for the panel): the
+// enemy's held-back hit is kept for after the close (lw_hit_frame) and the menu closed; a plain heart loss closes it too.
+static void lw_watch_hits(uint32_t act, int32_t *last_life) {
+    static int hitclose_c = -1, lwhit_c = -1;
+    int32_t life = lw_link_life();
+    if (!lw_hit.pending && env_on("SAVAGEWIND_COOP_LWHIT", &lwhit_c) && coop_net_lwhits() != 0) {  // (the host's "Hits in menus")
+        uint64_t pi = player_info_ptr(), pa = pi ? LD64(pi + 0x60) : 0, r = in_guest(pa) ? LD64(pa + 0x840) : 0;
+        uint32_t lvl = in_guest(r) ? LD32(r + 0x40) : 0, dmg = in_guest(r) ? LD32(r + 0x44) : 0;
+        if (dmg > 0 && dmg < 1000 && lvl < 8 && life > 0) {
+            lw_hit.pending = true, lw_hit.closed_ns = 0, lw_hit.life = life;
+            lw_hit.dmg = (int)dmg, lw_hit.level = (int)lvl;
+            lw_hit.kind = (int)LD32(r + 0x54), lw_hit.flags = (int)LD32(r + 0x8c);
+            LOG("[coop] liveworld: an enemy hit Link (%u quarter hearts, reaction %u) with the %s open: closing it\n",
+                dmg, lvl, lw_what(act));
+            lw_close_arm(act & 0x04u);
+        }
+    }
+    if (life >= 0 && *last_life > 0 && life < *last_life && env_on("SAVAGEWIND_COOP_LWHITCLOSE", &hitclose_c) &&
+        !__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
+        lw_close_arm(act & 0x04u);
+        LOG("[coop] liveworld: Link was hit (%d -> %d quarter hearts) with the %s open: closing it\n", *last_life, life,
+            lw_what(act));
+    }
+    if (life >= 0) *last_life = life;
+}
+
 static void liveworld_frame(Cpu *c) {
     if (!c || !code_matches() || !g_site.pause_state) return;
     uint32_t act = LD32(g_site.pause_state), req = LD32(A_LW_PAUSE_REQ);
     bool ui_only = act && !((act | req) & ~LW_UI_BITS);
     bool want = ui_only && liveworld_on() && coop_net_on() && local_in_world();
-    lw_hit_frame(c, act);
+    {  // (dev RE, SAVAGEWIND_COOP_LWPAUSELOG=1: every change of the pause bits / request, with the running event)
+        static int pl_c = -1;
+        static uint32_t last_act = ~0u, last_req = ~0u;
+        if (pl_c < 0) pl_c = getenv("SAVAGEWIND_COOP_LWPAUSELOG") && atoi(getenv("SAVAGEWIND_COOP_LWPAUSELOG")) != 0;
+        if (pl_c && (act != last_act || req != last_req)) {
+            bool ev = framepace_in_event();
+            LOG("[coop] liveworld: pause bits %x -> %x, request %x -> %x (event %s)\n", last_act, act, last_req, req,
+                ev ? framepace_event_name() : "-");
+            last_act = act, last_req = req;
+        }
+    }
+    bool ig = lw_itemget_frame(act);  // (ITEMGET: the new-item panel's event, no pause bits)
+    lw_hit_frame(c, act | (ig ? 0x80000000u : 0u));
     if (lw_restore_left > 0 && --lw_restore_left == 0 && !lw.live) lw_bg_restore();
     if (!want) {
-        lw_reclose.left = 0;
+        if (!ig) lw_reclose.left = 0;
         if (lw.live) {
             lw.live = false;
             if (act) {  // (another pause came on top, or co-op ended: the game's own freeze back)
@@ -397,12 +527,16 @@ static void liveworld_frame(Cpu *c) {
                     (plat_now_ns() - lw.opened_ns) / 1e9, lw.frames);
             }
         }
+        if (ig) {  // (ITEMGET: a hit closes the panel with B like a menu; again while it is still up)
+            lw_reclose_frame(0);
+            lw_watch_hits(0, &lw_ig.life);
+        }
         return;
     }
     if (!lw.live) {
         lw.live = true, lw.frames = 0, lw.opened_ns = plat_now_ns(), lw.life = lw_link_life();
         if (lw_restore_left > 0) lw_restore_left = 0, lw_bg_restore();
-        LOG("[coop] liveworld: %s open: the world keeps running\n", act & 0x04u ? "weapon wheel" : "pause menu / map");
+        LOG("[coop] liveworld: %s open: the world keeps running\n", act & 0x02u ? "pause menu / map" : lw_what(act));
     }
     lw_call(c, A_LW_EXIT_PAUSE);
     lw_menu_link(act);
@@ -410,7 +544,6 @@ static void liveworld_frame(Cpu *c) {
     lw_shader_time_one();
     lw.frames++;
     lw_reclose_frame(act);
-    static int hitclose_c = -1;
     int32_t life = lw_link_life();
     static int lwdbg_c = -1;
     if (lwdbg_c < 0) lwdbg_c = getenv("SAVAGEWIND_COOP_LWDBG") && atoi(getenv("SAVAGEWIND_COOP_LWDBG")) != 0;
@@ -427,24 +560,5 @@ static void liveworld_frame(Cpu *c) {
             last40 = v40, last44 = v44;
         }
     }
-    static int lwhit_c = -1;
-    if (!lw_hit.pending && env_on("SAVAGEWIND_COOP_LWHIT", &lwhit_c) && coop_net_lwhits() != 0) {  // (the host's "Hits in menus")  // (an enemy's hit the menu holds back)
-        uint64_t pi = player_info_ptr(), pa = pi ? LD64(pi + 0x60) : 0, r = in_guest(pa) ? LD64(pa + 0x840) : 0;
-        uint32_t lvl = in_guest(r) ? LD32(r + 0x40) : 0, dmg = in_guest(r) ? LD32(r + 0x44) : 0;
-        if (dmg > 0 && dmg < 1000 && lvl < 8 && life > 0) {
-            lw_hit.pending = true, lw_hit.closed_ns = 0, lw_hit.life = life;
-            lw_hit.dmg = (int)dmg, lw_hit.level = (int)lvl;
-            lw_hit.kind = (int)LD32(r + 0x54), lw_hit.flags = (int)LD32(r + 0x8c);
-            LOG("[coop] liveworld: an enemy hit Link (%u quarter hearts, reaction %u) with the %s open: closing it\n",
-                dmg, lvl, act & 0x04u ? "weapon wheel" : "menu");
-            lw_close_arm(act & 0x04u);
-        }
-    }
-    if (life >= 0 && lw.life > 0 && life < lw.life && env_on("SAVAGEWIND_COOP_LWHITCLOSE", &hitclose_c) &&
-        !__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
-        lw_close_arm(act & 0x04u);
-        LOG("[coop] liveworld: Link was hit (%d -> %d quarter hearts) with the %s open: closing it\n", lw.life, life,
-            act & 0x04u ? "weapon wheel" : "menu");
-    }
-    if (life >= 0) lw.life = life;
+    lw_watch_hits(act, &lw.life);
 }

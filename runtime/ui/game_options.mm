@@ -2903,6 +2903,11 @@ static bool g_dlc_button;
 // lists keep 0x6d and the pane stays; the amiibo slot above it reads Co-op and opens the Options screen at the co-op
 // page through the game's own Options handling, and this last slot is Quit (rt_title_event, rt_title_msg). Add-on content takes the slot back.
 static bool g_dlc_coop;
+// ... and with add-on content set up when the title layout was patched (runtime/services/fs.c), the Co-op button is a
+// part of its own instead (Pa_SaveFile_07, title_ach_button), so these two slots stay Quit and Downloadable Content.
+static bool g_title_coop_part;
+extern "C" void rt_title_coop_part(bool added) { g_title_coop_part = added; }
+static bool title_coop_slot(void) { return g_dlc_coop && !g_dlc_button && !g_title_coop_part; }
 
 extern "C" void rt_title_menu_prepare(void) {
     int n = 0;
@@ -2971,14 +2976,19 @@ static void title_hide_dlc(uint64_t menu) {
 // show depends on the saves, the downloadable content and the menu's variant). Pressed, it does what Options (0x6b)
 // does - the Options screen - with the Achievements page as the one the screen opens on; B from there goes straight
 // back to the menu.
+// (coop-menu) With the downloadable content, the Co-op part (Pa_SaveFile_07, runtime/services/fs.c) is a button like it:
+// it goes right under Options (where the Co-op button is without the DLC: in the amiibo slot, above Quit), Options' own
+// later buttons a step lower again; pressed, it opens the co-op page as the Co-op slot does (rt_title_event).
 // The menu's buttons are a list (head at title_options_state + 0x22c; a button's node at +8: prev, next) of 0x68-byte
 // objects: +0x18 their pane's name, +0x44 the id. A pane (nn::ui2d::Pane) is found by its name, 0xb8 into it: from
 // there, -0xa0 its parent's pane, -0x84 its y in its parent, -0x60 its flags (bit 0: shown), -0x2c its y on the
 // screen.
 const uint32_t TITLE_OPTIONS_BUTTON = 0x6b, TITLE_ACH_BUTTON = 0;
 #define TITLE_ACH_PART "Pa_SaveFile_06"  // (runtime/services/fs.c)
+#define TITLE_COOP_PART "Pa_SaveFile_07"
 const float TITLE_BUTTON_STEP = 40;
 uint64_t g_title_ach;      // its Achievements button
+uint64_t g_title_coop;     // its Co-op button (with the downloadable content)
 uint64_t g_title_pressed;  // ... while its id reads as Options for a press (given back at the next update)
 uint64_t g_title_head;     // the menu the places below are of
 struct { uint64_t name; float y; } g_title_place[16];  // the buttons' own places (y in their parents)
@@ -3004,43 +3014,89 @@ float own_place(uint64_t name) {  // (the y the layout and its animations give t
     return y;
 }
 
-bool is_ach(uint64_t b) {
+bool is_part(uint64_t b, const char *part) {
     uint64_t name = rd64(b + 0x18);
-    return name && !memcmp((const void *)(uintptr_t)name, TITLE_ACH_PART, sizeof TITLE_ACH_PART);
+    return name && !strcmp((const char *)(uintptr_t)name, part);
+}
+
+bool is_ach(uint64_t b) { return is_part(b, TITLE_ACH_PART); }
+
+static void list_unlink(uint64_t b) {  // (a button's node out of the list)
+    uint64_t prev = rd64(b + 8), next = rd64(b + 0x10);
+    wr64(prev + 8, next), wr64(next, prev);
+}
+
+static void list_insert_before(uint64_t b, uint64_t node) {  // (b's node in again, before node)
+    uint64_t prev = rd64(node);
+    wr64(b + 8, prev), wr64(b + 0x10, node);
+    wr64(prev + 8, b + 8), wr64(node, b + 8);
 }
 
 void title_ach_button(uint64_t menu) {
-    uint64_t head = menu + g_site.title_options_state + 0x22c, ach = 0, options = 0;
+    uint64_t head = menu + g_site.title_options_state + 0x22c, ach = 0, coop = 0, options = 0;
     if (head != g_title_head) g_title_head = head, g_title_places = 0;
     int n = 0;
     for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
         uint64_t b = node - 8;
         if (is_ach(b)) ach = b;
+        else if (is_part(b, TITLE_COOP_PART)) coop = b;
         else if (rd32(b + 0x44) == TITLE_OPTIONS_BUTTON && !options) options = b;
     }
     g_title_ach = ach;
-    if (!ach || !options) return;
-    if (rd64(ach + 0x10) != options + 8) {  // (before Options in the list: out of it, in again)
-        uint64_t prev = rd64(ach + 8), next = rd64(ach + 0x10);
-        wr64(prev + 8, next), wr64(next, prev);
-        prev = rd64(options + 8);
-        wr64(ach + 8, prev), wr64(ach + 0x10, options + 8);
-        wr64(prev + 8, ach + 8), wr64(options + 8, ach + 8);
-    }
-    // Options and what follows: 40 lower than their own places; the button: where Options' would be
-    bool after = false;
+    g_title_coop = coop;
+    if ((!ach && !coop) || !options) return;
+    if (ach && rd64(ach + 0x10) != options + 8)  // (before Options in the list: out of it, in again)
+        list_unlink(ach), list_insert_before(ach, options + 8);
+    if (coop && rd64(options + 0x10) != coop + 8)  // (right after Options)
+        list_unlink(coop), list_insert_before(coop, rd64(options + 0x10));
+    // Options and what follows: a step lower than their own places for each added button before them; the added
+    // buttons: Achievements where Options' would be, Co-op a step under Options
+    // (each button: its pane, its parent's y on the screen, its new y in
+    //  the parent, whether it shows)
+    struct { uint64_t name; float base, y; bool shown; } btn[16];
+    int nb = 0, steps = 0;
+    uint64_t oname = rd64(options + 0x18);
+    uint64_t oparent = oname ? rd64(oname - 0xa0) : 0;
+    bool placed = oparent && pane_shown(oname);
+    float at = placed ? rdf(oparent + 0xb8 - 0x2c) + own_place(oname) : 0;  // (Options' place on the screen, unmoved)
     n = 0;
     for (uint64_t node = rd64(head + 8); node && node != head && n < 16; node = rd64(node + 8), n++) {
         uint64_t b = node - 8, name = rd64(b + 0x18);
-        if (b == ach) { after = true; continue; }
         if (!name) continue;
-        wrf(name - 0x84, own_place(name) - (after ? TITLE_BUTTON_STEP : 0));
+        if (b == ach || b == coop) {
+            steps++;
+            uint64_t parent = rd64(name - 0xa0);
+            if (!placed || !parent) continue;
+            float base = rdf(parent + 0xb8 - 0x2c), y = at - (b == coop ? (ach ? 2 : 1) * TITLE_BUTTON_STEP : 0);
+            btn[nb++] = {name, base, y - base, true};
+            wr32(name - 0x60, rd32(name - 0x60) | 1);
+            continue;
+        }
+        uint64_t parent = rd64(name - 0xa0);  // (its parent's y on the screen: its own lags a frame behind a move)
+        btn[nb++] = {name, parent ? rdf(parent + 0xb8 - 0x2c) : 0, own_place(name) - steps * TITLE_BUTTON_STEP,
+                     parent && pane_shown(name)};
     }
-    uint64_t name = rd64(ach + 0x18), parent = rd64(name - 0xa0), oname = rd64(options + 0x18);
-    if (!parent || !oname || !pane_shown(oname)) return;
-    float at = rdf(oname - 0x2c) - (rdf(oname - 0x84) - own_place(oname));  // (Options' place on the screen, unmoved)
-    wrf(name - 0x84, at - rdf(parent + 0xb8 - 0x2c));  // (its place is in its parent's)
-    wr32(name - 0x60, rd32(name - 0x60) | 1);
+    // (coop-menu) nine buttons (the Co-op part with the downloadable content) can reach the footer lines ("Savage Wind
+    // x.y", "DLC Ver.3.0"): then the shown buttons go up, at most to the logo's bottom, and closer together if that is
+    // not room enough. Layout units (720 high, y up): the footer's top line is at -263, the logo ends near 130.
+    const float lowest_ok = -225, highest_ok = 105;
+    int first = -1, last = -1, shown = 0;
+    for (int i = 0; i < nb; i++)
+        if (btn[i].shown) { if (first < 0) first = i; last = i; shown++; }
+    if (coop && shown > 1 && btn[last].base + btn[last].y < lowest_ok) {
+        float top = btn[first].base + btn[first].y, low = btn[last].base + btn[last].y;
+        float new_top = top + (lowest_ok - low);
+        if (new_top > highest_ok) new_top = top > highest_ok ? top : highest_ok;
+        float step = (new_top - lowest_ok) / (shown - 1);
+        if (step > TITLE_BUTTON_STEP) step = TITLE_BUTTON_STEP;
+        static int logged = -1;
+        if (logged != shown)
+            fprintf(stderr, "[options] title menu: %d buttons, %.0f apart, the first at %.0f (footer room)\n", shown, step,
+                    new_top), logged = shown;
+        for (int i = 0, k = 0; i < nb; i++)
+            if (btn[i].shown) btn[i].y = new_top - k++ * step - btn[i].base;
+    }
+    for (int i = 0; i < nb; i++) wrf(btn[i].name - 0x84, btn[i].y);
 }
 
 // The title menu's update (menu = the screen): 1 = open the Options screen again now (it has gone, a page is due).
@@ -3145,6 +3201,28 @@ extern "C" int rt_title_event(uint32_t id) {
     // (rt_pause_button); 2: the title menu does nothing with the press
     static int screen = -1;
     if (screen < 0) screen = getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN") && atoi(getenv("SAVAGEWIND_GAME_OPTIONS_SCREEN"));
+    // (two added buttons have id 0: the one pressed is the handler's second argument, as for the amiibo slot below)
+    Cpu *cpu = kernel_current_cpu();
+    uint64_t pressed = cpu ? cpu->x[1] : 0;
+    bool coop_part = id == TITLE_ACH_BUTTON && g_title_coop && pressed == g_title_coop &&
+                     rd32(g_title_coop + 0x44) == TITLE_ACH_BUTTON;
+    if (coop_part) {
+        if (!screen) {
+            menu_open_page(16);
+            fprintf(stderr, "[options] title menu Co-op (" TITLE_COOP_PART "): Savage Wind's menu\n");
+            return 2;
+        }
+        wr32(g_title_coop + 0x44, TITLE_OPTIONS_BUTTON);  // (the Options screen on the co-op page, as the slot's below)
+        g_title_pressed = g_title_coop;
+        g_next_page = P_COOP;
+        g_switching = true, g_reopen = false;
+        g_coop_from_title = true;
+        fprintf(stderr, "[options] title menu: Co-op (" TITLE_COOP_PART ")\n");
+        return 0;
+    }
+    if (id == TITLE_ACH_BUTTON && g_title_coop && pressed != g_title_ach)
+        fprintf(stderr, "[options] title menu: an id-0 button pressed that is neither added button (%llx)\n",
+                (unsigned long long)pressed);
     bool ach = id == TITLE_ACH_BUTTON && g_title_ach && rd32(g_title_ach + 0x44) == TITLE_ACH_BUTTON;
     if (!screen && (id == TITLE_OPTIONS_BUTTON || ach)) {
         menu_open_page(ach ? 13 : 14);
@@ -3156,15 +3234,14 @@ extern "C" int rt_title_event(uint32_t id) {
         wr32(g_title_ach + 0x44, TITLE_OPTIONS_BUTTON);
         g_title_pressed = g_title_ach;
     }
-    bool coop = g_dlc_coop && !g_dlc_button;
+    bool coop = title_coop_slot();
     if (!screen && coop && id == TITLE_AMIIBO_BUTTON) {
         menu_open_page(16);
         fprintf(stderr, "[options] title menu Co-op: Savage Wind's menu\n");
         return 2;
     }
     if (coop && id == TITLE_AMIIBO_BUTTON) {
-        Cpu *c = kernel_current_cpu();
-        uint64_t button = c ? c->x[1] : 0;
+        uint64_t button = pressed;
         if (button && rd32(button + 0x44) == TITLE_AMIIBO_BUTTON) {
             wr32(button + 0x44, 0x6b);
             g_coop_title_button = button;
@@ -3183,7 +3260,7 @@ extern "C" int rt_title_event(uint32_t id) {
 extern "C" int rt_title_msg(uint64_t label, uint64_t out) {
     const char *l = label ? (const char *)(uintptr_t)rd64(label + 8) : nullptr;
     if (l && getenv("SAVAGEWIND_LOG_TITLE_MSG")) fprintf(stderr, "[options] title message %s\n", l);  // (tests)
-    bool coop = g_dlc_coop && !g_dlc_button;
+    bool coop = title_coop_slot();
     if (l && coop && !strcmp(l, "0003")) {
         put_text(MSG_TITLE_COOP, tr("Co-op"), out);
         return 1;

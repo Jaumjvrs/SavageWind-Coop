@@ -353,6 +353,8 @@ void coop_net_set_liveworld(bool on);
 int coop_net_liveworld(void);
 void coop_net_set_lwhits(bool on);
 int coop_net_lwhits(void);
+void coop_net_set_hostsave(bool on);  // (118) "Host saves for everyone"; read: ours hosting / solo, the host's as a guest (-1 until heard)
+int coop_net_hostsave(void);
 void coop_net_set_player_damage(bool on);
 int coop_net_player_damage(void);
 void coop_net_set_arena(int level);
@@ -895,6 +897,31 @@ typedef struct {
     uint32_t taken;  // 0 when name is ""
 } CoopEnemyWeapon;
 bool coop_enemy_weapon_ok(const CoopEnemyWeapon *e);  // (the receiver's validation; tests)
+// (118, HOSTSAVE) "Host saves for everyone" (the host's option, CoopNamePacket.share_opts bit 7): the host's game made a
+// manual save / an autosave (the guests make the same kind of save and remember `id` for the slot it went to), or is
+// loading the save it knows as `id` (the guests load their save with that id; 0: none known, their newest).
+// Only the host sends it (runtime/coop/hostsave.inc).
+#define COOP_EV_HOSTSAVE 48
+enum { COOP_HOSTSAVE_MANUAL = 1, COOP_HOSTSAVE_AUTO = 2, COOP_HOSTSAVE_LOAD = 3 };
+typedef struct {
+    uint8_t kind;    // COOP_HOSTSAVE_*
+    uint8_t pad[3];  // 0
+    uint32_t id;     // the save's id (not 0 for a save; 0 allowed for a load)
+} CoopHostSave;
+bool coop_hostsave_ok(const CoopHostSave *e);  // (the receiver's validation; tests)
+// (119, SWORDBOLT, #31) The host's storm aims at a shared dropped item (drops.inc id): WARN while its game shows the
+// warning sparks on it (sent every ~0.25 s, with the game's warning value), STRIKE when the bolt hits it. The other
+// game puts the same lightning-target state on its copy (runtime/coop/swordbolt.inc).
+#define COOP_EV_DROPBOLT 49
+enum { COOP_DROPBOLT_WARN = 1, COOP_DROPBOLT_STRIKE = 2 };
+typedef struct {
+    uint32_t id;     // the drop's id (COOP_DROP_ID set)
+    uint32_t area;   // the sender's area (crc), not 0
+    uint8_t what;    // COOP_DROPBOLT_*
+    uint8_t pad[3];  // 0
+    float warn;      // WARN: the warning value, finite 0..64; STRIKE: 0
+} CoopDropBolt;
+bool coop_dropbolt_ok(const CoopDropBolt *e);  // (the receiver's validation; tests)
 #define COOP_EV_MAPMARK 34
 enum { COOP_MAPMARK_ADD = 1, COOP_MAPMARK_DEL = 2 };
 typedef struct {

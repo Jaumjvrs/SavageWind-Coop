@@ -57,6 +57,7 @@ Settings g_settings = {
     .coop_arrow_head = 0,
     .coop_tpbuddy = 1,
     .coop_liveworld = 0,
+    .coop_hostsave = 0,
     .coop_lwhits = 1,
     .coop_extra_enemies = 0,
     .coop_outline = 0,
@@ -874,6 +875,7 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_arrow_size")) g_settings.coop_arrow_size = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
         else if (!strcmp(key, "coop_tpbuddy")) g_settings.coop_tpbuddy = atoi(val) != 0;
         else if (!strcmp(key, "coop_live_world")) g_settings.coop_liveworld = atoi(val) != 0;
+        else if (!strcmp(key, "coop_host_saves")) g_settings.coop_hostsave = atoi(val) != 0;
         else if (!strcmp(key, "coop_live_world_hits")) g_settings.coop_lwhits = atoi(val) != 0;
         else if (!strcmp(key, "coop_extra_enemies")) g_settings.coop_extra_enemies = atoi(val) >= 0 && atoi(val) <= 3 ? atoi(val) : 0;
         else if (!strcmp(key, "coop_outline")) g_settings.coop_outline = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
@@ -1256,6 +1258,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_arrow_head = %d\n", g_settings.coop_arrow_head ? 1 : 0);
     fprintf(f, "coop_tpbuddy = %d\n", g_settings.coop_tpbuddy ? 1 : 0);
     fprintf(f, "coop_live_world = %d\n", g_settings.coop_liveworld ? 1 : 0);
+    fprintf(f, "coop_host_saves = %d\n", g_settings.coop_hostsave ? 1 : 0);
     fprintf(f, "coop_live_world_hits = %d\n", g_settings.coop_lwhits ? 1 : 0);
     fprintf(f, "coop_extra_enemies = %d\n", g_settings.coop_extra_enemies);
     fprintf(f, "coop_outline = %d\n", g_settings.coop_outline);

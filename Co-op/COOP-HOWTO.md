@@ -15,13 +15,13 @@ is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.3 uses protocol 117, so
-   it still plays with 0.5.1, 0.5.0 and 0.4.3, but not with 0.4.2 or older: ask your friend to update too).
+1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.4 uses protocol 119, so
+   it plays only with 0.5.4: ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
-   your game files, which takes about a minute. On the title screen choose **Co-op** (with the DLC set up that
-   button is the game's Downloadable Content again: use **Options**, then **Co-op**):
+   your game files, which takes about a minute. On the title screen choose **Co-op** (with the DLC set up it
+   sits under **Options**; there the title's Achievements button is left out, Achievements stays in Options):
    - **Split screen (one PC):** pick the layout and player 2's controller, then **Add player 2**. Done.
    - **Online, hosting:** Mode **Host**, your name, **Start**. The game opens UDP port 47000 on your router by itself
      when the router allows it, and shows the **address** and **room code** to send your friends. If Windows asks
@@ -136,8 +136,14 @@ Each player plays their own copy of the game; the mod keeps the important parts 
 - **Live world in menus** (Options > Co-op > **Rules** tab, host's choice for everyone, **Off** by default): **On**, your
   game keeps running while your pause menu, map or weapon wheel is open (the world keeps moving behind the pause menu
   and the weapon / rune wheel), so enemies keep moving and can hit you; if
-  an enemy hits you, the menu closes and you take the hit. **Hits in menus** (host's choice, **On** by default):
-  **Off**, nobody can be hurt while their menu is open. Other screens (saving, loading, item and story pop-ups) still pause.
+  an enemy hits you, the menu closes and you take the hit; for a moment after that, + / - / the D-pad don't reopen it
+  until you let go. The new-item pop-up (picture and text after picking up a new kind of item) also keeps the world
+  running; it waits for A as usual, and a hit closes it. **Hits in menus** (host's choice, **On** by default):
+  **Off**, nobody can be hurt while their menu is open. Other screens (saving, loading, story pop-ups) still pause.
+- **Host saves for everyone** (Options > Co-op > **Rules** tab, host's choice, **Off** by default; protocol 118):
+  **On**, only the host saves and loads. When the host saves, every player's game saves too; when the host loads a
+  save, everyone loads the save made at the same moment (a player who has none loads their newest). The others can't
+  save or load themselves while it is on. Everyone keeps their own save files.
 - **Extra enemies** (Options > Co-op > **Rules** tab, host's choice, **Off** by default, experimental): **1 / 2 / 3
   more** adds that many more Bokoblins, Moblins, Lizalfos, Chuchus or Keese next to each one near the players, with
   the same weapons, for harder fights with more players. Bosses and big enemies are not multiplied.

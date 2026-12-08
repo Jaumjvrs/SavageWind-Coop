@@ -1,5 +1,31 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.4 (2026-12-07)
+
+**Both players must update**: co-op protocol 119, so 0.5.4 does not play with 0.5.3 or older. With 0.5.1 or newer
+installed, the launcher offers this update by itself. The co-op files are not rebuilt this time.
+
+#### New
+- **Host saves for everyone (#85, idea by FairoxSama)**: a host option (Options > Co-op > Rules, Off by default).
+  When the host saves, every guest saves at the same moment; when the host loads a save, every guest loads the one
+  made at that moment. Guests can't save or load on their own while it is on. Each player keeps their own save files.
+- **New-item pop-up keeps the world running (#84, idea by FairoxSama)**: with Live world in menus on, the picture and
+  text after picking up a new kind of item no longer freeze the world; it still waits for A, and a hit closes it.
+- **Shrines and towers found are shared (#82, with Shared progression on)**: a shrine or tower one player finds now shows
+  on the other player's map too.
+- **Co-op button on the title screen with the DLC installed**: it sits under Options (the title's Achievements button
+  is left out then; Achievements stays in Options).
+
+#### Fixed
+- **The weapon wheel reopened right after a hit (#86)**: holding the D-pad when a hit closed the wheel opened it again
+  at once. After a hit, + / - / the D-pad now do nothing until you let go (and a moment has passed).
+- **Lightning on a sword lying on the ground was seen by one player only (#31)**: the sparks and the strike now show
+  for both players.
+- **Lightning striking a player's own sword or shield was seen only by that player (#31)**: the partner now sees the
+  bolt hit you too.
+- **Split screen side by side: item names floated out of their box for player 2**.
+- **A rare crash near Bokoblin camps**: the co-op could give an enemy its weapon while the game was still creating it.
+
 ## 0.5.3 (2026-12-07)
 
 Plays with 0.5.2, 0.5.1, 0.5.0 and 0.4.3 (same co-op protocol 117). With 0.5.1 or newer installed, the launcher offers

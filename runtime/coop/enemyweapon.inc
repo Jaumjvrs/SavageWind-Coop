@@ -51,6 +51,7 @@ static struct EwState {
     bool want_set[EW_SLOTS];         // ... something received not applied yet
     uint64_t next_ns[EW_SLOTS];      // ... no new step before this
     int tries[EW_SLOTS];
+    uint64_t wait_actor;             // (CAMPCRASH) the actor last logged as not ready yet (told once per copy)
 } ew[ENEMY_TABLE];
 static struct { uint32_t hash; uint8_t slot; char name[32]; } ew_pending[32];  // (received before it was attached)
 static uint64_t ew_mem;  // guest memory for the weapon's name (reset on reboot)
@@ -89,9 +90,37 @@ static void ew_delete(Cpu *c, uint64_t w) {
     guest_call(c, A_DELETE_ACTOR);
     *c = saved;
 }
+// (CAMPCRASH, 2026-12-07) Two host crashes at a Bokoblin camp, each right after "attached: life 1/1" of an enemy a
+// weapon was waiting for: the equip call (0x700057d864) ran on an enemy still in the game's dormant first step. Read
+// 0xa8: equip -> vtable 0x310 component -> 0x700122387c -> 0x7001534100 reads *(*(actor+0x570)+0xa8) with
+// actor+0x570 = 0; read 0xc: equip reads its list entry *(actor+0xc40)+slot*0x10 with the list not made yet. So a
+// weapon is given only to an enemy that is alive, set up (life > 1 or a body) and has both pointers.
+// SAVAGEWIND_COOP_EWREADY=0: no check (the old way; for reproducing the crash).
+static bool ewready_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_EWREADY", &c);
+}
+static const char *ew_not_ready(uint64_t a) {  // (NULL: ready)
+    uint64_t prm = LD64(a + 0x570), list = LD64(a + EW_LIST);
+    uint32_t n = LD32(a + EW_LIST_N);
+    return LD8(a + PROC_STATE) == 3 ? "being deleted" : !enemy_set_up(a) ? "not set up (dormant)"
+           : !in_guest(prm) ? "no params (+0x570)" : !in_guest(list) || !n || n > 16 ? "no equipment list" : NULL;
+}
+// (dev) `coop ewdormant <weapon>`: give that weapon (slot 0) to the next enemy seen not set up yet (dev test;
+// with SAVAGEWIND_COOP_EWREADY=0 it shows the old crash, else it is refused).
+static char ew_dormant_dev[32];
+static volatile int ew_dormant_pending;
+static bool ew_ready(uint64_t a, char *why, size_t cap) {
+    const char *r = ewready_on() ? ew_not_ready(a) : NULL;
+    if (why) snprintf(why, cap, "%s", r ? r : "");
+    return !r;
+}
 // Give enemy a weapon by name in slot k, as its map equipment is given. false: not given.
 static bool ew_give(Cpu *c, uint64_t a, int k, const char *name) {
     uint64_t vt = LD64(a), heap = LD64(LD64(LD64(A_HEAPS_SLOT)) + 0x28);
+    const char *nr = ew_not_ready(a);  // (CAMPCRASH)
+    if (nr && ewready_on()) return false;
+    if (nr) LOG("[coop] weaponsync: EWREADY off: %llx not ready (%s), given anyway\n", (unsigned long long)a, nr);
     if (LD32(A_CREATE_WEAPON) != 0xd10543ffu || LD32(A_EQUIP_WEAPON) != 0xa9bc7bfdu) return false;  // (not 1.9.0)
     if (vt < 0x7001000000ull || vt >= 0x7003000000ull || LD64(vt + EW_VT_EQUIP) != A_EQUIP_WEAPON || !heap) return false;
     if (!ew_mem) ew_mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
@@ -232,6 +261,27 @@ static void enemyweapon_frame(Cpu *c) {
         if (!e->actor || e->animal || e->last <= 0) continue;
         if (e->spawned && !(extraweapon_on() && extraenemy_kind(e->name))) continue;
         struct EwState *s = ew_of(i);
+        if (ew_dormant_pending && enemy_alive(e) && !enemy_set_up(e->actor)) {  // (dev: coop ewdormant)
+            ew_dormant_pending = 0;
+            LOG("[coop] weaponsync: dev: giving %s to %s %u (%llx) not set up: life %d, +0x570 %llx, list %llx n %u\n",
+                ew_dormant_dev, e->name, e->hash, (unsigned long long)e->actor, (int)LD32(e->actor + ENEMY_LIFE),
+                (unsigned long long)LD64(e->actor + 0x570), (unsigned long long)LD64(e->actor + EW_LIST),
+                LD32(e->actor + EW_LIST_N));
+            bool ok = ew_give(c, e->actor, 0, ew_dormant_dev);
+            LOG("[coop] weaponsync: dev: %s\n", ok ? "given (no crash)" : "refused");
+        }
+        char why[40];
+        if (!enemy_alive(e) || !ew_ready(e->actor, why, sizeof why)) {  // (CAMPCRASH: waits; received weapons kept)
+            if (s->wait_actor != e->actor)
+                LOG("[coop] weaponsync: %s %u not ready here yet (%s): waits\n", e->name, e->hash,
+                    enemy_alive(e) ? why : "gone");
+            s->wait_actor = e->actor;
+            continue;
+        }
+        if (s->wait_actor == e->actor) {
+            LOG("[coop] weaponsync: %s %u ready now\n", e->name, e->hash);
+            s->wait_actor = 0;
+        }
         for (int k = 0; k < 32; k++)
             if (ew_pending[k].hash == e->hash) {
                 ew_take(i, ew_pending[k].slot, ew_pending[k].name);

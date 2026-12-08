@@ -115,6 +115,7 @@ static void lightning_element(Cpu *c, GuestFn original, bool shock) {
 static void lightning_shock_create(Cpu *c) { lightning_element(c, lightning_shock_orig, true); }
 static void lightning_fire_create(Cpu *c) { lightning_element(c, lightning_fire_orig, false); }
 
+static void swordbolt_hooks_init(void);  // (swordbolt.inc)
 static void lightning_hooks_init(void) {
     if (!env_on("SAVAGEWIND_COOP_LIGHTNING", &lightning_on_c)) return;
     lightning_shock_orig = dispatch_lookup(A_LIGHTNING_SHOCK_CREATE);
@@ -127,6 +128,7 @@ static void lightning_hooks_init(void) {
     }
     hle_override(A_LIGHTNING_SHOCK_CREATE, lightning_shock_create, "coop lightning shockwave");
     hle_override(A_LIGHTNING_FIRE_CREATE, lightning_fire_create, "coop lightning fire");
+    swordbolt_hooks_init();
 }
 
 static bool lightning_near(const float a[3], const float b[3]) {

@@ -219,6 +219,7 @@ static void critter_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CRITT
 static void fire_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_FIRE 27: fire.inc)
 static void grassfire_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_GRASSFIRE 28: grassfire.inc)
 static void lightning_ev(Cpu *c, const uint8_t *data, int len);  // weather.inc
+static void swordbolt_ev(const uint8_t *data, int len);  // (COOP_EV_DROPBOLT 49: swordbolt.inc)
 static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29: water.inc)
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
@@ -227,10 +228,12 @@ static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (10
 static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GONE 46: gone.inc)
 static void gone_quiet(const char *flag);  // (gone.inc: a flag set here for the partner is not sent back)
 static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
+static void hostsave_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_HOSTSAVE 48: hostsave.inc)
 static bool downed_active(void);
 static bool downed_is_alive(void);
 static int respawn_mode(void);
 static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
+static void sinv_loc_peer(const char *flag);  // (SHARELOC: sharedinv.inc)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
 static void sharedinv_note_applied(const char *name, int32_t delta);
@@ -692,6 +695,12 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             peer_world_taken = false;
             return;
         }
+        // (SHARELOC, sharedinv.inc) a shrine / tower the partner found: its map marker (an s32 counter, not a bool)
+        if (!strncmp(w.flag, "Location_Dungeon", 16) || !strncmp(w.flag, "Location_MapTower", 17)) {
+            peer_world_taken = false;
+            sinv_loc_peer(w.flag);
+            return;
+        }
         // (FARDEATH, enemies_frame.inc) an enemy that died in the partner's game: its flag here at any distance, so
         // it is not placed again until the blood moon. One loaded here right now is left to the enemy sync.
         if (!strncmp(w.flag, "MainField_Enemy_", 16)) {
@@ -738,7 +747,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         float dist_check = (!w.hashid && fabsf(dy) < 120.0f) ? d_xz : d;
         bool global_prog = shared_prog_on() &&
                            (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
-                            !strncmp(w.flag, "MapTower_", 9) || !strncmp(w.flag, "Location_MapTower", 17) ||
+                            !strncmp(w.flag, "MapTower_", 9) ||
                             !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag));
         bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
         // (2026-12-05, GitHub #38: a partner did not get a Korok found together) Korok puzzles are spread out (balloons,
@@ -911,6 +920,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         grassfire_ev(c, data, len);
     } else if (type == COOP_EV_LIGHTNING) {
         lightning_ev(c, data, len);
+    } else if (type == COOP_EV_DROPBOLT) {  // (swordbolt.inc: the host's storm warns / strikes a shared drop)
+        swordbolt_ev(data, len);
     } else if (type == COOP_EV_WATERPUZ) {  // (water.inc: shrine water wheels, water levels, timed switches)
         waterpuz_ev(data, len);
     } else if (type == COOP_EV_BEAM) {  // (beams.inc: a Guardian's laser / beam there)
@@ -1000,6 +1011,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_ENEMY_WEAPON) {
         enemyweapon_event(data, len);
+        return;
+    }
+    if (type == COOP_EV_HOSTSAVE) {
+        hostsave_ev(data, len, origin);
         return;
     }
     if (type == COOP_EV_BULLET) {

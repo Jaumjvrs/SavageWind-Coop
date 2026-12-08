@@ -281,7 +281,8 @@ static bool extraweapon_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_EXTRAWEAPON", &c);
 }
-static struct { uint64_t extra, src; uint64_t at_ns; } xw_pend[24];
+static struct { uint64_t extra, src; uint64_t at_ns; int waits; } xw_pend[24];
+static bool ew_ready(uint64_t a, char *why, size_t cap);
 static void extraweapon_frame(Cpu *c, uint64_t now) {
     for (int i = 0; i < 24; i++) {
         if (!xw_pend[i].extra || now < xw_pend[i].at_ns) continue;
@@ -293,6 +294,10 @@ static void extraweapon_frame(Cpu *c, uint64_t now) {
             if (enemies[j].actor == x && enemy_alive(&enemies[j])) x_ok = true;
         }
         if (!src_ok || !x_ok) continue;
+        if (!ew_ready(x, NULL, 0) && xw_pend[i].waits < 10) {  // (CAMPCRASH: not set up yet: again in 0.5 s, 5 s at most)
+            xw_pend[i].extra = x, xw_pend[i].at_ns = now + 500000000ull, xw_pend[i].waits++;
+            continue;
+        }
         for (int k = 0; k < 2; k++) {
             char w[32], have[32];
             if (!ew_weapon(src, k, w, sizeof w) || ew_weapon(x, k, have, sizeof have)) continue;
@@ -330,7 +335,7 @@ static void extraenemies_frame(Cpu *c, uint64_t now) {
             if (!x) continue;
             made++;
             for (int q = 0; q < 24; q++)
-                if (!xw_pend[q].extra) { xw_pend[q].extra = x, xw_pend[q].src = e->actor, xw_pend[q].at_ns = now + 500000000ull; break; }
+                if (!xw_pend[q].extra) { xw_pend[q].extra = x, xw_pend[q].src = e->actor, xw_pend[q].at_ns = now + 500000000ull, xw_pend[q].waits = 0; break; }
         }
         if (made) e->extra_for = e->actor;
         else next_ns = now + 5000000000ull;  // (refused: try again later)

@@ -1200,18 +1200,23 @@ static void text_sheets_scan(void) {
 // sets the texts of the seven it knows only. The game makes its button like the others' (runtime/ui/game_options.mm
 // puts it above Options and has it open the Achievements page). ach: its text (UTF-16), NULL or SAVAGEWIND_NO_TITLE_ACH:
 // none.
+// (coop-menu) With the downloadable content installed its button takes back the slot the Co-op button has without it, so a
+// ninth part, Pa_SaveFile_07 (a copy of Pa_SaveFile_05 too), reads Co-op (game_options.mm title_ach_button puts it under
+// Options and has it open the co-op page). Only with add-on content set up and the co-op menu on (SAVAGEWIND_COOP_MENU).
 #define TITLE_FOOTER_UP 20.0f  // (the footer's line height: the version line's own step in Title_00_VerType)
 #define TITLE_ACH_PART "Pa_SaveFile_06"
+#define TITLE_COOP_PART "Pa_SaveFile_07"
 
-// The Achievements part: a copy of Pa_SaveFile_05's prt1 section s (sz bytes) at c, its texts ach (an UTF-16 units).
-// False if the part isn't as expected (c is left to be written over).
-static bool title_ach_part(const uint8_t *s, uint32_t sz, uint8_t *c, const uint16_t *ach, int an) {
+// An added part (Achievements, Co-op): a copy of Pa_SaveFile_05's prt1 section s (sz bytes) at c named part, dy lower,
+// its texts ach (an UTF-16 units). False if the part isn't as expected (c is left to be written over).
+static bool title_ach_part(const uint8_t *s, uint32_t sz, uint8_t *c, const char *part, float dy, const uint16_t *ach,
+                           int an) {
     memcpy(c, s, sz);
     memset(c + 0xC, 0, 24);
-    memcpy(c + 0xC, TITLE_ACH_PART, sizeof TITLE_ACH_PART - 1);
+    memcpy(c + 0xC, part, strlen(part));
     float y;
     memcpy(&y, c + 0x30, 4);
-    y -= 40;
+    y -= dy;
     memcpy(c + 0x30, &y, 4);
     int added = 0;  // (its text boxes: property overrides, txt1 sections in the part, each with its text at [+0x64], a
                     //  buffer of [+0x54] bytes, [+0x56] in use)
@@ -1234,15 +1239,15 @@ static bool title_ach_part(const uint8_t *s, uint32_t sz, uint8_t *c, const uint
 }
 
 static size_t title_flyt(const uint8_t *b, size_t n, uint8_t *out, size_t cap, const char *text, const uint16_t *ach,
-                         int an, bool *ach_added) {
+                         int an, bool *ach_added, const uint16_t *coop, int cn, bool *coop_added) {
     if (n < 0x14 || memcmp(b, "FLYT", 4) || b[4] != 0xFF || b[5] != 0xFE) return 0;
     uint16_t hs, ns;
     memcpy(&hs, b + 6, 2), memcpy(&ns, b + 0x10, 2);
     const uint8_t *tmpl = NULL;
     size_t at = hs, o = hs;
     bool after_tw = false, inserted = false;
-    int added = 1;  // (sections: the mods line, and the Achievements part)
-    *ach_added = false;
+    int added = 1;  // (sections: the mods line, and the Achievements and Co-op parts)
+    *ach_added = *coop_added = false;
     memcpy(out, b, hs);
     for (int i = 0; i < ns; i++) {
         uint32_t sz;
@@ -1270,11 +1275,19 @@ static size_t title_flyt(const uint8_t *b, size_t n, uint8_t *out, size_t cap, c
             inserted = true;
         }
         memcpy(out + at, s, sz);
-        if (ach && !*ach_added && !memcmp(s, "prt1", 4) && sz >= 0x2c0 && !strncmp((const char *)s + 0xC, "Pa_SaveFile_05", 24) &&
-            at + 2 * (size_t)sz + 0x100 <= cap && title_ach_part(s, sz, out + at + sz, ach, an)) {
-            at += sz;
+        bool part05 = !memcmp(s, "prt1", 4) && sz >= 0x2c0 && !strncmp((const char *)s + 0xC, "Pa_SaveFile_05", 24);
+        size_t next = at + sz;  // (where an added part goes)
+        if (ach && part05 && !*ach_added && next + 2 * (size_t)sz + 0x100 <= cap &&
+            title_ach_part(s, sz, out + next, TITLE_ACH_PART, 40, ach, an)) {
+            next += sz;
             *ach_added = true, added++;
         }
+        if (coop && part05 && !*coop_added && next + 2 * (size_t)sz + 0x100 <= cap &&
+            title_ach_part(s, sz, out + next, TITLE_COOP_PART, 80, coop, cn)) {
+            next += sz;
+            *coop_added = true, added++;
+        }
+        at = next - sz;  // (the section itself is counted below)
         if (!memcmp(s, "txt1", 4) && sz >= 0xA8) {
             char name[25] = {0};
             memcpy(name, s + 0xC, 24);
@@ -1310,6 +1323,18 @@ static bool title_flan(uint8_t *b, size_t n) {  // the version line's two places
     return true;
 }
 
+static int title_utf16(const char *utf8, uint16_t *out, int max) {  // (UTF-8 to UTF-16: the Basic Multilingual Plane)
+    int n = 0;
+    for (const unsigned char *q = (const unsigned char *)utf8; *q && n < max;) {
+        uint32_t ch = *q++;
+        int more = ch >= 0xE0 ? 2 : ch >= 0xC0 ? 1 : 0;
+        if (more) ch &= more == 2 ? 0x0F : 0x1F;
+        for (; more && (*q & 0xC0) == 0x80; more--) ch = ch << 6 | (*q++ & 0x3F);
+        out[n++] = (uint16_t)ch;
+    }
+    return n;
+}
+
 static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     static const char pack_path[] = "Pack/Title.pack";
     int k = 0;
@@ -1322,19 +1347,23 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     }
     char text[48];
     snprintf(text, sizeof text, "Mods installed %d", mods_session_mod_count());
-    uint16_t ach[16];
-    int ach_n = 0;
-    if (!getenv("SAVAGEWIND_NO_TITLE_ACH")) {  // (UTF-8 to UTF-16: the Basic Multilingual Plane)
-        extern const char *rt_tr(const char *en);  // (runtime/ui/game_options.mm)
-        for (const unsigned char *q = (const unsigned char *)rt_tr("Achievements"); *q && ach_n < 16;) {
-            uint32_t ch = *q++;
-            int more = ch >= 0xE0 ? 2 : ch >= 0xC0 ? 1 : 0;
-            if (more) ch &= more == 2 ? 0x0F : 0x1F;
-            for (; more && (*q & 0xC0) == 0x80; more--) ch = ch << 6 | (*q++ & 0x3F);
-            ach[ach_n++] = (uint16_t)ch;
-        }
-    }
-    bool ach_added = false;
+    extern const char *rt_tr(const char *en);  // (runtime/ui/game_options.mm)
+    extern bool coop_menu_on(void);            // (runtime/coop_net.c)
+    uint16_t ach[16], coop[16];
+    int ach_n = 0, coop_n = 0;
+    // (coop-menu) the Co-op part: with add-on content set up (the game mounts it on the title screen) and the co-op menu on
+    bool dlc = false;
+    for (int i = 1; i <= AOC_MAX && !dlc; i++) dlc = fs_aoc_present(i);
+    if (dlc && coop_menu_on()) coop_n = title_utf16(rt_tr("Co-op"), coop, 16);
+    // (LOADCRASH, 2026-12-07) At most ONE added part: with both (nine button parts) the title screen made by "Go to the
+    // title screen" (pause > System) corrupts memory, and the next load crashes tearing the title screen down
+    // (c0000005 reading 0x41d00000, guest frames 7000027234 .. 7000e833bc 7000e670dc).
+    // Reproduced every time with both parts, never with one (Achievements only or Co-op only; no co-op connection
+    // needed). So with the Co-op part, Achievements stays in Options only. SAVAGEWIND_TITLE_BOTH=1: both parts (tests).
+    const char *both = getenv("SAVAGEWIND_TITLE_BOTH");
+    if (!getenv("SAVAGEWIND_NO_TITLE_ACH") && (!coop_n || (both && atoi(both) != 0)))
+        ach_n = title_utf16(rt_tr("Achievements"), ach, 16);
+    bool ach_added = false, coop_added = false;
     size_t pn = R->rom_files[k].size, an = 0, zn = 0, nn = 0;
     uint8_t *pack = malloc(pn), *arc = NULL, *arc2 = NULL, *z2 = NULL;
     uint32_t pdoff, ps, pe, adoff, ls, le, ms, me;
@@ -1350,11 +1379,12 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     if (node < 0 || !arc) why = "no Layout/Title.sblarc";
     else if (li < 0 || mi < 0) why = "its layout or animation not found";
     if (!why) {
-        size_t cap = an + 0x80 + 2 * (le - ls) + 0x400;  // (the archive, then the layout again with the new panes)
+        size_t cap = an + 0x80 + 3 * (le - ls) + 0x400;  // (the archive, then the layout again with the new panes)
         arc2 = calloc(1, cap);
         memcpy(arc2, arc, an);
         nn = (an + 0x7F) & ~(size_t)0x7F;  // (the new layout at the end, as the archive aligns its files)
-        size_t ln = title_flyt(arc + adoff + ls, le - ls, arc2 + nn, cap - nn, text, ach_n ? ach : NULL, ach_n, &ach_added);
+        size_t ln = title_flyt(arc + adoff + ls, le - ls, arc2 + nn, cap - nn, text, ach_n ? ach : NULL, ach_n, &ach_added,
+                               coop_n ? coop : NULL, coop_n, &coop_added);
         if (!ln) why = "the layout isn't as expected";
         else if (!title_flan(arc2 + adoff + ms, me - ms)) why = "the animation isn't as expected";
         else {
@@ -1399,8 +1429,11 @@ static void title_footer_patch(const uint8_t *fmeta, uint64_t foff, uint64_t fsz
     R->ov_end = (R->ov_end + size + 0xF) & ~0xFull;
     R->grown = realloc(R->grown, sizeof *R->grown * (R->ngrown + 1));
     R->grown[R->ngrown++] = (GrownFile){"Layout/Title.blarc", nn - an};
-    LOG("[fs] title footer: \"%s\" under the DLC line%s (archive %zu -> %zu bytes)\n", text,
+    extern void rt_title_coop_part(bool added);  // (runtime/ui/game_options.mm)
+    rt_title_coop_part(coop_added);
+    LOG("[fs] title footer: \"%s\" under the DLC line%s%s (archive %zu -> %zu bytes)\n", text,
         ach_added ? ", Achievements button (" TITLE_ACH_PART ")" : ach_n ? ", no Achievements button (Pa_SaveFile_05 not as expected)" : "",
+        coop_added ? ", Co-op button (" TITLE_COOP_PART ")" : coop_n ? ", no Co-op button (Pa_SaveFile_05 not as expected)" : "",
         an, nn);
 }
 

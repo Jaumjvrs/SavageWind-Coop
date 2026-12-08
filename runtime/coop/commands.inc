@@ -247,6 +247,21 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         }
         return;
     }
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "ltgt")) {  // (dev, SWORDBOLT) lightning targets; aim at an actor
+        ltgt_dev.actor = argc == 3 ? strtoull(argv[2], NULL, 16) : 0;
+        ltgt_dev.pending = 1;
+        control_field_str(r, "state", "queued");
+        return;
+    }
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "ltbit")) {  // (dev, SWORDBOLT) flags on an actor's target
+        ltbit_dev.actor = strtoull(argv[2], NULL, 16);
+        ltbit_dev.bits = (uint32_t)strtoul(argv[3], NULL, 16);
+        ltbit_dev.warn = argc == 6 ? (uint32_t)strtoul(argv[5], NULL, 16) : 0x3f000000u;
+        ltbit_dev.frames = atoi(argv[4]);
+        ltbit_dev.pending = 1;
+        control_field_str(r, "state", "queued");
+        return;
+    }
     if (argc == 5 && !strcmp(argv[1], "lightning")) {
         if (!coop_net_on() || !lightning_shock_orig) {  // (GUESTBOLT: a guest too)
             control_fail(r, "Native co-op lightning is unavailable or co-op is off");
@@ -695,6 +710,12 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] inject ...)");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "ewdormant") && !strncmp(argv[2], "Weapon_", 7) && strlen(argv[2]) < 32) {
+        snprintf(ew_dormant_dev, sizeof ew_dormant_dev, "%s", argv[2]);  // (dev, CAMPCRASH; enemyweapon.inc)
+        ew_dormant_pending = 1;
+        control_field_str(r, "state", "queued (see the log: [coop] weaponsync: dev ...)");
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "kill")) {  // (dev, 2026-12-01) coop kill <actor hex>: set its life to 0
         kill_dev.actor = strtoull(argv[2], NULL, 16);
         control_field_str(r, "state", "queued (see the log: [coop] kill ...)");
@@ -988,6 +1009,21 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 3 && !strcmp(argv[1], "critterkill")) {  // coop critterkill <actor hex> (dev): delete it here
         critter_kill_dev = strtoull(argv[2], NULL, 16);
         control_field_str(r, "state", "queued (see the log: [coop] critters ...)");
+        return;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "hostsave")) {  // coop hostsave [0|1]: the host's "Host saves for everyone" + state (dev, tests)
+        hostsave_cmd(argc, argv, r);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "sv")) {  // coop sv watch 0|1 | save | auto | load <slot> [flag] (dev, RE)
+        if (!strcmp(argv[2], "watch")) sv_dev.watch = argc > 3 ? atoi(argv[3]) : 1;
+        else {
+            sv_dev.op = !strcmp(argv[2], "save") ? 1 : !strcmp(argv[2], "auto") ? 2 : !strcmp(argv[2], "load") ? 3 : 0;
+            sv_dev.slot = argc > 3 ? atoi(argv[3]) : -1;
+            sv_dev.flag = argc > 4 ? atoi(argv[4]) : 1;
+            if (sv_dev.op) sv_dev.pending = 1;
+        }
+        control_field_str(r, "state", "queued (see the log: [coop] sv ...)");
         return;
     }
     if (argc == 3 && !strcmp(argv[1], "bodyfind")) {  // coop bodyfind <actor hex> (dev, RE): rigid bodies to the log

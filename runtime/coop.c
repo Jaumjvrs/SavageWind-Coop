@@ -628,6 +628,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 
 #include "coop/beast.inc"  // (2026-11-12) Divine Beasts: terminal count, s32 game flags
 #include "coop/weather.inc"  // host weather and midnight events
+#include "coop/swordbolt.inc"  // (SWORDBOLT, #31) lightning on a metal item lying on the ground, in both games
 
 #include "coop/gyro.inc"  // (2026-11-14) motion-control shrine platforms
 
@@ -651,6 +652,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 
 #include "coop/doors.inc"  // (2026-11-21) house doors the other player opens open here too
 #include "coop/multi.inc"  // (coop-multi) one avatar per extra player (n4: after objects.inc, its bodies are swapped too)
+#include "coop/avatarbolt.inc"  // (AVATARBOLT, #31) a storm strike on our own Link's gear is shared (after multi.inc: dev log)
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
 #include "coop/outline.inc"  // (2026-12-01, issue #19) outline on the other players: capsules for the renderer's post pass
 #include "coop/mapmark.inc"  // (coop-mapmark, protocol 95) partner arrows on the map, shared map markers
@@ -677,6 +679,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/enemyloot.inc"  // (ENEMYLOOT) one set of enemy loot: the side that runs the enemy shares it
 #include "coop/gone.inc"  // (116, GONE) what one player destroys is gone in the other game too
 #include "coop/enemyweapon.inc"  // (116, WEAPONSYNC) an enemy's weapons, the same in every game
+#include "coop/hostsave.inc"  // (118, HOSTSAVE) "Host saves for everyone": the guests save / load along with the host
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
@@ -695,6 +698,7 @@ void rt_coop_game_frame(void) {
     bool active = gc && coop_net_on() && code_matches();
     liveworld_frame(gc);  // (LIVEWORLD: the world keeps running in menus, co-op, setting)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
+    if (!active) hostsave_idle(gc);  // (118, HOSTSAVE: a SaveProhibition we set is cleared when co-op stops)
     {
         float lpos[3] = {0}, cam_r[3] = {1, 0, 0};
         bool inw = active && local_in_world() && player_pos(lpos);
@@ -777,6 +781,11 @@ void rt_coop_game_frame(void) {
         enemyweapon_frame(gc);  // (107) what each enemy holds, sent / given to the copies
         stasisfoe_frame(gc);
         drops_frame(gc);  // (before world_frame: its pouch diff asks drops_owns_gain)
+        swordbolt_frame(gc);  // (119, SWORDBOLT: after drops_frame) the host's storm on shared drops in every game
+        avatarbolt_frame(gc);  // (AVATARBOLT, #31) a strike on our own Link's gear sent; BOLTWATCH dev log
+        chmwatch_frame();  // (dev, SWORDBOLT)
+        ltgt_frame(gc);  // (dev, SWORDBOLT)
+        ltbit_frame();  // (dev, SWORDBOLT)
         arrows_frame(gc);
         shots_frame(gc);
         shots_view(gc);  // (protocol 52) the other game's enemy shots shown here
@@ -806,6 +815,7 @@ void rt_coop_game_frame(void) {
         party_frame(gc);  // (114, PARTYHUD, issue #42)
         korok_dev_frame(gc);
         bodyfind_frame();
+        hostsave_frame(gc);  // (118, HOSTSAVE; also the `coop sv` dev probe)
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)
         objects_frame(gc);
         rails_frame(gc);

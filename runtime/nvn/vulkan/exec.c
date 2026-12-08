@@ -5408,7 +5408,9 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
     // A world label's text (wide view, MainScreen3D_00) whose projection is already the window's (a game started on the
     // wider window: split screen's player 2, #31): its place is still the 16:9 layout's, as its plate's (world_pos below
     // moves the plate's out by shape). The text kept it and stayed nearer the middle, out of its plate. Out by shape too.
-    bool text_wide3d = world_3d && shape > 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
+    // The same on a taller window (side-by-side split screen's player 2, each half taller than 16:9): world_pos moves
+    // the plate's place out by 1/shape in y; the text stayed nearer the middle row, above or below its plate.
+    bool text_wide3d = world_3d && shape != 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
         !g[1] && !g[2] && !g[4] && !g[6] && !g[8] && !g[9] && !g[12] && !g[13] &&
         fabsf(-g[5] / g[0] - 16.0f / 9.0f * shape) < 0.002f * shape;
     if (text_wide3d || (shape >= 1 && size == 128 && g[0] > 0 && g[5] < 0 && g[14] == -1 && g[15] > 0 &&
@@ -5416,7 +5418,8 @@ static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out)
         fabsf(-g[5] / g[0] - 16.0f / 9.0f) < 0.002f)) {
         float text_matrix[32];
         memcpy(text_matrix, g, sizeof text_matrix);
-        if (text_wide3d) text_matrix[3] *= shape;
+        if (text_wide3d && shape > 1) text_matrix[3] *= shape;
+        else if (text_wide3d) text_matrix[7] /= shape;
         else for (int k = 0; k < (world_3d ? 3 : 4); k++) text_matrix[k] /= shape;
         drw.hud_cut = menu_cut;
         float lx, ly;

@@ -15,6 +15,17 @@
 static struct { bool on, woke; uint64_t since_ns, end_ns; } rguard;
 static void enemies_save_loaded(void);  // (enemies.inc, #80 SAVELOADHP)
 static bool reload_guard(void) { return rguard.on; }
+// (118, HOSTSAVE) a load our code asks for (hostsave.inc: the host loads, so we load too; `coop sv load`) runs no
+// Demo025_2: the guard is switched on here as that event would.
+static void reload_guard_start(const char *why) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_RELOADGUARD", &on_c)) return;
+    if (!rguard.on) {
+        LOG("[coop] reload: a save is loading (%s): nothing of the teardown is sent\n", why);
+        enemies_save_loaded();
+    }
+    rguard.on = true, rguard.woke = false, rguard.since_ns = plat_now_ns(), rguard.end_ns = 0;
+}
 static void reload_guard_frame(uint64_t now) {
     static int on_c = -1;
     if (!env_on("SAVAGEWIND_COOP_RELOADGUARD", &on_c)) return;

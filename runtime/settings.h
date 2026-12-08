@@ -339,6 +339,7 @@ typedef struct {
     int coop_tpbuddy;    // (2026-12-01, issue #21) "Teleport to partner" (menu button + the full map; the L3+R3 chord was removed: Savage Wind's free camera uses it) allowed: 1 (default), 0 off
     int coop_extra_enemies;  // (2026-12-06, GitHub #54 idea) host: extra copies of each common enemy near the host (0 off, 1-3; coop/enemies_frame.inc EXTRAENEMIES)
     int coop_lwhits;     // (2026-12-05) with Live world in menus: an enemy's hit closes the menu and is taken. 1 on (default), 0 off: no damage in menus (host's choice)
+    int coop_hostsave;   // (2026-12-07, HOSTSAVE, #80 idea) "Host saves for everyone": only the host saves and loads; the other players' games save / load along with it. 0 off (default), 1 on (host's choice)
     int coop_liveworld;  // (2026-12-05, #70/#63/#41) "Live world in menus": the world keeps running while the pause menu, map or weapon wheel is open (co-op only). 0 off (default), 1 on
     int coop_outline;    // (2026-12-01, issue #19) outline on the other players: 0 Off (default), 1 When hidden, 2 Always
     int coop_outline_width; // outline thickness: 0 Thin, 1 Normal (default), 2 Thick, 3 Extra thick

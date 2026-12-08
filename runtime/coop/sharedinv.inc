@@ -22,7 +22,7 @@
 
 #define SINV_SETTLE_NS 250000000ull
 #define SINV_Q_MAX 256
-#define SINV_PROG_FLAGS_MAX 320
+#define SINV_PROG_FLAGS_MAX 480  // (2026-12-07: + shrine and tower map markers, SHARELOC)
 #define SINV_PACE_NS 50000000ull
 #define SINV_PACE_BATCH 4
 #define SINV_SNAP_COOLDOWN_NS 5000000000ull
@@ -963,6 +963,83 @@ static void sinv_start_inv_snapshot(uint64_t now, bool req_peer) {
     LOG("[coop] sharedinv: queued inventory reconciliation snapshot (%d kinds)\n", n);
 }
 
+// (SHARELOC, 2026-12-07, GitHub #82: "do the shrines appear on the other player's map?") A shrine's or tower's map
+// marker shows once its s32 flag Location_DungeonNNN / Location_MapTowerNN (the map's LocationMarker SaveFlag; the
+// game counts how often the place name was shown, 0 = never found) is above 0. The world flag share only diffs bool
+// flags, so these were never shared (the old Location_MapTower entries read them as bools: never set). With Shared
+// progression, a place found here goes to the partner (EV_WORLD with its name, no protocol change; older versions
+// ignore it), who raises a 0 to 1; the progression reconciliation sends every found one. SAVAGEWIND_COOP_SHARELOC=0: off.
+#define SINV_LOC_N (136 + 15)
+static bool sinv_loc_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_SHARELOC", &on);
+}
+static bool sinv_loc_name(int i, char *out, size_t n) {
+    if (i < 0 || i >= SINV_LOC_N) return false;
+    if (i < 136) snprintf(out, n, "Location_Dungeon%03d", i);
+    else snprintf(out, n, "Location_MapTower%02d", i - 136 + 1);
+    return true;
+}
+// The index of a received name, or -1 (exact "Location_DungeonNNN" 000..135 / "Location_MapTowerNN" 01..15).
+static int sinv_loc_index(const char *f) {
+    const char *p;
+    int digits, base, lo, hi;
+    if (!strncmp(f, "Location_Dungeon", 16)) p = f + 16, digits = 3, base = 0, lo = 0, hi = 135;
+    else if (!strncmp(f, "Location_MapTower", 17)) p = f + 17, digits = 2, base = 136 - 1, lo = 1, hi = 15;
+    else return -1;
+    int v = 0;
+    for (int k = 0; k < digits; k++) {
+        if (p[k] < '0' || p[k] > '9') return -1;
+        v = v * 10 + (p[k] - '0');
+    }
+    if (p[digits] || v < lo || v > hi) return -1;
+    return base + v;
+}
+static struct {
+    uint8_t known[SINV_LOC_N];  // found here (seen above 0, or raised for the partner)
+    uint8_t want[SINV_LOC_N];   // the partner found it: raise ours when our world is loaded
+    int scan, rounds;
+} sloc;
+
+// A partner's found place (world_event, gate.inc). Applied by sinv_loc_frame.
+static void sinv_loc_peer(const char *flag) {
+    int i = sinv_loc_index(flag);
+    if (i < 0 || !shared_prog_on() || !sinv_loc_on()) return;
+    sloc.want[i] = 1;
+}
+
+// Every frame in the world with Shared progression: apply the partner's places, then check 8 of ours for new ones.
+static void sinv_loc_frame(Cpu *c) {
+    if (!shared_prog_on() || !sinv_loc_on()) return;
+    char flag[40];
+    int32_t v = 0;
+    for (int i = 0; i < SINV_LOC_N; i++) {
+        if (!sloc.want[i]) continue;
+        sloc.want[i] = 0;
+        if (!sinv_loc_name(i, flag, sizeof flag) || !gdt_get_s32(flag, &v)) continue;
+        sloc.known[i] = 1;
+        if (v > 0) continue;
+        bool ok = gdt_set_s32(c, flag, 1);
+        LOG("[coop] sharedinv: %s found by the partner: on our map too%s\n", flag, ok ? "" : " (set refused)");
+    }
+    for (int k = 0; k < 8; k++) {
+        int i = sloc.scan;
+        sloc.scan = (sloc.scan + 1) % SINV_LOC_N;
+        if (!sloc.scan) sloc.rounds++;
+        if (sloc.known[i] || !sinv_loc_name(i, flag, sizeof flag) || !gdt_get_s32(flag, &v) || v <= 0) continue;
+        sloc.known[i] = 1;
+        if (sloc.rounds < 1) continue;  // (the first pass only learns what the save already had: the snapshot sends it)
+        EvWorld w = {0};
+        char area[96];
+        w.area = local_area(area, sizeof area);
+        player_pos(w.pos);
+        snprintf(w.flag, sizeof w.flag, "%s", flag);
+        bool sent = coop_net_send_event(EV_WORLD, &w, sizeof w);
+        if (!sent) sloc.known[i] = 0;  // (queue full: again next pass)
+        LOG("[coop] sharedinv: %s found here (%d)%s\n", flag, (int)v, sent ? ": sent to the partner" : "");
+    }
+}
+
 static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     sinv.send_prog_stats = true;
     sinv.prog_flag_n = 0;
@@ -979,10 +1056,12 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     for (int t = 1; t <= 15 && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; t++) {
         snprintf(flag, sizeof flag, "MapTower_%02d", t);
         if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
-        snprintf(flag, sizeof flag, "Location_MapTower%02d", t);
-        if (sinv.prog_flag_n < SINV_PROG_FLAGS_MAX && gdt_get_bool(flag) == 1)
-            snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
     }
+    // (SHARELOC) shrines and towers found here: their map markers (s32 "times seen" counters, sinv_loc_frame)
+    int32_t seen = 0;
+    for (int i = 0; i < SINV_LOC_N && sinv_loc_on() && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
+        if (sinv_loc_name(i, flag, sizeof flag) && gdt_get_s32(flag, &seen) && seen > 0)
+            snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
     static const char *const remains[] = {
         "Clear_RemainsWater", "Clear_RemainsFire", "Clear_RemainsWind", "Clear_RemainsElectric",
     };
@@ -1129,6 +1208,10 @@ static void sharedinv_frame(Cpu *c) {
         coop_net_set_liveworld(e && *e ? atoi(e) != 0 : g_settings.coop_liveworld != 0);
         coop_net_set_lwhits(g_settings.coop_lwhits != 0);
     }
+    {  // (118, HOSTSAVE) the host's "Host saves for everyone" (SAVAGEWIND_COOP_HOSTSAVE=0/1 overrides the setting)
+        const char *e = getenv("SAVAGEWIND_COOP_HOSTSAVE");
+        coop_net_set_hostsave(e && *e ? atoi(e) != 0 : g_settings.coop_hostsave != 0);
+    }
     sinv_dev_frame(c);
 
     uint64_t now = plat_now_ns();
@@ -1150,6 +1233,7 @@ static void sharedinv_frame(Cpu *c) {
         sinv_start_prog_snapshot(now, false);
     }
     sinv_pace_out(now);
+    sinv_loc_frame(c);  // (SHARELOC)
 
     static uint64_t next_ns;
     if (now < next_ns) return;
@@ -1417,6 +1501,7 @@ static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
         control_field_int(r, "player_damage", coop_net_player_damage());
         control_field_int(r, "liveworld", coop_net_liveworld());
         control_field_int(r, "lwhits", coop_net_lwhits());
+        control_field_int(r, "hostsave", coop_net_hostsave());  // (118)
         control_field_int(r, "arena", coop_net_arena());
         return;
     }

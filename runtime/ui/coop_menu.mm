@@ -55,9 +55,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_LIVEWORLD, R_LWHITS, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_LIVEWORLD, R_LWHITS, R_HOSTSAVE, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
     R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
@@ -205,6 +205,8 @@ const CoopMenuRow k_rows[] = {
      "Host: every player's game keeps running while their pause menu, map or weapon wheel is open: enemies keep moving and can hit them, so pausing is no escape in a fight. Off: menus freeze that player's world as usual."},
     {R_LWHITS, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Hits in menus",
      "Host: with Live world in menus on, an enemy's hit closes the player's menu and they take it. Off: nobody can be hurt while their menu is open."},
+    {R_HOSTSAVE, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Host saves for everyone",
+     "Host: only the host saves and loads. When the host saves, every player's game saves too; when the host loads a save, every player loads the save made at the same moment. The others can't save or load themselves."},
     {R_EXTRA, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
      "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
     {R_PVP, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
@@ -229,6 +231,8 @@ const CoopMenuRow k_rows[] = {
      "Host: every player's game keeps running while their pause menu, map or weapon wheel is open: enemies keep moving and can hit them, so pausing is no escape in a fight. Off: menus freeze that player's world as usual."},
     {R_LWHITS_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Hits in menus",
      "Host: with Live world in menus on, an enemy's hit closes the player's menu and they take it. Off: nobody can be hurt while their menu is open."},
+    {R_HOSTSAVE_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Host saves for everyone",
+     "Host: only the host saves and loads. When the host saves, every player's game saves too; when the host loads a save, every player loads the save made at the same moment. The others can't save or load themselves."},
     {R_EXTRA_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Extra enemies",
      "Host: Bokoblins, Moblins, Lizalfos, Chuchus and Keese near the host come with this many more of their kind, for a harder fight with more players. Experimental."},
     {R_PVP_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Player damage",
@@ -414,6 +418,7 @@ bool arrow_head_row(int id) { return id == R_ARROW_HEAD || id == R_ARROW_HEAD_L;
 bool tpbuddy_row(int id) { return id == R_TPBUDDY || id == R_TPBUDDY_L; }
 bool liveworld_row(int id) { return id == R_LIVEWORLD || id == R_LIVEWORLD_L; }
 bool lwhits_row(int id) { return id == R_LWHITS || id == R_LWHITS_L; }
+bool hostsave_row(int id) { return id == R_HOSTSAVE || id == R_HOSTSAVE_L; }
 bool extra_row(int id) { return id == R_EXTRA || id == R_EXTRA_L; }
 const char *const k_extra[4] = {"Off", "1 more", "2 more", "3 more"};
 const char *const k_outline[3] = {"Off", "When hidden", "Always"};
@@ -702,7 +707,7 @@ extern "C" int coop_menu_count(int id) {
     if (id == R_DISH_PICK) return g_ndishes > 0 ? g_ndishes : 1;
     if (id == R_SAVE && !g_saves.empty()) return (int)g_saves.size();
     if (id == R_TINT || id == R_TINT_L) return COOP_TINT_COUNT;
-    if (id == R_NAMES || id == R_NAMES_L || id == R_PARTY || id == R_PARTY_L || id == R_UPNP || tpbuddy_row(id) || liveworld_row(id) || lwhits_row(id)) return 2;
+    if (id == R_NAMES || id == R_NAMES_L || id == R_PARTY || id == R_PARTY_L || id == R_UPNP || tpbuddy_row(id) || liveworld_row(id) || lwhits_row(id) || hostsave_row(id)) return 2;
     if (id == R_MARKS || id == R_MARKS_L) return 3;
     if (ehp_row(id)) return EHP_COUNT;
     if (revive_row(id)) return COOP_REVIVE_MODES;
@@ -746,6 +751,10 @@ extern "C" int coop_menu_get(int id) {
     }
     if (liveworld_row(id)) {
         int v = ehp_guest() && coop_net_liveworld() >= 0 ? coop_net_liveworld() : (g_settings.coop_liveworld ? 1 : 0);
+        return v ? 1 : 0;
+    }
+    if (hostsave_row(id)) {
+        int v = ehp_guest() && coop_net_hostsave() >= 0 ? coop_net_hostsave() : (g_settings.coop_hostsave ? 1 : 0);
         return v ? 1 : 0;
     }
     if (id == R_UPNP) return g_settings.coop_upnp ? 1 : 0;
@@ -846,6 +855,7 @@ extern "C" void coop_menu_set(int id, int v) {
     if (tpbuddy_row(id)) g_settings.coop_tpbuddy = v ? 1 : 0;
     if (liveworld_row(id) && !ehp_guest()) g_settings.coop_liveworld = v ? 1 : 0, coop_net_set_liveworld(v != 0);
     if (lwhits_row(id) && !ehp_guest()) g_settings.coop_lwhits = v ? 1 : 0, coop_net_set_lwhits(v != 0);
+    if (hostsave_row(id) && !ehp_guest()) g_settings.coop_hostsave = v ? 1 : 0, coop_net_set_hostsave(v != 0);
     if (extra_row(id) && v >= 0 && v <= 3) g_settings.coop_extra_enemies = v;
     if (id == R_UPNP) g_settings.coop_upnp = v ? 1 : 0;
     if ((id == R_MARKS || id == R_MARKS_L) && v >= 0 && v <= 2) g_settings.coop_sharemarks = v;
@@ -907,6 +917,7 @@ extern "C" bool coop_menu_off(int id, int) {
     if (pvp_row(id)) return ehp_guest() || (id == R_PVP && g_settings.coop_mode == COOP_MODE_JOIN);
     if (extra_row(id)) return ehp_guest() || (id == R_EXTRA && g_settings.coop_mode == COOP_MODE_JOIN);  // (only the host's game makes them)
     if (liveworld_row(id)) return ehp_guest() || (id == R_LIVEWORLD && g_settings.coop_mode == COOP_MODE_JOIN);
+    if (hostsave_row(id)) return ehp_guest() || (id == R_HOSTSAVE && g_settings.coop_mode == COOP_MODE_JOIN);
     if (lwhits_row(id)) {  // (only with Live world in menus on)
         int lw = ehp_guest() && coop_net_liveworld() >= 0 ? coop_net_liveworld() : (g_settings.coop_liveworld ? 1 : 0);
         return ehp_guest() || (id == R_LWHITS && g_settings.coop_mode == COOP_MODE_JOIN) || !lw;
@@ -1828,6 +1839,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         row2(R_STORY, R_STORY_L);
         row2(R_LIVEWORLD, R_LIVEWORLD_L);
         row2(R_LWHITS, R_LWHITS_L);
+        row2(R_HOSTSAVE, R_HOSTSAVE_L);
         row2(R_EXTRA, R_EXTRA_L);
         row2(R_PVP, R_PVP_L);
         break;

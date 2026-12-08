@@ -624,6 +624,26 @@ static int events_main(void) {
         b=w; b.name[9]='/'; assert(!coop_enemy_weapon_ok(&b));
         b=w; b.name[20]='x'; assert(!coop_enemy_weapon_ok(&b));
         b=w; memset(b.name+7, 'a', 25); assert(!coop_enemy_weapon_ok(&b)); }
+    { CoopHostSave h={COOP_HOSTSAVE_MANUAL,{0},12345u}, b;  // (118, HOSTSAVE)
+        assert(sizeof h==8 && sizeof h<=COOP_EVENT_DATA && COOP_EV_HOSTSAVE==48 && coop_hostsave_ok(&h));
+        b=h; b.kind=COOP_HOSTSAVE_AUTO; assert(coop_hostsave_ok(&b));
+        b=h; b.kind=COOP_HOSTSAVE_LOAD; assert(coop_hostsave_ok(&b)); b.id=0; assert(coop_hostsave_ok(&b));  // (load: no id known)
+        b=h; b.id=0; assert(!coop_hostsave_ok(&b));
+        b=h; b.kind=0; assert(!coop_hostsave_ok(&b));
+        b=h; b.kind=4; assert(!coop_hostsave_ok(&b));
+        b=h; b.pad[2]=1; assert(!coop_hostsave_ok(&b)); }
+    { CoopDropBolt d={0xc0000001u,77u,COOP_DROPBOLT_WARN,{0},0.8f}, b;  // (119, SWORDBOLT)
+        assert(sizeof d==16 && sizeof d<=COOP_EVENT_DATA && COOP_EV_DROPBOLT==49 && coop_dropbolt_ok(&d));
+        b=d; b.what=COOP_DROPBOLT_STRIKE; b.warn=0; assert(coop_dropbolt_ok(&b));
+        b=d; b.what=COOP_DROPBOLT_STRIKE; assert(!coop_dropbolt_ok(&b));  // (a strike carries no warning value)
+        b=d; b.what=0; assert(!coop_dropbolt_ok(&b));
+        b=d; b.what=3; assert(!coop_dropbolt_ok(&b));
+        b=d; b.id=5; assert(!coop_dropbolt_ok(&b));
+        b=d; b.area=0; assert(!coop_dropbolt_ok(&b));
+        b=d; b.pad[1]=1; assert(!coop_dropbolt_ok(&b));
+        b=d; b.warn=NAN; assert(!coop_dropbolt_ok(&b));
+        b=d; b.warn=-1; assert(!coop_dropbolt_ok(&b));
+        b=d; b.warn=65; assert(!coop_dropbolt_ok(&b)); }
       b=r; b.seconds=0; assert(!coop_revive_ok(&b));
       b=r; b.seconds=61; assert(!coop_revive_ok(&b));
       b=r; b.target=1; assert(!coop_revive_ok(&b));
@@ -1360,11 +1380,14 @@ static int names_main(void) {
     hn.revive=COOP_REVIVE_WINDOW_SOLO+1;
     hn.respawn=COOP_RESPAWN_MODES+1; SENDN(hn); assert(coop_net_respawn()==-1);  // (106) respawn out of range (4 > 3): dropped
     hn.respawn=COOP_RESPAWN_DEATH+1;
-    hn.share_opts=0x80; SENDN(hn); assert(coop_net_share_prog()==-1 && coop_net_share_inv()==-1 && coop_net_share_rupees()==-1);  // (106) unknown bits dropped
+    hn.share_opts=0x80; SENDN(hn); assert(coop_net_share_prog()==-1 && coop_net_share_inv()==-1 && coop_net_share_rupees()==-1 && coop_net_hostsave()==-1);  // (106) no KNOWN bit: ignored
     hn.share_opts=COOP_SHARE_OPT_KNOWN|COOP_SHARE_OPT_PROG|COOP_SHARE_OPT_INV;
     SENDN(hn); assert(coop_net_enemy_hp()==75 && coop_net_revive()==COOP_REVIVE_WINDOW_SOLO && coop_net_respawn()==COOP_RESPAWN_DEATH &&
                       coop_net_share_prog()==1 && coop_net_share_inv()==1 && coop_net_share_rupees()==0);
     hn.share_opts|=COOP_SHARE_OPT_RUPEES; SENDN(hn); assert(coop_net_share_rupees()==1);  // (108)
+    assert(coop_net_hostsave()==0);  // (118) "Host saves for everyone" off when not set
+    hn.share_opts|=COOP_SHARE_OPT_HOSTSAVE; SENDN(hn); assert(coop_net_hostsave()==1 && coop_net_share_rupees()==1);  // (118)
+    hn.share_opts&=(uint8_t)~COOP_SHARE_OPT_HOSTSAVE; SENDN(hn); assert(coop_net_hostsave()==0);
     // (111) host options 2 + the Coliseum Lynel level in revive's high byte; none heard yet: -1
     assert(coop_net_shared_story()==-1 && coop_net_player_damage()==-1 && coop_net_arena()==-1);
     assert(coop_net_liveworld()==-1);  // (117)
@@ -1800,7 +1823,8 @@ int main(int argc, char **argv) {
       np.count = 1; np.e[0].pid = 0; snprintf(np.e[0].name, COOP_NAME_LEN, "Host");
       np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (2u << COOP_SHARE_OPT_VRANGE_SHIFT) | COOP_SHARE_OPT_REST_HOST);
       assert(coop_name_packet_ok(&np));
-      np.share_opts = 0x80; assert(!coop_name_packet_ok(&np));  // unknown upper bit rejected
+      np.share_opts = 0x80; assert(coop_name_packet_ok(&np));  // (118: bit 7 is HOSTSAVE now; the byte has no unknown bits left)
+      np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | COOP_SHARE_OPT_HOSTSAVE); assert(coop_name_packet_ok(&np));  // (118)
       np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | COOP_SHARE_OPT_RUPEES); assert(coop_name_packet_ok(&np));  // (108)
       np.share_opts = (uint8_t)(COOP_SHARE_OPT_KNOWN | (2u << COOP_SHARE_OPT_VRANGE_SHIFT) | COOP_SHARE_OPT_REST_HOST);
       if (guest) {
