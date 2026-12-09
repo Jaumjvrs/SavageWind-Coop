@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-09-lookicons'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-09-fallbacksafe'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -2296,6 +2296,21 @@ def _tex_names_from(src):
 
 MODS_MANIFEST = 'savagewind-mods.txt'  # (the game's list of the mods in an overlay; runtime/mods.c logs it)
 LAYER_EXCLUDE = {}  # (2026-12-04, #44) layer dir -> relative paths link_mods leaves out of that layer
+# (#98, 2026-12-09, FALLBACKSAFE) with a character look, a --world-fallback layer (SWMM's merged overlay, or a packed
+# world mod's files taken from it) never brings the shared boot/title packs or player files: SWMM's merged copies of
+# those hold the character mods' changes too (Zelda's Ballad's Pack/Title.pack closed the plain-Link player's game on
+# the title screen). Off: SAVAGEWIND_COOP_FALLBACKSAFE=0.
+FALLBACK_SHARED = re.compile(r'(?i)^(Pack/|aoc/[^/]+/Pack/|Actor/Pack/(Armor_|GameROMPlayer|Dm_)|Model/(Link|Armor_|Player_)|'
+                             r'Sound/Resource/PlayerVoice|System/)')
+LAYER_EXCLUDE_RE = {}  # layer dir -> (regex, list that collects what it left out)
+
+
+def report_fallback_safe():
+    """(#98, FALLBACKSAFE) log what the SWMM-merged fallback layers left out (shared packs, player files)."""
+    for d, (_re, left) in LAYER_EXCLUDE_RE.items():
+        if left:
+            print(f'mods: {len(left)} shared pack / player files of {d} left out beside the character look '
+                  f'(e.g. {", ".join(sorted(left)[:4])})')
 
 
 def tree_rels(d):
@@ -2344,6 +2359,10 @@ def link_mods(layers, out):
                 if rel.startswith('coop_') or rel == MOD_LIST or rel == MODS_MANIFEST:
                     continue
                 if rel in excl:
+                    continue
+                exre = LAYER_EXCLUDE_RE.get(layer_dir)
+                if exre and exre[0].match(rel):
+                    exre[1].append(rel)
                     continue
                 if rel in seen_rel:
                     continue
@@ -3281,6 +3300,8 @@ def main():
             if os.path.isdir(fdir) and os.path.normcase(os.path.abspath(fdir)) not in seen_dirs:
                 seen_dirs.add(os.path.normcase(os.path.abspath(fdir)))
                 LAYER_EXCLUDE[fdir] = look_rels
+                if look_specs and os.environ.get('SAVAGEWIND_COOP_FALLBACKSAFE') != '0':
+                    LAYER_EXCLUDE_RE[fdir] = (FALLBACK_SHARED, [])
                 MOD_LAYERS.append((fdir, True, 'SWMM merged (mods without a package)'))
                 print(f'mods: SWMM merged overlay {fdir} added last for the mods without a package '
                       f'({len(look_rels)} files of the character looks left out of it)')
@@ -3834,12 +3855,14 @@ def main():
             linked, copied, kept = link_mods(MOD_LAYERS, OUT)
             print(f'world mods: {len(MOD_LAYERS)} layer(s) [{", ".join(l for _d, _s, l in MOD_LAYERS)}]: '
                   f'{linked} files linked, {copied} copied, {kept} already built by co-op')
+            report_fallback_safe()
         look_dye_models(args, OUT)
         patch_look_rstb(OUT)
     elif MOD_LAYERS:
         linked, copied, kept = link_mods(MOD_LAYERS, OUT)
         labels = ', '.join(label for _d, _s, label in MOD_LAYERS)
         print(f'mods: {len(MOD_LAYERS)} layer(s) [{labels}]: {linked} files linked, {copied} copied, {kept} already built by co-op')
+        report_fallback_safe()
         if LOOK:
             align_look_skeletons(OUT, 'CoopM_', 'LnkM')  # (figures2)
             look_dye_models(args, OUT)

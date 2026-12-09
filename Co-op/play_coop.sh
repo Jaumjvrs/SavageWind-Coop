@@ -526,7 +526,7 @@ MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
 MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-09-lookicons" ]]; then
+if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-09-fallbacksafe" ]]; then
     STAMP_OK=1
 fi
 MODS_STAMP_OK=0
@@ -538,7 +538,10 @@ if [[ "$STAMP_OK" -ne 1 || "$MODS_STAMP_OK" -ne 1 || ! -f "$OVERLAY/coop_astree.
     setup_args=(--game "$EXTRACTED/romfs" --out "$OVERLAY" --profile "$PROFILE" --mods-stamp "$MODS_FP")
     (( ${#MOD_ARGS[@]} )) && setup_args+=("${MOD_ARGS[@]}")
     (( EXCLUSIVE )) && setup_args+=(--exclusive)
-    bash "$COOP_DIR/setup_coop.sh" "${setup_args[@]}"
+    # (2026-12-09, #98) also saved beside the overlay folder (as on Windows; the problem report includes it)
+    SETUP_LOG="$(dirname "${OVERLAY%/}")/overlay-setup.log"
+    mkdir -p "$(dirname "$SETUP_LOG")"
+    bash "$COOP_DIR/setup_coop.sh" "${setup_args[@]}" 2>&1 | tee "$SETUP_LOG"
 fi
 
 for f in "$EXE" "$LIBRARY" "$OVERLAY/Actor/Pack/Dm_CoopLinkE.sbactorpack" "$OVERLAY/Actor/Pack/Dm_CoopSword.sbactorpack"; do

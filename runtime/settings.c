@@ -76,6 +76,7 @@ Settings g_settings = {
     .coop_player_damage = true,
     .split_pad = 1,
     .split_map_zoom = 1,
+    .split_share_settings = 1,
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
@@ -906,6 +907,7 @@ void settings_load(void) {
         else if (!strcmp(key, "split_layout")) g_settings.split_layout = atoi(val) == 1;
         else if (!strcmp(key, "split_pad")) g_settings.split_pad = atoi(val) >= 0 && atoi(val) < 4 ? atoi(val) : 1;
         else if (!strcmp(key, "split_map_zoom")) g_settings.split_map_zoom = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
+        else if (!strcmp(key, "split_share_settings")) g_settings.split_share_settings = atoi(val) != 0;
         else if (!strcmp(key, "split_audio_device"))
             snprintf(g_settings.split_audio_device, sizeof g_settings.split_audio_device, "%s", val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
@@ -1282,6 +1284,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "split_audio = %d\n", g_settings.split_audio);
     fprintf(f, "split_layout = %d\nsplit_pad = %d\n", g_settings.split_layout, g_settings.split_pad);
     fprintf(f, "split_map_zoom = %d\n", g_settings.split_map_zoom);
+    fprintf(f, "split_share_settings = %d\n", g_settings.split_share_settings);
     if (g_settings.split_audio_device[0]) fprintf(f, "split_audio_device = %s\n", g_settings.split_audio_device);
     fprintf(f, "camera_keep_stealth = %d\n", g_settings.camera_keep_stealth);
     bind_settings_save(f);

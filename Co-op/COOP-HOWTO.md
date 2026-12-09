@@ -15,7 +15,7 @@ is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
 the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.8.1 uses protocol 123, so
+1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.8.2 uses protocol 123, so
    it plays with 0.5.6 and newer: ask your friend to update too).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
@@ -101,6 +101,9 @@ Both games share one window. Player 2 loads a save in their half (their own copy
 - **One controller per player:** each player needs their own real controller. Apps that show a PlayStation pad a
   second time as an Xbox controller (DSX, DS4Windows) are handled: that copy is ignored while the real pad is
   connected, so one controller no longer moves two players.
+- **Same settings for all players** (on by default): each time split screen starts, the other players get player 1's
+  settings (graphics, display, HUD, game rules), so you change them once in player 1's game. Each player keeps their
+  own name, look, controls and sound. Turn it off to give each player their own settings.
 - Two games at once need a strong PC: lower the graphics settings in each half if it stutters.
 - **Up to four players:** after player 2, pick the next player's controller and press **Add player 3**, then
   **Add player 4**. With three or four players each game gets a quarter of the window (player 1 top left); with three, the

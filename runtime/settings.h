@@ -363,6 +363,7 @@ typedef struct {
     int split_layout;    // (0.1.1: the split screen layout did not persist) split screen layout (menu row)
     int split_pad;       // its controller choice for player 2 (menu row index, default 1)
     int split_map_zoom;  // (split map) how close the three-player map is: SPLIT_ZOOM_* (runtime/coop_split_hud.h), 1 normal
+    int split_share_settings;  // (#100) split screen: the players 2-4 get player 1's settings at each start (coop_split.cpp)
     bool camera_keep_stealth;  // Gameplay > Keep crouch after camera (runtime/camera_stealth.c)
 } Settings;
 

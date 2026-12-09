@@ -483,6 +483,7 @@ permod_manifest_paths() {  # <package dir>: one game path per line (aoc ones as 
             sect != "" && /^[ \t]*-[ \t]*/ {
                 p = $0; sub(/^[ \t]*-[ \t]*/, "", p); sub(/[ \t]+$/, "", p); sub(/^\/+/, "", p)
                 if (p == "" || index(p, "..")) next
+                if (sect == "aoc" && tolower(p) !~ /^0010\//) p = "0010/" p  # (#98: the DLC items are relative to aoc/0010/)
                 print (sect == "aoc" ? "aoc/" p : p) }'
         return 0
     done

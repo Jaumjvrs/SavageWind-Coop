@@ -22,7 +22,7 @@
 
 const char *rt_version(void);  // runtime/ui/launcher.mm
 
-enum { REPORT_FILES = 7, REPORT_MAX_FILE = 0x40000000 };
+enum { REPORT_FILES = 8, REPORT_MAX_FILE = 0x40000000 };
 
 typedef struct {
     const char *name;
@@ -224,9 +224,23 @@ const char *problem_report_make(void) {
     char list[1100], keys[1100];
     snprintf(list, sizeof list, "%s/vk_pipelines.list", cache);
     snprintf(keys, sizeof keys, "%s/vk_shader_keys.list", cache);
-    const char *const from[] = {log, prev, settings_file(), list, keys, exitlog};
+    // (2026-12-09, GitHub #98) the co-op setup's output (which files it took from each mod), beside the overlay
+    // folder: <Co-op>\local\overlay-setup.log, written by the launcher each time it makes the co-op files
+    char setup_log[1100] = "";
+    const char *ovl = getenv("SAVAGEWIND_ROMFS_OVERLAY");
+    if (ovl && *ovl && strlen(ovl) < sizeof setup_log - 32) {
+        snprintf(setup_log, sizeof setup_log, "%s", ovl);
+        size_t sl = strlen(setup_log);
+        while (sl && (setup_log[sl - 1] == '\\' || setup_log[sl - 1] == '/')) setup_log[--sl] = 0;
+        char *cut = strrchr(setup_log, '\\'), *cut2 = strrchr(setup_log, '/');
+        if (cut2 > cut) cut = cut2;
+        if (cut) snprintf(cut + 1, sizeof setup_log - (size_t)(cut + 1 - setup_log), "overlay-setup.log");
+        else setup_log[0] = 0;
+    }
+    const char *const from[] = {log, prev, settings_file(), list, keys, exitlog, setup_log};
     static const char *const names[] = {"savagewind.log", "savagewind.prev.log", "savagewind.ini",
-                                        "pipelines/vk_pipelines.list", "pipelines/vk_shader_keys.list", "exit.log"};
+                                        "pipelines/vk_pipelines.list", "pipelines/vk_shader_keys.list", "exit.log",
+                                        "overlay-setup.log"};
     ZipEntry entries[REPORT_FILES];
     int count = 0;
     bool ok = true;
@@ -235,8 +249,8 @@ const char *problem_report_make(void) {
         unsigned char *data = read_whole(from[i], &size);
         if (!data) continue;
         if (i == 2) size = settings_report_redact(data, size);
-        if (i <= 2 || i == 5) redact_ipv4(data, size);
-        if (i <= 2 || i == 5) redact_private(data, size);  // (the logs, the settings and exit.log)
+        if (i <= 2 || i >= 5) redact_ipv4(data, size);
+        if (i <= 2 || i >= 5) redact_private(data, size);  // (the logs, the settings, exit.log and the setup log)
         entries[count].name = names[i];
         ok = zip_add(zip, &entries[count], data, size, dos_time, dos_date);
         count++;

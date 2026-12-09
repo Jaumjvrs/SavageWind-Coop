@@ -1,5 +1,31 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.8.2 (2026-12-09)
+
+Same co-op protocol as 0.5.6 to 0.5.8.1 (123), so they play together. Everyone's co-op files are rebuilt once at the
+next start.
+
+#### Fixed
+- **The game closed on the title screen for the player playing as plain Link (#98)**, with a character mod (Zelda's
+  Ballad & More) and a small world mod that SWMM+ keeps packed (Better Link House), since 0.5.7.2. The co-op took
+  SWMM's packed copy of the world mod, could not find its files, and fell back to SWMM's whole merged mod folder,
+  which also carries the character mod's title screen and boot files. Now it uses the readable copy SWMM+ keeps (as
+  0.5.7.1 did), and that fallback never brings boot, title or player files when there is a character mod.
+- **SWMM+ mods were silently left out on every start for players whose Windows user name has non-ASCII characters
+  (#101)**, e.g. a Chinese name: the launcher could not open SWMM+'s folders through `%APPDATA%`, decided SWMM+ was not
+  installed and rebuilt the co-op files without the mods. It now falls back to the folder Windows reports and to
+  SWMM+'s storage folder, and the setup log says so (or warns) instead of failing silently.
+- **The partner's bow draw looked like a sword draw (#95)**: the game picks the bow / spear / two-hander version of
+  the draw on its first frame, and the partner's weapon sometimes arrived a moment later. The draw now starts again
+  with the right weapon.
+- **The in-game Problem report now includes the co-op setup log** (`Co-op\local\overlay-setup.log`: which files the
+  co-op took from each mod), and every way of starting the co-op writes it there.
+
+#### New
+- **Split screen: one set of settings for all players (#100)**. New row on the Split screen page, *Same settings for
+  all players* (on): each time split screen starts, the other players get player 1's settings (graphics, display,
+  HUD, game rules), so you change them once. Each player keeps their own name, look, controls and sound.
+
 ## 0.5.8.1 (2026-12-09)
 
 Same co-op protocol as 0.5.6 to 0.5.8 (123), so they play together; the pouch sharing below needs 0.5.8.1 on every

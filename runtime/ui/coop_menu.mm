@@ -59,8 +59,8 @@ enum {
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
     R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
-    R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP,
-    R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L,
+    R_SPLIT_LAYOUT, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP, R_SPLIT_SHARE,
+    R_SPLIT_LAYOUT_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L, R_SPLIT_SHARE_L,
     // (coop-menu) the sub-menu buttons of the two top pages (their rows: COOP_PAGE_ONLINE / SPLIT / OPTS / DISH)
     R_SUB_ONLINE, R_SUB_SPLIT, R_SUB_OPTS, R_SUB_DISH, R_SUB_SPLIT_L, R_SUB_OPTS_L,
     // (MENUSPLIT, 2026-12-02) R_SUB_OPTS is now "Game rules"; these open the other three option pages
@@ -258,6 +258,8 @@ const CoopMenuRow k_rows[] = {
     {R_SPLIT_DROP, COOP_PAGE_SPLIT, COOP_ROW_BUTTON, "Remove a player", "Ends the game of the last player added."},
     {R_SPLIT_MAP, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Map zoom (3 players)",
      "With three players the empty quarter shows a map of everyone. It zooms out as you spread out; this sets how close."},
+    {R_SPLIT_SHARE, COOP_PAGE_SPLIT, COOP_ROW_TOGGLE, "Same settings for all players",
+     "Players 2-4 get player 1's settings (graphics, display, HUD, game rules) each time split screen starts. Each player keeps their own name, look, controls and sound."},
     {R_SPLIT_LAYOUT_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Split-screen layout", ""},
     {R_SPLIT_PAD_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 controller", ""},
     {R_SPLIT_AUDIO_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 sound", ""},
@@ -266,6 +268,8 @@ const CoopMenuRow k_rows[] = {
     {R_SPLIT_DROP_L, COOP_PAGE_SPLIT, COOP_ROW_BUTTON, "Remove a player", "Ends the game of the last player added."},
     {R_SPLIT_MAP_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Map zoom (3 players)",
      "With three players the empty quarter shows a map of everyone. It zooms out as you spread out; this sets how close."},
+    {R_SPLIT_SHARE_L, COOP_PAGE_SPLIT, COOP_ROW_TOGGLE, "Same settings for all players",
+     "Players 2-4 get player 1's settings (graphics, display, HUD, game rules) each time split screen starts. Each player keeps their own name, look, controls and sound."},
 
     {R_DISH_PICK, COOP_PAGE_DISH, COOP_ROW_CHOICE, "Cooked dish", ""},
     {R_DISH_GIVE, COOP_PAGE_DISH, COOP_ROW_BUTTON, "Give a dish", "Close the pause menu to hand the dish over."},
@@ -308,6 +312,7 @@ bool split_drop(int id) { return id == R_SPLIT_DROP || id == R_SPLIT_DROP_L; }  
 bool split_full() { return coop_split_count() >= coop_split_max(); }
 bool split_layout(int id) { return id == R_SPLIT_LAYOUT || id == R_SPLIT_LAYOUT_L; }
 bool split_map(int id) { return id == R_SPLIT_MAP || id == R_SPLIT_MAP_L; }  // (split map: SPLIT_ZOOM_*)
+bool split_share(int id) { return id == R_SPLIT_SHARE || id == R_SPLIT_SHARE_L; }  // (#100)
 const char *const k_split_zoom[3] = {"Near", "Normal", "Far"};
 bool split_pad(int id) { return id == R_SPLIT_PAD || id == R_SPLIT_PAD_L; }
 bool split_audio_row(int id) { return id == R_SPLIT_AUDIO || id == R_SPLIT_AUDIO_L; }
@@ -603,9 +608,9 @@ extern "C" void coop_menu_setup(int max_choices) {
 }
 
 // (coop-menu) the Options and Split-screen sub-menus hold both the setup's rows and the lobby's: each shows its own
-static bool setup_variant(int id) { return (id >= R_NAMES && id <= R_PVP) || (id >= R_SPLIT_LAYOUT && id <= R_SPLIT_MAP); }
+static bool setup_variant(int id) { return (id >= R_NAMES && id <= R_PVP) || (id >= R_SPLIT_LAYOUT && id <= R_SPLIT_SHARE); }
 static bool lobby_variant(int id) {
-    return (id >= R_NAMES_L && id <= R_PVP_L) || (id >= R_SPLIT_LAYOUT_L && id <= R_SPLIT_MAP_L);
+    return (id >= R_NAMES_L && id <= R_PVP_L) || (id >= R_SPLIT_LAYOUT_L && id <= R_SPLIT_SHARE_L);
 }
 static bool split_menu_available(void) {
     const char *enabled = getenv("SAVAGEWIND_COOP_SPLITMENU");
@@ -701,6 +706,7 @@ extern "C" int coop_menu_count(int id) {
     if (hud_field(id)) return id == R_HUD_SIZE ? HUD_SIZES_N : HUD_ELEMS_N;
     if (split_layout(id)) return 2;
     if (split_map(id)) return 3;
+    if (split_share(id)) return 2;
     if (split_pad(id)) return 4;
     if (split_audio_row(id)) return SPLIT_AUDIO_COUNT;
     if (split_device_row(id)) return device_count();
@@ -734,6 +740,7 @@ extern "C" int coop_menu_get(int id) {
     if (int *f = hud_field(id))
         return id == R_HUD_SIZE ? hud_index(k_hud_sizes, HUD_SIZES_N, *f) : hud_index(k_hud_elems, HUD_ELEMS_N, *f);
     if (split_layout(id)) return g_settings.split_layout == 1;
+    if (split_share(id)) return g_settings.split_share_settings ? 1 : 0;
     if (split_map(id)) return g_settings.split_map_zoom >= 0 && g_settings.split_map_zoom <= 2 ? g_settings.split_map_zoom : 1;
     if (split_pad(id)) return g_settings.split_pad >= 0 && g_settings.split_pad < 4 ? g_settings.split_pad : 1;
     if (split_audio_row(id)) return g_settings.split_audio >= 0 && g_settings.split_audio < SPLIT_AUDIO_COUNT ? g_settings.split_audio : 0;
@@ -823,6 +830,7 @@ extern "C" void coop_menu_set(int id, int v) {
     }
     if (split_layout(id) && v >= 0 && v < 2 && v != g_settings.split_layout) g_settings.split_layout = v, settings_save();
     if (split_map(id) && v >= 0 && v <= 2 && v != g_settings.split_map_zoom) g_settings.split_map_zoom = v, settings_save();
+    if (split_share(id) && (v != 0) != (g_settings.split_share_settings != 0)) g_settings.split_share_settings = v != 0, settings_save();
     if (split_pad(id) && v >= 0 && v < 4 && v != g_settings.split_pad) g_settings.split_pad = v, settings_save();
     if (split_audio_row(id) && v >= 0 && v < SPLIT_AUDIO_COUNT) {
         g_settings.split_audio = v;
@@ -1863,6 +1871,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
                 draw_coop_row(R_SPLIT_AUDIO_L, need_setup);
                 draw_coop_row(R_SPLIT_DEVICE_L, need_setup);
             }
+            draw_coop_row(R_SPLIT_SHARE_L, need_setup);
             draw_coop_row(R_SPLIT_L, need_setup);
             if (coop_split_max() >= 2) {
                 draw_coop_row(R_SPLIT_DROP_L, need_setup);
@@ -1875,6 +1884,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
                 draw_coop_row(R_SPLIT_AUDIO, need_setup);
                 draw_coop_row(R_SPLIT_DEVICE, need_setup);
             }
+            draw_coop_row(R_SPLIT_SHARE, need_setup);
             if (in_game) draw_coop_row(R_SPLIT, need_setup);
             if (coop_split_max() >= 2) {
                 if (in_game) draw_coop_row(R_SPLIT_DROP, need_setup);

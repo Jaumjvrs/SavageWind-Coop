@@ -394,6 +394,89 @@ void copy_once(const fs::path &src, const fs::path &dst, bool directory) {
     }
 }
 
+// (SPLITSETTINGS, 2026-12-09, GitHub #100 "each option has to be changed on both players") Player 2-4's settings file
+// was copied from player 1's only the first time. With "Same settings for all players" (split_share_settings, on by
+// default) it is player 1's again at each start, but each player keeps their own keys: name, look, colour, voice chat,
+// connection, save folder, controls, sound and the split rows (player 1's). SAVAGEWIND_COOP_SPLITSETTINGS=0: off.
+bool split_own_key(const std::string &k) {
+    static const char *const exact[] = {
+        "coop_name", "coop_look", "coop_tint", "coop_code", "coop_mode", "coop_host", "coop_port", "coop_connection",
+        "coop_steam_host", "coop_upnp", "save_dir", "volume", "music_volume", "audio_output", "mute_unfocused",
+        "button_layout", "button_icons", "dpad_move", "freecam_sticks", "quick_drop", "quick_replace", "quick_sort",
+        "mouse_bow", "pc_cursor", "pc_gyro", "gyro_scene", "handheld_setup", "menu_tip_seen", "menu_remember_pos",
+        "toggle_sprint", "toggle_zl", "toggle_zr", "free_sprint", "guard_crouch", "guard_scope", "camera_keep_stealth"};
+    static const char *const prefix[] = {"coop_voice", "mouse_", "motion_", "stick_camera_", "rumble", "left_stick_",
+                                         "right_stick_", "split_"};
+    for (const char *e : exact)
+        if (k == e) return true;
+    for (const char *p : prefix)
+        if (!k.compare(0, strlen(p), p)) return true;
+    return false;
+}
+std::string split_ini_key(const std::string &line) {
+    size_t eq = line.find('=');
+    if (eq == std::string::npos) return "";
+    size_t a = line.find_first_not_of(" \t"), b = line.find_last_not_of(" \t", eq ? eq - 1 : 0);
+    if (a == std::string::npos || b == std::string::npos || b < a || a >= eq) return "";
+    return line.substr(a, b - a + 1);
+}
+bool split_read_lines(const fs::path &p, std::vector<std::string> &out) {
+    FILE *f = _wfopen(p.c_str(), L"rb");
+    if (!f) return false;
+    std::string all;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && all.size() < (1u << 20)) all.append(buf, n);
+    fclose(f);
+    size_t s = 0;
+    while (s < all.size()) {
+        size_t e = all.find('\n', s);
+        if (e == std::string::npos) e = all.size();
+        std::string line = all.substr(s, e - s);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        out.push_back(line);
+        s = e + 1;
+    }
+    return true;
+}
+void split_share_settings(const fs::path &src, const fs::path &dst) {
+    if (!g_settings.split_share_settings || env_off("SAVAGEWIND_COOP_SPLITSETTINGS")) return;
+    std::vector<std::string> p1, own;
+    if (!split_read_lines(src, p1) || p1.empty()) return;
+    split_read_lines(dst, own);
+    std::vector<std::pair<std::string, std::string>> keep;  // (this player's own keys and lines)
+    for (const auto &l : own) {
+        std::string k = split_ini_key(l);
+        if (!k.empty() && split_own_key(k)) keep.emplace_back(k, l);
+    }
+    std::string out;
+    std::vector<bool> used(keep.size());
+    int shared = 0;
+    for (const auto &l : p1) {
+        std::string k = split_ini_key(l);
+        if (!k.empty() && split_own_key(k)) {
+            for (size_t i = 0; i < keep.size(); i++)
+                if (!used[i] && keep[i].first == k) { out += keep[i].second + "\r\n", used[i] = true; break; }
+            continue;  // (player 1's own value: not copied)
+        }
+        if (!k.empty()) shared++;
+        out += l + "\r\n";
+    }
+    for (size_t i = 0; i < keep.size(); i++)
+        if (!used[i]) out += keep[i].second + "\r\n";
+    fs::path tmp = dst;
+    tmp += L".share-tmp";
+    FILE *f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    ok = fclose(f) == 0 && ok;
+    if (ok && MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING))
+        fprintf(stderr, "[coop] split: %d settings from player 1 for %ls, %zu of its own kept (SPLITSETTINGS)\n", shared,
+                dst.parent_path().filename().c_str(), keep.size());
+    else
+        _wremove(tmp.c_str());
+}
+
 fs::path prepare_data(int slot) {
     fs::path root(widen(rt_data_root()));
     fs::path data = root / (L"split-player" + std::to_wstring(slot + 1));
@@ -409,6 +492,7 @@ fs::path prepare_data(int slot) {
     }
     copy_once(fs::absolute(fs::path(widen(sp_session_save_dir()))), data / L"save", true);
     copy_once(fs::absolute(fs::path(widen(settings_file()))), data / L"savagewind.ini", false);
+    split_share_settings(fs::absolute(fs::path(widen(settings_file()))), data / L"savagewind.ini");
     copy_once(root / L"colour-luts", data / L"colour-luts", false);
     for (const auto &entry : fs::directory_iterator(root))
         if (_wcsicmp(entry.path().extension().c_str(), L".ttf") == 0)

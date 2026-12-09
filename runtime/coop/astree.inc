@@ -1100,6 +1100,11 @@ static bool astree_frame(Cpu *c, bool resync) {
             for (int j = 0; j < 4; j++)
                 k += snprintf(s + k, sizeof s - k, " %d.%d=%s.%u", li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS,
                               t.as[li[j]] < COOP_AS_NAME_COUNT && t.as[li[j]] ? coop_as_names[t.as[li[j]]] : "-", t.seq[li[j]]);
+            k += snprintf(s + k, sizeof s - k, " w44=%s", t.str[0] < COOP_AS_STRING_COUNT ? coop_as_strings[t.str[0]] : "?");
+            if (av) {
+                uint64_t ah = asin_holder(av);
+                k += snprintf(s + k, sizeof s - k, " av44=%s", ah ? asin_str(asin_slot(ah, 44)) : "-");
+            }
             k += snprintf(s + k, sizeof s - k, " | avatar");
             for (int j = 0; j < 4 && av && k < (int)sizeof s - 80; j++) {
                 uint64_t rec = as_layer_rec(av, li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS);
@@ -1178,6 +1183,33 @@ static bool astree_frame(Cpu *c, bool resync) {
     bool changed = false;
     bool start[ASTREE_N];
     for (int i = 0; i < ASTREE_N; i++) start[i] = enter || resync || t.as[i] != astree.as[i] || t.seq[i] != astree.seq[i];
+    // (EQUIPVARIANT, 2026-12-09, GitHub #95 bug 1 "the bow draw looks like a sword draw"; probe_bow95 EQUIPTRACE: the
+    // packet that starts WeaponEquipOn / WeaponEquipOff carries the sender's Weapon input (kind 44) still empty, the
+    // next one "WeaponBow". The AS picks its variant (WeaponBow / WeaponSpear / WeaponLargeSword / default = sword) once,
+    // when it starts, so the avatar played the sword draw.) When the weapon arrives within EQUIPVARIANT_NS of such a
+    // start, the draw / sheathe starts again with it (a few frames in: not visible). SAVAGEWIND_COOP_EQUIPVARIANT=0: off.
+    {
+        static int ev_on = -1;
+        static uint16_t ev_as;
+        static uint8_t ev_seq, ev_w;
+        static uint64_t ev_ns;
+        if (ev_on < 0) ev_on = look_on("SAVAGEWIND_COOP_EQUIPVARIANT");
+        uint64_t now = plat_now_ns();
+        bool eq0 = ev_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
+        if (eq0 && start[0]) {
+            ev_as = t.as[0], ev_seq = t.seq[0], ev_w = t.str[0], ev_ns = now;
+        } else if (eq0 && t.as[0] == ev_as && t.seq[0] == ev_seq && !ev_w && t.str[0] && now - ev_ns < 250000000ull &&
+                   t.str[0] < COOP_AS_STRING_COUNT && (!strcmp(coop_as_strings[t.str[0]], "WeaponBow") ||
+                   !strcmp(coop_as_strings[t.str[0]], "WeaponSpear") || !strcmp(coop_as_strings[t.str[0]], "WeaponLargeSword"))) {
+            ev_w = t.str[0];
+            for (int i = 0; i < ASTREE_N; i++)
+                if (t.as[i] == ev_as) start[i] = true;
+            LOG("[coop] tree: %s: the weapon (%s) came after its start: started again with it (EQUIPVARIANT)\n",
+                coop_as_names[ev_as], t.str[0] < COOP_AS_STRING_COUNT ? coop_as_strings[t.str[0]] : "?");
+        } else if (!eq0) {
+            ev_as = 0;
+        }
+    }
     // The body layers start together (2026-11-11, user: in the slow walk the waist / head move out of step with the
     // legs). 0.0 (legs), 1.0 (upper body) and an upper-body loop in 1.1 (MoveUpper, WaitUpper...) run separate AS
     // instances; on the player they begin in the same frame, but our copies can begin a packet apart (the sender's

@@ -200,6 +200,28 @@ function Test-CoopSwmmActiveMods([string]$Dir) {
     return $false
 }
 
+# (#101, 2026-12-09) %APPDATA% / %LOCALAPPDATA% for the SWMM+ lookups. With a non-ASCII Windows user name
+# (a user folder named in Chinese) the paths built from these variables failed Test-Path in the launcher's PowerShell 5.1,
+# so SWMM+ looked absent and every start rebuilt the co-op files without its mods, silently. When the variable's
+# folder does not answer, the folder Windows itself reports ([Environment]::GetFolderPath) is used instead.
+# (Tests point $env:APPDATA at a scratch folder that exists: then nothing changes.) SAVAGEWIND_COOP_APPDIRS=0: off.
+function Get-CoopUserDir([string]$Name) {
+    $v = [Environment]::GetEnvironmentVariable($Name)
+    if ($env:SAVAGEWIND_COOP_APPDIRS -eq '0') { return $v }
+    if ($v -and (Test-Path -LiteralPath $v -PathType Container)) { return $v }
+    $sf = if ($Name -eq 'APPDATA') { [Environment+SpecialFolder]::ApplicationData } else { [Environment+SpecialFolder]::LocalApplicationData }
+    $w = try { [Environment]::GetFolderPath($sf) } catch { '' }
+    if ($w -and (Test-Path -LiteralPath $w -PathType Container)) {
+        if (!$script:CoopUserDirSaid) { $script:CoopUserDirSaid = @{} }
+        if (!$script:CoopUserDirSaid[$Name]) {
+            $script:CoopUserDirSaid[$Name] = $true
+            Write-Host "mods: %$Name% did not open; using the folder Windows reports for it"
+        }
+        return $w
+    }
+    return $v
+}
+
 function Get-CoopSwmmDeployDir([string]$YmlPath) {
     if (!$YmlPath -or !(Test-Path -LiteralPath $YmlPath -PathType Leaf)) { return '' }
     $depth = 0
@@ -264,8 +286,10 @@ function Get-CoopSwmmPlusDir([string]$GameDir, [string]$DataDir = '') {
         if ($gParent) { $cands.Add((Join-Path $gParent 'SWMM+\config\settings.yml')) }
     }
     if ($coopDir) { $cands.Add((Join-Path $coopDir 'SWMM+\config\settings.yml')) }
-    if ($env:APPDATA -and ($env:SAVAGEWIND_COOP_SWMM_YML -or !$env:SAVAGEWIND_COOP_SWMM_INI)) {
-        $cands.Add((Join-Path $env:APPDATA 'SWMM\settings.yml'))
+    $appData = Get-CoopUserDir 'APPDATA'
+    $useAppData = $env:SAVAGEWIND_COOP_SWMM_YML -or !$env:SAVAGEWIND_COOP_SWMM_INI
+    if ($appData -and $useAppData) {
+        $cands.Add((Join-Path $appData 'SWMM\settings.yml'))
     }
 
     foreach ($yml in $cands) {
@@ -274,6 +298,20 @@ function Get-CoopSwmmPlusDir([string]$GameDir, [string]$DataDir = '') {
         if ($out -and (Test-Path -LiteralPath $out -PathType Container)) {
             if (Test-CoopSwmmActiveMods $out) { return $out }
             return ''
+        }
+        # (#101) the settings were found but not the folder they name: said, so it is not silent
+        if ($out) { Write-Host "mods: WARNING: SWMM+'s settings ($yml) name the output folder $out, which does not open" }
+    }
+    # (#101, the reporter's suggestion) no settings file answered: SWMM+'s storage folder (profiles + tmp), whose
+    # overlay\ is SWMM+'s default output, when it holds an enabled mod list
+    if ($useAppData -and $env:SAVAGEWIND_COOP_APPDIRS -ne '0') {
+        $st = Get-CoopSwmmStorage ''
+        if ($st) {
+            $ov = Join-Path $st 'overlay'
+            if ((Test-Path -LiteralPath $ov -PathType Container) -and (Test-CoopSwmmActiveMods $ov)) {
+                Write-Host "mods: SWMM+'s settings file did not open; its mods come from $ov"
+                return $ov
+            }
         }
     }
     return ''
@@ -300,7 +338,9 @@ function Get-CoopSwmmManifestPaths([string]$Dir) {
             if ($sect -and $line -match '^\s*-\s*(.+?)\s*$') {
                 $p = $Matches[1].Trim('''', '"').Replace('\', '/').TrimStart('/')
                 if (!$p -or $p.Contains('..')) { continue }
-                $out += $(if ($sect -eq 'aoc') { "aoc/$p" } else { $p })
+                # (#98, 2026-12-09) the aoc: items are relative to the DLC folder (Voice/..., Pack/AocMainField.pack), which
+                # SWMM's merged overlay keeps as aoc/0010/ ("aoc/Pack/..." was never found there)
+                $out += $(if ($sect -eq 'aoc') { $(if ($p -match '^(?i)0010/') { "aoc/$p" } else { "aoc/0010/$p" }) } else { $p })
             }
         }
         break
@@ -450,22 +490,25 @@ $script:CoopUnpackWhy = ''
 function Get-CoopSwmmStorage([string]$MergedOverlay) {
     $cands = @()
     if ($MergedOverlay) { $cands += (Split-Path -Parent $MergedOverlay.TrimEnd('\', '/')) }
-    if ($env:APPDATA) {
-        $yml = Join-Path $env:APPDATA 'SWMM\settings.yml'
+    $appData = Get-CoopUserDir 'APPDATA'
+    if ($appData) {
+        $yml = Join-Path $appData 'SWMM\settings.yml'
         if (Test-Path -LiteralPath $yml -PathType Leaf) {
             foreach ($line in Get-Content -LiteralPath $yml) {
                 if ($line -match '^storage_dir:\s*(.+?)\s*$') { $cands += $Matches[1].Trim('"', "'"); break }
             }
         }
     }
-    if ($env:LOCALAPPDATA) { $cands += (Join-Path $env:LOCALAPPDATA 'SWMM') }
+    $localAppData = Get-CoopUserDir 'LOCALAPPDATA'
+    if ($localAppData) { $cands += (Join-Path $localAppData 'SWMM') }
     foreach ($c in $cands) {
         if ($c -and (Test-Path -LiteralPath (Join-Path $c 'profiles') -PathType Container) -and (Test-Path -LiteralPath (Join-Path $c 'tmp') -PathType Container)) { return $c }
     }
     return ''
 }
 function Get-CoopSwmmProfileName {
-    $yml = if ($env:APPDATA) { Join-Path $env:APPDATA 'SWMM\settings.yml' } else { '' }
+    $appData = Get-CoopUserDir 'APPDATA'
+    $yml = if ($appData) { Join-Path $appData 'SWMM\settings.yml' } else { '' }
     if ($yml -and (Test-Path -LiteralPath $yml -PathType Leaf)) {
         $inSwitch = $false
         foreach ($line in Get-Content -LiteralPath $yml) {
@@ -700,6 +743,10 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         if (!$byMod.ContainsKey($best.Id) -or $byLen[$best.Id] -lt $len -or
             ($byLen[$best.Id] -eq $len -and $byMod[$best.Id].Length -lt $pk.Length)) { $byMod[$best.Id] = $pk; $byLen[$best.Id] = $len; $fromMods[$best.Id] = $true }
     }
+    # (#98, 2026-12-09, SWMMTMP) the converted package found in SWMM's tmp for each mod, before the profile's path wins
+    # below: when the profile's package turns out packed for SWMM (Zstandard), this readable copy is used instead
+    $tmpPk = @{}
+    foreach ($id in @($byMod.Keys)) { if (!$fromMods.ContainsKey($id)) { $tmpPk[$id] = $byMod[$id] } }
     # (2026-12-08, discussion 15) the profile names the exact package of each mod (path:): it wins over the name match,
     # which took a bigger 'Zelda's_Ballad_More_...' zip for 'Zelda's Ballad' (its ticked options then not found)
     foreach ($m in $mods) {
@@ -758,6 +805,18 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
             # when it is the top character mod: the merged copy of a file is the top mod's, e.g. Linkle's above it)
             if (!$lookNames.Count) { $packedLook = $true } else { Write-Host "mods: '$($m.Name)': under another character mod: its voice and animation lists are not taken from SWMM's merged overlay" }
             $zstd = $false
+        }
+        # (#98, 2026-12-09, SWMMTMP) a packed world mod named by the profile (mods\Better_Link_House.zip) while SWMM's tmp
+        # holds a readable converted copy (tmp\better_link_house.zip): that copy, as up to 0.5.7.1. Its packed files
+        # matched nothing in the merged overlay, so the WHOLE merged overlay came in, with the character mod's
+        # Pack/Title.pack: the plain-Link player's game closed on the title screen.
+        $alt = $tmpPk[$m.Id]
+        if ($zstd -and !$isLook -and $alt -and $alt.FullName -ne $pk.FullName -and $env:SAVAGEWIND_COOP_SWMMTMP -ne '0') {
+            $adirs = @(Expand-CoopModPackage $alt.FullName (Join-Path $cache "$slug-tmp") @($m.Options))
+            if ($adirs.Count -and $adirs[0] -and !(Test-CoopZstdTree $adirs[0]) -and !(Test-CoopLookDir $adirs[0])) {
+                Write-Host "mods: '$($m.Name)' <- $($alt.Name): the profile's $($pk.Name) is packed for SWMM; its converted copy in SWMM's tmp is used"
+                $pk = $alt; $dirs = $adirs; $dir = $adirs[0]; $zstd = $false
+            }
         }
         if ($zstd) {
             if (!$isLook) {
@@ -820,7 +879,7 @@ function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {
         $modArgs += @('--mods', $swmmPlus)
         if (Test-CoopLookDir $swmmPlus) { $modArgs += '--looks-only' }
     } elseif (!(Test-CoopSwmmIniDisabled $DataDir $GameDir)) {
-        $ini = if ($env:SAVAGEWIND_COOP_SWMM_INI) { $env:SAVAGEWIND_COOP_SWMM_INI } elseif (!$env:SAVAGEWIND_COOP_SWMM_YML -and $env:APPDATA) { Join-Path $env:APPDATA 'SWMM\loader.ini' } else { '' }
+        $ini = if ($env:SAVAGEWIND_COOP_SWMM_INI) { $env:SAVAGEWIND_COOP_SWMM_INI } elseif (!$env:SAVAGEWIND_COOP_SWMM_YML -and (Get-CoopUserDir 'APPDATA')) { Join-Path (Get-CoopUserDir 'APPDATA') 'SWMM\loader.ini' } else { '' }
         if ($ini -and (Test-Path -LiteralPath $ini -PathType Leaf)) {
             $enabled = $true; $ov = ''
             foreach ($line in Get-Content -LiteralPath $ini) {
