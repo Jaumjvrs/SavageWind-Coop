@@ -689,6 +689,11 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "equipon")) {  // coop equipon 0|1 (dev, #95): the EQUIPON promotion live
+        equipon_dev = atoi(argv[2]) ? 1 : 0;
+        control_field_str(r, "state", "queued");
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "astrace")) {  // coop astrace <frames>: bone heights per frame, to the log (dev)
         asdev.trace = atoi(argv[2]);
         control_field_str(r, "state", "queued (see the log: [coop] astrace ...)");

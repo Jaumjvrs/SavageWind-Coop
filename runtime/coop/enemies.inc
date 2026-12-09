@@ -239,6 +239,10 @@ static struct Enemy {
     bool apart_took;       // (STALAPART) our own AS went to the falling-apart ones after the hit
     uint64_t apart_try_ns; // (STALAPARTRETRY) the last knock-apart try (0: none yet since the apart began)
     bool down_copy;        // (DOWNCOPY) apart_ns is a knock-down here (not a Stal falling apart): see enemies_frame.inc
+    uint64_t down_plus_ns; // (DOWNLIFE, #95) enemy_inject_down added +1 life for its 1-damage hit then (0: no)
+    uint64_t down_end_ns;  // (DOWNEASE, #95) the copied knock-down ended then: the follow eases to the owner's pose
+    uint64_t peer_dead_ns; // (PEERKILL, #95) the partner's game said it died there right after their hit: dies here too
+    uint64_t react_ns;     // (HITREACT, #95) follower: a damage total rose then; its hit-reaction AS restarts once
     bool skull_off;        // (STALSKULL) this head copy was unlinked from its body here (link saved in skull_link)
     uint8_t skull_link[16];
     uint64_t skull_body;   // (STALSKULL) the body actor it was unlinked from
@@ -872,6 +876,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     e->hp_pct = 0;  // (ENEMYHP) a new actor has the game's own life
     e->skull_off = false, e->skull_body = 0, e->skulldie_ns = 0, e->stalgone_ns = 0;  // (STALSKULL: linked the game's way)
     e->wake_buried = 0;
+    e->down_plus_ns = 0, e->down_end_ns = 0, e->peer_dead_ns = 0, e->react_ns = 0;  // (#95: per actor)
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -2022,7 +2027,14 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     bool yiga_snap = yigasync_on() && yiga_name(e->name) && as[0] &&
                      (!strncmp(as, "Appear", 6) || !strcmp(as, "FallAttack")) &&
                      (strcmp(e->playing, as) || d2 > 4.0f);
-    follow_step(e, p, 0.3f, 64.0f, yiga_snap);
+    // (DOWNEASE, GitHub #95 "the knock-down / get-up teleports") Right after a copied knock-down (own AI, the game's
+    // physics threw it) ours stands where its own fall left it, often metres from the owner's: pulled 30 % a frame
+    // (snapped past 8 m) it jumped there. For 1.5 s after that it slides over (~1 s), snapping only past 20 m.
+    // SAVAGEWIND_COOP_DOWNEASE=0: off.
+    static int downease_c = -1;
+    bool ease = e->down_end_ns && plat_now_ns() - e->down_end_ns < 1500000000ull && !yiga_snap &&
+                env_on("SAVAGEWIND_COOP_DOWNEASE", &downease_c);
+    follow_step(e, p, ease ? 0.06f : 0.3f, ease ? 400.0f : 64.0f, yiga_snap);
     memcpy(e->rot, rot, sizeof e->rot);
     if (!body) {
         enemy_put_mtx(e->actor, e->shown, rot);  // (MTXPOS: no body here)
@@ -2082,6 +2094,22 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
             snprintf(e->own_as, sizeof e->own_as, "%s", cur);
         }
         if (enemy_noticed(e, now) && notice_calm(as)) return;
+        // (HITREACT, GitHub #95 "the enemy stands still under the other player's hits") A copy plays the owner's AS
+        // only when its NAME changes: hit after hit the owner restarts SmallDamage, the copy played it once (14 hits,
+        // 5 reactions in the report's log). Each time a damage total rises (enemies_frame.inc react_ns), the reaction
+        // the owner shows starts again here (once; waits up to 0.6 s for the owner's AS to show it).
+        // SAVAGEWIND_COOP_HITREACT=0: off.
+        static int hitreact_c = -1;
+        if (e->react_ns && (now - e->react_ns > 600000000ull || life <= 0)) e->react_ns = 0;
+        bool react_as = strstr(as, "Damage") != NULL;
+        if (strcmp(cur, as)) {
+            if (react_as) e->react_ns = 0;  // (a new start below: that is the reaction)
+        } else if (e->react_ns && react_as && env_on("SAVAGEWIND_COOP_HITREACT", &hitreact_c)) {
+            e->react_ns = 0;
+            play_anim(c, e->actor, as, 0);
+            static int said;
+            if (said++ < 60) LOG("[coop] enemy %s %u: %s again (a new hit; HITREACT)\n", e->name, e->hash, as);
+        }
         if (strcmp(cur, as)) {
             // (STALEWAKE) The first mirror of this follow period replaces what our AI asked for last: that request
             // (often Notice, from the partner's avatar walking up) shows only now, one read after own_as was taken.
@@ -2309,6 +2337,7 @@ static bool enemy_inject_down(struct Enemy *e) {
     enemy_inject(e->actor, plus ? 1 : 0, 22);
     ST32(r + 0x7c, 8);
     e->last = life;
+    e->down_plus_ns = plus ? plat_now_ns() : 0;  // (DOWNLIFE, enemies_frame.inc: a life write before the game takes it)
     return true;
 }
 // (2026-12-01) A hit the game can take through its damage receiver, or, when that receiver is not there (a Stal head
@@ -3403,6 +3432,31 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         e->no_handoff_until = now + 30000000000ull;
         LOG("[coop] enemy %s %u still asleep (%s) in the guest's game after its hit: back to the host\n", e->name,
             e->hash, gas);
+    }
+    // (DEADKEEP, GitHub #95 "dark enemy": the host's player hit the host's copy, dead there, and the hit rule handed it
+    // to that dead copy; the guest's live one then followed it into Die, went dark, and was woken out of Die when it
+    // came back) A change of hands never goes to a copy that is dead: the host's (life 0 here) or the guest's (it
+    // sends AS Die). SAVAGEWIND_COOP_DEADKEEP=0: off.
+    static int deadkeep_c = -1;
+    if (e->guest_runs != was && !strstr(e->name, "Stal") && env_on("SAVAGEWIND_COOP_DEADKEEP", &deadkeep_c)) {
+        char das[32] = "";
+        float dq[3], dr[4];
+        double dage = 99;
+        bool g_fresh = coop_net_remote_enemy_pos(e->hash, dq, dr, &dage, das, sizeof das) && dage < ENEMY_FOLLOW_MAX_AGE;
+        bool g_dead = g_fresh && !strncmp(das, "Die", 3);
+        bool dead_there;
+        if (!e->guest_runs)  // (to the host: only while the guest's copy still runs and lives; else nobody's is alive)
+            dead_there = g_fresh && !g_dead && e->actor && e->base > 1 &&
+                         (e->last <= 0 || (int32_t)LD32(e->actor + ENEMY_LIFE) <= 0);
+        else
+            dead_there = g_dead;
+        if (dead_there) {
+            static uint64_t said_ns;
+            if (now - said_ns > 1000000000ull)
+                said_ns = now, LOG("[coop] enemy %s %u: not handed to the %s: its copy there is dead (DEADKEEP)\n",
+                                   e->name, e->hash, e->guest_runs ? "guest" : "host");
+            e->guest_runs = was;
+        }
     }
     if (e->guest_runs && !was) e->owner_pid = (int8_t)gid;
     if (e->guest_runs != was) {

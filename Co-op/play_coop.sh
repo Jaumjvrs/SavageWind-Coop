@@ -526,7 +526,7 @@ MODS_FP="$(compute_mods_fp)"
 STAMP="$OVERLAY/coop_overlay_version.txt"
 MODS_STAMP_FILE="$OVERLAY/coop_mods_stamp.txt"
 STAMP_OK=0
-if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-08-gamesize" ]]; then
+if [[ -f "$STAMP" ]] && [[ "$(head -n 1 "$STAMP" | tr -d '\r\n')" == "2026-12-09-lookicons" ]]; then
     STAMP_OK=1
 fi
 MODS_STAMP_OK=0

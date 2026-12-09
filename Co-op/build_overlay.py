@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-08-gamesize'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-09-lookicons'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1041,7 +1041,9 @@ LOOK_PACK_RE = re.compile(
 LOOK_EXTRA_RE = re.compile(
     r'^(Model/(Player_Animation(_NoFace)?|Motorcycle_Animation|Custom_[^/]+|Item_Parastole\w*?)(\.Tex)?\.sbfres'
     r'|Actor/Pack/Armor_\w+\.sbactorpack'
-    r'|Physics/Cloth/Armor_\w+/.+)$'
+    r'|Physics/Cloth/Armor_\w+/.+'
+    + (r'|UI/StockItem/(Armor_|PlayerStole|Obj_Head_)[^/]*\.sbitemico' if os.environ.get('SAVAGEWIND_COOP_LOOKICONS') != '0'
+       else '') + r')$'  # (#96: the icons of what the player wears; LOOK_ICON_RE)
 )
 # (2026-12-01 hairglider) A look's own paraglider (Zelda's Ballad changes Item_Parastole2.Tex in its TitleBG.pack).
 # The local player gets it from the look's pack / folder (plain name). The partner's glider puppet used the plain name
@@ -1416,23 +1418,46 @@ def swmm_looks_from_merged(look_specs, look_opts):
     if not SWMM_MERGED:
         return 0
     n = 0
-    for name, d, _s in look_specs:
+    for i, (name, d, _s) in enumerate(look_specs):
         others, conv, _opt = SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(d)), (set(), 0, False))
         if not conv:
+            continue
+        # (2026-12-08 TOPONLY) the merged copy of a file is the top character mod's: in a profile with Linkle above two
+        # Zelda's Ballad mods, every look took Linkle's GameROMPlayer and voice (the launcher already said "under
+        # another character mod: not taken"). Only the first (top) look takes files from it. SAVAGEWIND_COOP_TOPONLY=0: off.
+        if i > 0 and os.environ.get('SAVAGEWIND_COOP_TOPONLY') != '0':
+            print(f'mods: look {name}: under another character mod: its other look files are not taken from SWMM\'s '
+                  f'merged overlay (they are the top mod\'s there)')
             continue
         want = set(others)
         if os.environ.get('SAVAGEWIND_COOP_OPTMERGED') != '0':
             for od in look_opts.get(name, []):
                 o_others = SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(od)), (set(),))[0]
                 want |= {r for r in o_others if not _option_world_pack(r)}
-        if want:
-            n += _swmm_look_from_merged(d, want, SWMM_MERGED)
+        if want:  # (#96: icons only for the top look: the merged copy of an icon is the top character mod's)
+            n += _swmm_look_from_merged(d, want, SWMM_MERGED, icons=i == 0)
     return n
+
+
+# (2026-12-08, GitHub #96: "with Linkle I only get the player models") A character mod's item icons (Zelda's Ballad: 784
+# armor icons with her wearing them) are left out by the look-only rule. The icons of what the player wears (armor,
+# paraglider, worn items) are look files now: served only to that look's player (coop_look*/UI/StockItem/). An option's
+# other icons (Linkle's Royal Weapons: its 5 weapons) belong with its world actor packs, for everyone.
+# SAVAGEWIND_COOP_LOOKICONS=0: off.
+LOOK_ICON_RE = re.compile(r'^UI/StockItem/(Armor_|PlayerStole|Obj_Head_)[^/]*\.s?bitemico$')
+
+
+def look_icons_enabled():
+    return os.environ.get('SAVAGEWIND_COOP_LOOKICONS') != '0'
 
 
 def _option_world_rel(r):
     """An option's world actor pack, by its packed name (UKMM drops the Yaz0 's': Actor/Pack/X.bactorpack): the game's
-    name (Actor/Pack/X.sbactorpack), or None for anything else (look actors included)."""
+    name (Actor/Pack/X.sbactorpack), or None for anything else (look actors included). (#96) Also an option's icon of
+    something the player doesn't wear (UI/StockItem/X.sbitemico)."""
+    if (r.startswith('UI/StockItem/') and r.endswith(('.bitemico', '.sbitemico')) and look_icons_enabled()
+            and not LOOK_ICON_RE.match(r)):
+        return r if r.endswith('.sbitemico') else r[:-len('.bitemico')] + '.sbitemico'
     if not r.startswith('Actor/Pack/') or not r.endswith(('.bactorpack', '.sbactorpack')):
         return None
     g = r if r.endswith('.sbactorpack') else r[:-len('.bactorpack')] + '.sbactorpack'
@@ -1467,7 +1492,7 @@ SWMM_MERGED = None
 MERGED_RSTB_SRC = None
 
 
-def _swmm_look_from_merged(d, others, merged):
+def _swmm_look_from_merged(d, others, merged, icons=True):
     if os.environ.get('SAVAGEWIND_COOP_PACKEDLOOKFILES') == '0' or not os.path.isdir(merged):
         return 0
     import shutil
@@ -1479,7 +1504,8 @@ def _swmm_look_from_merged(d, others, merged):
             want.add(m.group(1) + 's' + m.group(2))
     loose = []
     for r in sorted(want):
-        if not (r.startswith(('Actor/Pack/Armor_', 'Physics/Cloth/Armor_')) or r == 'Sound/Resource/PlayerVoice.bars'):
+        if not (r.startswith(('Actor/Pack/Armor_', 'Physics/Cloth/Armor_')) or r == 'Sound/Resource/PlayerVoice.bars'
+                or (icons and look_icons_enabled() and LOOK_ICON_RE.match(r) and r.endswith('.sbitemico'))):
             continue
         src, dst = os.path.join(merged, *r.split('/')), os.path.join(d, *r.split('/'))
         if os.path.isfile(src) and not os.path.isfile(dst):

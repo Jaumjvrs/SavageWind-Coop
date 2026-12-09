@@ -412,6 +412,15 @@ static void astree_settle(CoopAsTree *t) {
     uint16_t body = idle == n0 ? t->as[0] : as_name_index(idle);
     if (!body) return;  // (not in the table: leave it)
     uint16_t face = as_name_index("FaceDefault"), skin = t->as[4 * COOP_AS_LAYERS];
+    // (FACEHOLD, GitHub #95 "the 'no weapon' face and voice play again after every menu") FaceDefault here made the
+    // face slot change at each menu and change BACK to the stale name it still held (FaceWeaponEquipNG long after the
+    // try) when the menu closed: the other side saw a new start, played the face and its voice (PV023) again. While
+    // paused the face slot is now sent as it is (same name, same restart counter): nothing starts there.
+    // SAVAGEWIND_COOP_FACEHOLD=0: FaceDefault as before.
+    static int facehold = -1;
+    if (facehold < 0) facehold = look_on("SAVAGEWIND_COOP_FACEHOLD");
+    uint16_t face_keep[COOP_AS_LAYERS];
+    for (int l = 0; l < COOP_AS_LAYERS; l++) face_keep[l] = t->as[3 * COOP_AS_LAYERS + l];
     for (int i = 0; i < ASTREE_N; i++) t->as[i] = 0;
     t->as[0] = t->as[1 * COOP_AS_LAYERS] = body;
     if (pad && pad_dev.as[0]) {  // (`coop padas`, dev: try other poses for the menu)
@@ -419,6 +428,8 @@ static void astree_settle(CoopAsTree *t) {
         t->as[1 * COOP_AS_LAYERS + 1] = pad_dev.as[2];
     }
     t->as[3 * COOP_AS_LAYERS] = face;
+    if (facehold && face_keep[0])
+        for (int l = 0; l < COOP_AS_LAYERS; l++) t->as[3 * COOP_AS_LAYERS + l] = face_keep[l];
     t->as[4 * COOP_AS_LAYERS] = skin;
     for (int i = 0; i < 5; i++) t->f[i] = 0;  // (kinds 0..4: the sticks)
     memset(t->vel, 0, sizeof t->vel);
@@ -654,10 +665,12 @@ static bool puppet_as_same(const char *now, const char *want) {
     return !strcmp(now, want) || (!strcmp(want, "Wait") && !strcmp(now, "CoopArmWaitT"));
 }
 
+static volatile int equipon_dev = -1;  // (`coop equipon 0|1`, dev: the EQUIPON promotion live, astree_frame)
+static bool astree_face_quiet;  // (RETURNFACE, astree_frame) faces start without their voice (a re-entry, not a new face)
 static void astree_play_all(Cpu *c, const char *name, int s, int l) {
-    if (name && !strncmp(name, "Face", 4)) lookvoice_play_as(c, name);  // (2026-12-04: its grunt; the face still plays)
+    if (name && !strncmp(name, "Face", 4) && !astree_face_quiet) lookvoice_play_as(c, name);  // (2026-12-04: its grunt; the face still plays)
     if (name && !strncmp(name, "Voice", 5)) {
-        lookvoice_play_as(c, name);  // (2026-12-01, coop/voices.inc)
+        if (!astree_face_quiet) lookvoice_play_as(c, name);  // (2026-12-01, coop/voices.inc)
         if (lookvoice_link_partner()) return;  // (#30: the figure's own Voice AS would speak with our mod's voice)
     }
     if (name) name = avatar_as_alias(name);
@@ -1067,6 +1080,36 @@ static bool astree_frame(Cpu *c, bool resync) {
         if (t.as[up] && t.as[up] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[up]], "Grab"))
             t.as[main] = t.as[up], t.seq[main] = t.seq[up], t.as[up] = 0;
     }
+    // (dev, GitHub #95 bug 1) SAVAGEWIND_COOP_EQUIPTRACE=1: while a WeaponEquip* AS is sent or shown, each frame the
+    // sender's 0.0 / 1.0 / 1.1 / 2.0 (name.seq, before the promotions below) and what the avatar plays there (name and
+    // frame). `coop equipon 0|1` switches the EQUIPON promotion live (equipon_dev).
+    {
+        static int et = -1;
+        if (et < 0) et = getenv("SAVAGEWIND_COOP_EQUIPTRACE") && atoi(getenv("SAVAGEWIND_COOP_EQUIPTRACE")) > 0;
+        static unsigned esaid;
+        uint64_t av = astree.targets[0];
+        const int li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
+        bool any = false;
+        for (int j = 0; j < 4 && et; j++) {
+            if (t.as[li[j]] && t.as[li[j]] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[li[j]]], "WeaponEquip")) any = true;
+            if (av && starts(as_layer_name(as_layer_rec(av, li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS)), "WeaponEquip")) any = true;
+        }
+        if (et && any && esaid++ < 1500) {
+            char s[600];
+            int k = snprintf(s, sizeof s, "[coop] equiptrace:");
+            for (int j = 0; j < 4; j++)
+                k += snprintf(s + k, sizeof s - k, " %d.%d=%s.%u", li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS,
+                              t.as[li[j]] < COOP_AS_NAME_COUNT && t.as[li[j]] ? coop_as_names[t.as[li[j]]] : "-", t.seq[li[j]]);
+            k += snprintf(s + k, sizeof s - k, " | avatar");
+            for (int j = 0; j < 4 && av && k < (int)sizeof s - 80; j++) {
+                uint64_t rec = as_layer_rec(av, li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS);
+                uint64_t tm = as_layer_time(c, rec);
+                k += snprintf(s + k, sizeof s - k, " %d.%d=%s f %.1f w %.2f", li[j] / COOP_AS_LAYERS, li[j] % COOP_AS_LAYERS,
+                              as_layer_name(rec), tm ? LDF32(tm + 4) : -1.0f, rec ? LDF32(rec + 0x10) : -1.0f);
+            }
+            LOG("%s\n", s);
+        }
+    }
     // (2026-11-30, issue #16) Unarmed draw-weapon (WeaponEquipNG): on the player it plays in 0.0 (legs) + 2.0
     // (Clavicle_R only) while 1.0 stays Wait/Move, so on the avatar the torso and head stayed frozen in Wait/Move
     // instead of turning toward the empty hand (shot1.png). Promote 2.0 WeaponEquipNG into 1.0 (when 0.0 is also
@@ -1094,13 +1137,31 @@ static bool astree_frame(Cpu *c, bool resync) {
         // promoting that would replay the draw on the upper body. SAVAGEWIND_COOP_EQUIPON=0: off.
         static int equipon_on = -1;
         static uint16_t on_idx, off_idx;
+        if (equipon_dev >= 0) equipon_on = equipon_dev, equipon_dev = -1;  // (`coop equipon`, dev)
         if (equipon_on < 0) {
             equipon_on = look_on("SAVAGEWIND_COOP_EQUIPON");
             on_idx = as_name_index("WeaponEquipOn"), off_idx = as_name_index("WeaponEquipOff");
             LOG("[coop] tree: armed draw/sheathe upper-body promotion: %s\n", equipon_on ? "on" : "off");
         }
-        if (equipon_on && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] == t.as[arm] &&
-            !t.as[up])
+        // (EQUIPLATE, GitHub #95 bug 1; probe_equip95 EQUIPTRACE: on a sheathe the sender's 1.1 still held WaitUpper
+        // for 5-9 frames, so the promotion began only then: 1.0 jumped from Wait to the sheathe's frame 0 while the
+        // legs were already 9 frames in, and right back to Wait when 0.0 ended - the upper body restarted the draw /
+        // sheathe out of step.) The promotion is decided once per draw/sheathe, on its first frame: not possible then,
+        // the whole one plays as sent (2.0, Clavicle_R). SAVAGEWIND_COOP_EQUIPLATE=0: off (promoted whenever it can).
+        static int equiplate = -1;
+        static uint16_t eq_as;
+        static uint8_t eq_seq;
+        static bool eq_ok;
+        if (equiplate < 0) equiplate = look_on("SAVAGEWIND_COOP_EQUIPLATE");
+        bool eq_cand = t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] == t.as[arm];
+        if (eq_cand && (t.as[arm] != eq_as || t.seq[arm] != eq_seq)) {
+            eq_as = t.as[arm], eq_seq = t.seq[arm], eq_ok = !t.as[up];
+            if (equiplate && !eq_ok && coop_look_log())
+                LOG("[coop] tree: %s starts with 1.1 busy: not promoted (EQUIPLATE)\n", coop_as_names[eq_as]);
+        } else if (!eq_cand) {
+            eq_as = 0;
+        }
+        if (equipon_on && eq_cand && !t.as[up] && (eq_ok || !equiplate))
             t.as[main] = t.as[arm], t.seq[main] = t.seq[arm], t.as[arm] = 0;
     }
     astree_map(&t);
@@ -1138,9 +1199,38 @@ static bool astree_frame(Cpu *c, bool resync) {
     bool fid_start;
     const char *fid = idle_fidget_frame(&t, &fid_start);
     if (fid_start) start[0] = true, start[1 * COOP_AS_LAYERS] = start[1 * COOP_AS_LAYERS] || t.as[1 * COOP_AS_LAYERS] != 0;
+    // (RETURNFACE, GitHub #95) An older partner build sends FaceDefault while its menu is open, then the face name it
+    // held before, with the same restart counter, when the menu closes: that is the same face instance coming back, not
+    // a new start (it replayed the "no weapon" face and its voice after every menu). It is not played again; the avatar
+    // keeps the face it has until the name or the counter changes. And a start because the avatar comes back to the
+    // partner's tree (enter) or a new puppet (resync) plays faces without their voice (FACEHOLD on the sender side).
+    // SAVAGEWIND_COOP_RETURNFACE=0: off.
+    static int retface_on = -1;
+    static uint16_t face_default, fprev_as[COOP_AS_LAYERS], fskip_as[COOP_AS_LAYERS];
+    static uint8_t fprev_seq[COOP_AS_LAYERS], fskip_seq[COOP_AS_LAYERS];
+    if (retface_on < 0) {
+        retface_on = look_on("SAVAGEWIND_COOP_RETURNFACE");
+        face_default = as_name_index("FaceDefault");
+        LOG("[coop] tree: a face coming back after the partner's menu is not a new start (RETURNFACE): %s\n",
+            retface_on ? "on" : "off");
+    }
+    astree_face_quiet = retface_on && (enter || resync);
     for (int i = 0; i < ASTREE_N; i++) {
-        if (!start[i]) continue;
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
+        if (s == 3 && retface_on) {
+            if (start[i] && !enter && !resync && t.as[i] && face_default && astree.as[i] == face_default &&
+                t.as[i] != face_default && t.as[i] == fprev_as[l] && t.seq[i] == fprev_seq[l] && fskip_as[l] != t.as[i]) {
+                fskip_as[l] = t.as[i], fskip_seq[l] = t.seq[i];
+                static unsigned rsaid;
+                if (rsaid++ < 40)
+                    LOG("[coop] tree avatar: 3.%d %s came back after FaceDefault (seq %u): the same face, not started "
+                        "again (RETURNFACE)\n", l, coop_as_names[t.as[i]], t.seq[i]);
+            }
+            if (fskip_as[l] && (t.as[i] != fskip_as[l] || t.seq[i] != fskip_seq[l] || enter || resync)) fskip_as[l] = 0;
+            if (fskip_as[l]) continue;  // (astree.as keeps FaceDefault: what the avatar shows)
+            if (start[i] && t.as[i] != astree.as[i]) fprev_as[l] = astree.as[i], fprev_seq[l] = astree.seq[i];
+        }
+        if (!start[i]) continue;
         bool fid_layer = fid && !astree.idf.done && (i == 0 || i == 1 * COOP_AS_LAYERS);
         if (t.as[i]) astree_play_all(c, fid_layer ? fid : coop_as_names[t.as[i]], s, l);
         else if (astree.as[i] || enter) astree_play_all(c, NULL, s, l);
@@ -1152,6 +1242,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
         astree.as[i] = t.as[i], astree.seq[i] = t.seq[i];
     }
+    astree_face_quiet = false;
     // (dev, 2026-12-05) SAVAGEWIND_COOP_THROWTRACE=1: while the partner's 0.0 is WeaponThrow*, each frame what the
     // avatar really plays in 0.0 / 1.0 / 1.1 and their frames (the throw showed no swing on the avatar)
     {

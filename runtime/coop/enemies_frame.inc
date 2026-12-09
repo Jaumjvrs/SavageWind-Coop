@@ -1010,7 +1010,29 @@ static void enemies_frame(Cpu *c) {
                     ST32(brcv + 0x8c, 0);
                 }
             }
-            if (life < e->last && e->apart_ns && !e->mine && (stal_body_name(e->name) || e->down_copy)) {
+            // (DOWNLIFE, GitHub #95 "dark enemy": a copied knock-down went in the same frame as the partner's damage
+            // write, so the game's 1-damage knock took 1 from the written life: "apart here: life 3 -> 2", and the copy
+            // stayed 1 below the owner for good; the kill here then sent 2 to an owner at 3.) On a copy knocked down
+            // here, a drop that is not our player's hit (no attack of ours in 1.5 s) is the game's knock: the life is
+            // given back (the owner's damage still comes as writes). Our player's hit while it lies there counts as
+            // ours (sent). SAVAGEWIND_COOP_DOWNLIFE=0: off (not sent, not given back, as before).
+            static int downlife_c = -1;
+            bool downlife = false;
+            if (life < e->last && e->apart_ns && !e->mine && e->down_copy && !stal_body_name(e->name) &&
+                env_on("SAVAGEWIND_COOP_DOWNLIFE", &downlife_c)) {
+                downlife = true;
+                bool ours = our_attack_ns && now - our_attack_ns < 1500000000ull;
+                int32_t back = ours ? (e->down_plus_ns && now - e->down_plus_ns < 500000000ull ? 1 : 0) : e->last - life;
+                if (back > e->last - life) back = e->last - life;
+                e->down_plus_ns = 0;
+                if (back > 0) {
+                    ST32(e->actor + ENEMY_LIFE, (uint32_t)(life + back));
+                    LOG("[coop] enemy %s %u: knocked down here: life %d -> %d is the game's knock, not a hit: %d given "
+                        "back (DOWNLIFE)\n", e->name, e->hash, e->last, life, back);
+                    life += back;
+                }
+            }
+            if (life < e->last && e->apart_ns && !e->mine && (stal_body_name(e->name) || (e->down_copy && !downlife))) {
                 // (STALAPART, below) the game's own knock-apart hit on a copy that falls apart here, not our player's:
                 // not sent (it would knock the runner's again while it is in pieces)
                 LOG("[coop] enemy %s %u: apart here: life %d -> %d (the knock-apart hit here: not sent)\n", e->name,
@@ -1018,8 +1040,25 @@ static void enemies_frame(Cpu *c) {
             } else if (life < e->last && !stal_loop) {
                 e->own += (uint32_t)(e->last - life);
                 e->hurt_ns = now;
+                if (e->following) e->react_ns = now;  // (HITREACT, enemy_follow: the owner's reaction starts again)
                 LOG("[coop] enemy %s %u hit here: life %d -> %d (own damage %u)\n", e->name, e->hash, e->last, life,
                     e->own);
+                // (KILLPASS, GitHub #95: our hit killed our copy, life 2 -> 0, but the totals left the owner's at 1:
+                // dead here, alive and fighting there) A hit that kills our copy kills the enemy: our total grows by
+                // what the shared totals still leave, so the other games reach 0 too. Not Stal (their life is not
+                // their fate). SAVAGEWIND_COOP_KILLPASS=0: off.
+                static int killpass_c = -1;
+                if (life <= 0 && e->last > 0 && e->base > 1 && !strstr(e->name, "Stal") &&
+                    env_on("SAVAGEWIND_COOP_KILLPASS", &killpass_c)) {
+                    uint32_t kr = coop_net_remote_damage(e->hash);
+                    int64_t left = (int64_t)e->base - (e->own - e->own_base) -
+                                   (kr - (kr >= e->remote_base ? e->remote_base : kr));
+                    if (left > 0) {
+                        e->own += (uint32_t)left;
+                        LOG("[coop] enemy %s %u: our hit killed it here; the shared totals left it %lld: sent as ours too "
+                            "(own damage %u, KILLPASS)\n", e->name, e->hash, (long long)left, e->own);
+                    }
+                }
                 // (2026-12-01) our hit killed a Stal head we only follow: the game does not run its head death with
                 // the AI off, so remove the copy here; the hit (own damage) goes to the side that runs it.
                 if (stalsync2_on() && stal_head_name(e->name) && life <= 0 && !e->mine) {
@@ -1112,6 +1151,7 @@ static void enemies_frame(Cpu *c) {
             }
             uint32_t remote = coop_net_remote_damage(e->hash);
             if (e->remote_known && remote > e->applied_remote) e->peer_hit_ns = now;  // (aggro: the peer hit it)
+            if (e->remote_known && remote > e->applied_remote && e->following) e->react_ns = now;  // (HITREACT, enemy_follow)
             if (!e->remote_known) {
                 e->hitfx_remote = remote;
                 if (stalsync2_on() && stal_body_name(e->name)) e->applied_remote = remote;
@@ -1124,6 +1164,12 @@ static void enemies_frame(Cpu *c) {
             else enemy_owner(c, e, now);
             int64_t target = (int64_t)e->base - (e->own - e->own_base) - (remote - (remote >= e->remote_base ? e->remote_base : remote));
             if (target < 0) target = 0;
+            // (PEERKILL, gate.inc world_event) the partner's game said it died there right after their hit: dead here too
+            bool peer_kill = false;
+            if (e->peer_dead_ns && target > 0 && life > 0 && !settling) {
+                peer_kill = true;
+                target = 0;
+            }
             // (0.1.1, STALBODY) A Stal body's life is not its fate: it falls apart at 0 and gets up while its head
             // lives, and dies for good when the HEAD dies (playtest: a spin attack killed both heads, then both
             // bodies went 1 -> 0). The heads are shared enemies of their own, so the partner's body damage is not
@@ -1371,12 +1417,19 @@ static void enemies_frame(Cpu *c) {
                         end = "the hit did not knock it down";
                     else if (t > 12.0)
                         end = "12 s";
-                    else if (e->apart_took && t > 1.0 && !own_down)
+                    // (DOWNBOTH, GitHub #95 "the get-up teleports": ours got up first and followed again while the
+                    // owner's still lay there, so it played DownWait / DownRecover a second time and was pulled over)
+                    // Up again here AND there. SAVAGEWIND_COOP_DOWNBOTH=0: ours alone, as before.
+                    static int downboth_c = -1;
+                    bool their_down = dfresh && (!strncmp(das, "BlownOff", 8) || !strncmp(das, "Down", 4));
+                    if (!end && e->apart_took && t > 1.0 && !own_down &&
+                        !(their_down && env_on("SAVAGEWIND_COOP_DOWNBOTH", &downboth_c)))
                         end = "up again";
                     if (end) {
                         if (!e->apart_took) e->apart_skip_ns = now;
                         LOG("[coop] enemy %s %u: knock-down here ends after %.1f s (%s; own AS %s, theirs %s): following "
                             "again\n", e->name, e->hash, t, end, dlas, dfresh ? das : "-");
+                        if (e->apart_took) e->down_end_ns = now;  // (DOWNEASE, enemy_follow)
                         e->apart_ns = 0, e->apart_pending = false, e->apart_took = false, e->down_copy = false;
                     }
                 } else if (!e->apart_ns && life > 0 && e->following && dfresh && !strncmp(das, "BlownOff", 8) &&
@@ -1509,7 +1562,13 @@ static void enemies_frame(Cpu *c) {
                 // game's way). The drop to `target` is then ours to expect, not our player's damage. If the game
                 // has not applied it after 0.3 s (a state that ignores hits), the life is written directly.
                 bool host = e->mine;  // (the side running the enemy's AI: its copy is the real one)
-                if (host && remote > e->applied_remote && flinch_on()) {
+                if (host && peer_kill && !e->inject_ns) {
+                    // (PEERKILL) ours runs it: the killing blow as a received hit, so the game plays its death
+                    if (enemy_hit(e->actor, (int)life)) e->inject_ns = now;
+                    e->last = 0;
+                    LOG("[coop] enemy %s %u: the partner's game killed it after their hit: life %d -> 0 here as a hit "
+                        "(PEERKILL)\n", e->name, e->hash, life);
+                } else if (host && remote > e->applied_remote && flinch_on()) {
                     // (2026-12-01) enemy_hit: a class without a damage receiver at +0x840 (a Stal head among them)
                     // gets the life written instead; otherwise the game applies the hit itself.
                     if (enemy_hit(e->actor, (int)(life - target)))
@@ -1522,7 +1581,13 @@ static void enemies_frame(Cpu *c) {
                 } else if (host && e->inject_ns && now - e->inject_ns < 300000000ull) {
                     e->last = (int32_t)target;  // (waiting for the game to apply the hit)
                 } else {
-                    ST32(e->actor + ENEMY_LIFE, (uint32_t)target);
+                    // (DOWNLIFE) the copied knock-down's 1-damage hit is still waiting in the receiver (+1 life given
+                    // for it this frame): the write keeps that +1, so the game's knock lands on the partner's life
+                    uint64_t drcv = LD64(e->actor + ENEMY_RECEIVER);
+                    int32_t plus = !host && target > 0 && e->down_copy && e->down_plus_ns && now - e->down_plus_ns < 200000000ull &&
+                                   in_guest(drcv) && LD32(drcv + 0x44) == 1 && env_on("SAVAGEWIND_COOP_DOWNLIFE", &downlife_c);
+                    if (plus) e->down_plus_ns = 0;
+                    ST32(e->actor + ENEMY_LIFE, (uint32_t)(target + plus));
                     e->last = (int32_t)target;
                     LOG("[coop] enemy %s %u hit by the other player: life %d -> %lld (their damage %u)%s\n", e->name,
                         e->hash, life, (long long)target, remote, e->inject_ns ? " (the hit was ignored)" : "");
@@ -1578,6 +1643,26 @@ static void enemies_frame(Cpu *c) {
                                (e->peer_hit_ns && now - e->peer_hit_ns < FIGHT_HIT_NS) ||
                                lookout_rings_here(c, e));  // (LOOKOUT: its talk was not broken off - sim bB1)
                 stal_head_settle(c, e, "this side runs it now");  // (STALHEADFALL: a loose skull, above)
+                // (DIEWAKE, GitHub #95 "dark enemy": a copy that showed the other side's Die was taken over and
+                // "kicked awake" out of it: it fought on, dark, on one screen only) The copy we take over shows a
+                // death there: no wake, no kick; it dies here too (the killing blow as a hit, so the game plays it).
+                // SAVAGEWIND_COOP_DIEWAKE=0: off.
+                static int diewake_c = -1;
+                if (!strncmp(shown, "Die", 3) && !strstr(e->name, "Stal") && !e->animal &&
+                    env_on("SAVAGEWIND_COOP_DIEWAKE", &diewake_c)) {
+                    enemy_ai(e, true);
+                    e->following = false;
+                    int32_t dl = (int32_t)LD32(e->actor + ENEMY_LIFE);
+                    if (dl > 0) {
+                        if (!enemy_hit(e->actor, dl)) ST32(e->actor + ENEMY_LIFE, 0);
+                        e->peer_dead_ns = now;  // (PEERKILL: no life back from the totals; 0.3 s on, written)
+                        e->inject_ns = now;
+                    }
+                    e->last = 0;
+                    LOG("[coop] enemy %s %u: this side runs it now, but it showed the other side's %s (life %d here): no "
+                        "wake, it dies here too (DIEWAKE)\n", e->name, e->hash, shown, dl);
+                    continue;
+                }
                 enemy_ai(e, true);
                 e->following = false;
                 bool local_hit = e->hurt_ns && now - e->hurt_ns < KICK_NS && e->last > 0 && !e->animal;

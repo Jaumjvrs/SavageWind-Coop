@@ -1,5 +1,27 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.8 (2026-12-09)
+
+Same co-op protocol as 0.5.6 and 0.5.7.x (123), so they play together, but the enemy fixes work best when both
+players have 0.5.8. Players with a character mod get their co-op files rebuilt once at the next start.
+
+#### Fixed
+- **An enemy was dead on one screen and still alive, dark and standing on the other (#95)**: after a knock-down the
+  two games could disagree on its life by one, so the killing hit did not kill it in the other game, and the enemy
+  could even be handed to the dead copy and woken out of its death. Both games now agree, and a kill is a kill on
+  both screens.
+- **The other player's enemy stood still under your hits, then teleported when it got up (#95)**: it now flinches on
+  every hit, stays down until it is up in both games, and slides into place instead of jumping.
+- **The partner's "no weapon" face and voice played again every time a menu closed (#95)**: it plays once now.
+- **The partner's sheathe sometimes restarted on the upper body (#95)**.
+- **With several character mods in one SWMM+ profile, every look got the top mod's voice and animations** (e.g. both
+  Zelda's Ballad looks spoke and moved like Linkle): each look now keeps its own; the top mod's are used only for it.
+
+#### New
+- **Character mod item icons (#96)**: a character mod's icons of the armor and clothes you wear (Zelda's Ballad has
+  784, showing her wearing them) are now shown to that look's player, while other players keep the normal ones. Icons
+  that come with a mod option's weapons (Linkle's Royal Weapons) are shown to everyone, like the weapons.
+
 ## 0.5.7.2 (2026-12-08)
 
 Same co-op protocol as 0.5.6, 0.5.7 and 0.5.7.1 (123), so they play together. **Recommended for everyone who uses a

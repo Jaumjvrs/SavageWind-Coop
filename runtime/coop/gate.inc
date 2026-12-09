@@ -711,6 +711,23 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             bool replay = w.area == SK_REPLAY;  // (SESSIONKILLS: a partner's earlier kill, sent again)
             sk_record(w.flag, w.hashid);  // (also while loading: set when our world is loaded, sk_frame)
             if (!fardeath_on() || !local_in_world() || gdt_get_bool(w.flag) != 0) return;
+            // (PEERKILL, GitHub #95 "dark enemy": the partner's hit killed their copy, but the damage totals left ours
+            // at 1-3 life: dead there, alive and fighting here) An enemy that is set up and alive here, which the
+            // partner hit in the last 5 s, dies here too (enemies_frame.inc: as a hit when we run it, else its life).
+            // SAVAGEWIND_COOP_PEERKILL=0: off (left to the enemy sync, as before).
+            static int peerkill_c = -1;
+            for (int k = 0; k < enemy_count && !replay; k++) {
+                struct Enemy *pk = &enemies[k];
+                uint64_t pnow = plat_now_ns();
+                if (pk->hash == w.hashid && pk->actor && enemy_alive(pk) && pk->last > 0 && pk->base > 1 &&
+                    enemy_body(pk->actor) && pk->peer_hit_ns && pnow - pk->peer_hit_ns < 5000000000ull &&
+                    !strstr(pk->name, "Stal") && env_on("SAVAGEWIND_COOP_PEERKILL", &peerkill_c)) {
+                    pk->peer_dead_ns = pnow;
+                    LOG("[coop] enemy flag %s from the partner: died there right after their hit, alive here (life %d, "
+                        "%s): dies here too (PEERKILL)\n", w.flag, pk->last, pk->mine ? "we run it" : "we follow it");
+                    return;
+                }
+            }
             for (int k = 0; k < enemy_count && !replay; k++)
                 if (enemies[k].hash == w.hashid && enemies[k].actor && enemies[k].last > 1) {
                     LOG("[coop] enemy flag %s from the partner: it is set up and alive here: left to the enemy sync\n",
