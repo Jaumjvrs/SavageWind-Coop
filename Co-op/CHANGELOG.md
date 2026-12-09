@@ -1,5 +1,16 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.8.1 (2026-12-09)
+
+Same co-op protocol as 0.5.6 to 0.5.8 (123), so they play together; the pouch sharing below needs 0.5.8.1 on every
+player's PC (older versions ignore it).
+
+#### Fixed
+- **Hestu's pouch upgrades did not reach the other players, but the Korok Seeds were shared (#97)**: with Shared
+  progression on, a weapon, bow or shield slot bought by one player is now added for everyone, like hearts and
+  stamina, and a new partner gets the larger pouch. With Shared inventory off, the other players pay the seeds too
+  (as at a Goddess Statue), so nobody gets a free slot.
+
 ## 0.5.8 (2026-12-09)
 
 Same co-op protocol as 0.5.6 and 0.5.7.x (123), so they play together, but the enemy fixes work best when both

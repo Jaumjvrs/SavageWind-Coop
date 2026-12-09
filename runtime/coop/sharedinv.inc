@@ -341,6 +341,11 @@ static struct {
     uint64_t orb_drop_ns;
     bool prog_was_on;
 
+    int32_t prev_pouch[3];  // (POUCHSHARE) weapon / bow / shield slots, 0 = no baseline
+    int32_t prev_seeds;     // (POUCHSHARE) Obj_KorokNuts count, -1 = unknown
+    int32_t seed_drop;      // (POUCHSHARE) seeds lost while the slots stayed the same (Hestu takes them first)
+    uint64_t seed_drop_ns;
+
     int32_t prev_rupees;   // (108) CurrentRupee snapshot, -1 = unknown
     bool rupees_was_on;
     uint64_t inv_peer_sess[COOP_MAX_PLAYERS], prog_peer_sess[COOP_MAX_PLAYERS], rupee_peer_sess[COOP_MAX_PLAYERS];
@@ -631,6 +636,84 @@ static bool sinv_apply_stamina(int32_t new_max_stam) {
     return ok1 || ok2;
 }
 
+// (POUCHSHARE, GitHub #97: "Hestu's pouch slot upgrades do not sync": the seeds were shared, the slots not) The pouch
+// sizes (Hestu's weapon / bow / shield slots) are Shared progression like hearts and stamina: a rise is sent, the
+// receiver raises its own to it (never lowers), and a new partner gets ours with the other progression. With Shared
+// inventory off, the partner also pays the Korok Seeds (as Goddess Statue orbs, STATUEORBS). SAVAGEWIND_COOP_POUCHSHARE=0: off.
+static const char *const sinv_pouch_flag[3] = {"WeaponPorchStockNum", "BowPorchStockNum", "ShieldPorchStockNum"};
+static const int32_t sinv_pouch_lo[3] = {8, 5, 4}, sinv_pouch_hi[3] = {20, 14, 20};
+static bool sinv_pouch_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_POUCHSHARE", &on) && shared_prog_on();
+}
+static bool sinv_pouch_read(int32_t out[3]) {
+    for (int i = 0; i < 3; i++)
+        if (!gdt_get_s32(sinv_pouch_flag[i], &out[i]) || out[i] < sinv_pouch_lo[i] || out[i] > sinv_pouch_hi[i])
+            return false;
+    return true;
+}
+static bool sinv_pouch_event(const int32_t p[3], int32_t seeds_paid, CoopSharedInv *ev) {
+    memset(ev, 0, sizeof *ev);
+    ev->kind = COOP_SINV_POUCH;
+    ev->delta = p[0];
+    ev->val2 = p[1] | (p[2] << 8);
+    ev->orb_delta = (int8_t)(seeds_paid > 127 ? -127 : -seeds_paid);
+    return coop_sharedinv_ok(ev);
+}
+static void sinv_apply_pouch(Cpu *c, const CoopSharedInv *ev) {
+    int32_t cur[3], want[3] = {ev->delta, ev->val2 & 0xff, (ev->val2 >> 8) & 0xff};
+    if (!sinv_pouch_read(cur)) return;
+    for (int i = 0; i < 3; i++) {
+        if (want[i] <= cur[i]) continue;
+        bool ok = gdt_set_s32(c, sinv_pouch_flag[i], want[i]);
+        LOG("[coop] sharedinv: %s %d -> %d from the partner (POUCHSHARE)%s\n", sinv_pouch_flag[i], cur[i], want[i],
+            ok ? "" : " (failed)");
+        if (ok) cur[i] = want[i];
+    }
+    memcpy(sinv.prev_pouch, cur, sizeof cur);
+    if (ev->orb_delta < 0 && !shared_inv_on()) {
+        int32_t had = pouch_count_of("Obj_KorokNuts");
+        sinv_pouch_remove(c, "Obj_KorokNuts", -ev->orb_delta);
+        int32_t now_has = pouch_count_of("Obj_KorokNuts");
+        sinv_sync_other_baselines("Obj_KorokNuts", now_has);
+        LOG("[coop] sharedinv: paid %d Korok Seeds for the partner's Hestu slot (pouch %d -> %d)\n", -ev->orb_delta,
+            had, now_has);
+    }
+    sinv.prev_seeds = pouch_count_of("Obj_KorokNuts"), sinv.seed_drop = 0;
+}
+// (POUCHSHARE) the local poll: a rise of any pouch size goes to the partners
+static void sinv_pouch_poll(uint64_t now, bool inv_on) {
+    int32_t p[3];
+    if (!sinv_pouch_on() || !sinv_pouch_read(p)) {
+        sinv.prev_pouch[0] = 0, sinv.prev_seeds = -1, sinv.seed_drop = 0;
+        return;
+    }
+    int32_t seeds = pouch_count_of("Obj_KorokNuts");
+    if (!sinv.prev_pouch[0]) {
+        memcpy(sinv.prev_pouch, p, sizeof p);
+        sinv.prev_seeds = seeds, sinv.seed_drop = 0;
+        LOG("[coop] sharedinv: pouch baseline weapons %d bows %d shields %d (POUCHSHARE)\n", p[0], p[1], p[2]);
+        return;
+    }
+    if (sinv.seed_drop && now - sinv.seed_drop_ns > 60000000000ull) sinv.seed_drop = 0;
+    bool rose = p[0] > sinv.prev_pouch[0] || p[1] > sinv.prev_pouch[1] || p[2] > sinv.prev_pouch[2];
+    if (rose) {
+        int32_t lost = sinv.seed_drop + ((seeds >= 0 && sinv.prev_seeds >= 0 && seeds < sinv.prev_seeds) ? sinv.prev_seeds - seeds : 0);
+        CoopSharedInv ev;
+        if (sinv_pouch_event(p, inv_on ? 0 : lost, &ev)) {
+            bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+            LOG("[coop] sharedinv: local pouch weapons %d->%d bows %d->%d shields %d->%d, seeds paid %d: %s (POUCHSHARE)\n",
+                sinv.prev_pouch[0], p[0], sinv.prev_pouch[1], p[1], sinv.prev_pouch[2], p[2], inv_on ? 0 : lost,
+                sent ? "sent" : "not sent");
+        }
+        sinv.seed_drop = 0;
+    } else if (seeds >= 0 && sinv.prev_seeds >= 0 && seeds < sinv.prev_seeds) {
+        sinv.seed_drop += sinv.prev_seeds - seeds, sinv.seed_drop_ns = now;
+    }
+    memcpy(sinv.prev_pouch, p, sizeof p);
+    sinv.prev_seeds = seeds;
+}
+
 // Live-while-paused in-place count edit for existing stackables (Materials, Arrows, Orbs, Korok Seeds).
 // Only edits item + 0x20 when the resulting count stays in 1..999 so PauseMenu UI never sees added/recycled nodes.
 static bool sinv_try_paused_stack_edit(Cpu *c, const char *name, int32_t delta) {
@@ -682,6 +765,7 @@ static void sharedinv_ev(const uint8_t *data, int len, int origin) {
         !shared_inv_on()) return;
     if ((ev.kind == COOP_SINV_RUPEE_DELTA || ev.kind == COOP_SINV_RUPEE_FLOOR) && !shared_rupees_on()) return;
     if (ev.kind == COOP_SINV_PROG && !shared_prog_on()) return;
+    if (ev.kind == COOP_SINV_POUCH && !sinv_pouch_on()) return;
 
     // Coalesce queued item deltas / floors / korok counts
     if (ev.kind == COOP_SINV_ITEM) {
@@ -913,6 +997,8 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
             }
         } else if (ev->kind == COOP_SINV_RUPEE_DELTA || ev->kind == COOP_SINV_RUPEE_FLOOR) {
             if (shared_rupees_on()) sinv_apply_rupee(c, ev);
+        } else if (ev->kind == COOP_SINV_POUCH && sinv_pouch_on()) {
+            sinv_apply_pouch(c, ev);
         } else if (ev->kind == COOP_SINV_PROG && shared_prog_on()) {
             int32_t cur_life = 0;
             float cur_stam_f = 0.0f;
@@ -1107,6 +1193,12 @@ static void sinv_pace_out(uint64_t now) {
                 budget--;
             }
         }
+        int32_t pz[3];
+        CoopSharedInv pev;
+        if (sinv_pouch_on() && sinv_pouch_read(pz) && sinv_pouch_event(pz, 0, &pev)) {  // (POUCHSHARE)
+            if (!coop_net_send_event(COOP_EV_SHAREDINV, &pev, sizeof pev)) return;
+            LOG("[coop] sharedinv: sent pouch floor weapons %d bows %d shields %d\n", pz[0], pz[1], pz[2]);
+        }
         sinv.send_prog_stats = false;
     }
     if (sinv.send_korok_count && shared_inv_on() && budget > 0) {
@@ -1188,6 +1280,12 @@ static void sinv_dev_frame(Cpu *c) {
         } else {
             LOG("[coop] revive safetest: no partner state\n");
         }
+    } else if (op == 9) {  // (POUCHSHARE) dev: pouch <weapon|bow|shield> <n>, as Hestu does it
+        int i = sinv.dev_name[0] == 'b' ? 1 : sinv.dev_name[0] == 's' ? 2 : 0;
+        int32_t before = 0;
+        gdt_get_s32(sinv_pouch_flag[i], &before);
+        bool ok = gdt_set_s32(c, sinv_pouch_flag[i], sinv.dev_val);
+        LOG("[coop] sharedinv dev: %s %d -> %d%s\n", sinv_pouch_flag[i], before, sinv.dev_val, ok ? "" : " (failed)");
     } else if (op == 7 || op == 8) {  // (108) dev: rupees <set|add> <n>
         int32_t before = 0;
         sinv_rupee_now(&before);
@@ -1373,6 +1471,7 @@ static void sharedinv_frame(Cpu *c) {
             if (new_peer) sinv_start_prog_snapshot(now, true);  // (108) once per peer session
         }
     }
+    sinv_pouch_poll(now, inv_on);  // (POUCHSHARE)
 
     // 3. (108) Share rupees: the host option; our changes go out as deltas, a new peer gets a floor
     int32_t rupee = 0;
@@ -1447,6 +1546,7 @@ static void sharedinv_reset(void) {
     sinv.prev_n = -1;
     sinv.prev_orbs = -1;
     sinv.prev_rupees = -1;
+    sinv.prev_seeds = -1;
 }
 
 static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
@@ -1504,6 +1604,11 @@ static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
         if (sinv.in_n) control_field_str(r, "queued_first", sinv.in_q[0].name);
         control_field_int(r, "korok_seeds", pouch_count_of("Obj_KorokNuts"));
         control_field_int(r, "korok_num", koroks);
+        int32_t pz[3] = {0, 0, 0};
+        for (int i = 0; i < 3; i++) gdt_get_s32(sinv_pouch_flag[i], &pz[i]);
+        control_field_int(r, "pouch_weapons", pz[0]);  // (POUCHSHARE)
+        control_field_int(r, "pouch_bows", pz[1]);
+        control_field_int(r, "pouch_shields", pz[2]);
         int32_t rupees = 0;
         gdt_get_s32("CurrentRupee", &rupees);
         control_field_int(r, "rupees", rupees);
@@ -1514,6 +1619,18 @@ static void sharedinv_cmd(int argc, char **argv, ControlReply *r) {
         control_field_int(r, "lwhits", coop_net_lwhits());
         control_field_int(r, "hostsave", coop_net_hostsave());  // (118)
         control_field_int(r, "arena", coop_net_arena());
+        return;
+    }
+    if (argc >= 5 && !strcmp(argv[2], "pouch")) {  // (POUCHSHARE) dev: pouch weapon|bow|shield <n>
+        int32_t n = atoi(argv[4]);
+        if (n < 4 || n > 20 || (strcmp(argv[3], "weapon") && strcmp(argv[3], "bow") && strcmp(argv[3], "shield"))) {
+            control_fail(r, "Usage: coop sharedinv pouch weapon|bow|shield <4..20>");
+            return;
+        }
+        snprintf(sinv.dev_name, sizeof sinv.dev_name, "%s", argv[3]);
+        sinv.dev_val = n;
+        __atomic_store_n(&sinv.dev_op, 9, __ATOMIC_RELEASE);
+        control_field_str(r, "queued", "pouch");
         return;
     }
     if (argc >= 4 && !strcmp(argv[2], "count")) {

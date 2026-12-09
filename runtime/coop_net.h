@@ -867,6 +867,10 @@ enum {
     COOP_SINV_KOROK_COUNT = 5,
     COOP_SINV_RUPEE_DELTA = 6,  // (108) rupees gained (+1..999) or spent (-999..-1)
     COOP_SINV_RUPEE_FLOOR = 7,  // (108) the giver's CurrentRupee; receiver raises its own to it
+    // (POUCHSHARE, GitHub #97: Hestu's slots) the sender's pouch sizes; the receiver raises its own to them. delta:
+    // weapon slots 8..20; val2: bow slots 5..14 | shield slots 4..20 << 8; orb_delta: the Korok Seeds the buyer paid
+    // (-127..0, only when Shared inventory is off: the partner pays too). Older builds drop this kind (no layout change).
+    COOP_SINV_POUCH = 8,
 };
 typedef struct {
     uint8_t kind;      // COOP_SINV_*

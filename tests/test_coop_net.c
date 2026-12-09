@@ -737,6 +737,18 @@ static int events_main(void) {
       b=rf; b.delta=-1; assert(!coop_sharedinv_ok(&b));
       b=rf; b.delta=1000000; assert(!coop_sharedinv_ok(&b));
       b=rf; b.orb_delta=-1; assert(!coop_sharedinv_ok(&b));
+      CoopSharedInv pp={COOP_SINV_POUCH,0,{0,0},9,5|(4<<8),""};  // (POUCHSHARE, #97) pouch sizes
+      assert(coop_sharedinv_ok(&pp));
+      b=pp; b.orb_delta=-127; assert(coop_sharedinv_ok(&b));
+      b=pp; b.orb_delta=1; assert(!coop_sharedinv_ok(&b));
+      b=pp; b.delta=7; assert(!coop_sharedinv_ok(&b));
+      b=pp; b.delta=21; assert(!coop_sharedinv_ok(&b));
+      b=pp; b.val2=4|(4<<8); assert(!coop_sharedinv_ok(&b));
+      b=pp; b.val2=15|(4<<8); assert(!coop_sharedinv_ok(&b));
+      b=pp; b.val2=5|(21<<8); assert(!coop_sharedinv_ok(&b));
+      b=pp; b.val2=5|(4<<8)|(1<<16); assert(!coop_sharedinv_ok(&b));
+      b=pp; b.name[0]='x'; assert(!coop_sharedinv_ok(&b));
+      b=pp; b.val2=14|(20<<8); b.delta=20; assert(coop_sharedinv_ok(&b));
       coop_net_set_share_prog(true); assert(coop_net_share_prog()==1);
       coop_net_set_share_prog(false); assert(coop_net_share_prog()==0);
       coop_net_set_share_inv(true); assert(coop_net_share_inv()==1);

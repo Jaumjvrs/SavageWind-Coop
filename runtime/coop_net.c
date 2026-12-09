@@ -1933,6 +1933,12 @@ bool coop_sharedinv_ok(const CoopSharedInv *e) {
         if (e->orb_delta != 0 || e->val2 != 0 || e->name[0] != 0) return false;
         return e->delta >= 0 && e->delta <= 999999;
     }
+    if (e->kind == COOP_SINV_POUCH) {  // (POUCHSHARE, #97)
+        if (e->orb_delta < -127 || e->orb_delta > 0 || e->name[0] != 0) return false;
+        int32_t bow = e->val2 & 0xff, shield = (e->val2 >> 8) & 0xff;
+        return e->delta >= 8 && e->delta <= 20 && bow >= 5 && bow <= 14 && shield >= 4 && shield <= 20 &&
+               (e->val2 >> 16) == 0;
+    }
     return false;
 }
 _Static_assert(sizeof(CoopSharedDish) == 68 && sizeof(CoopSharedDish) <= COOP_EVENT_DATA, "co-op shared dish layout (108)");
