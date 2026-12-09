@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-08-optmerged'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-08-gamesize'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -1321,6 +1321,16 @@ def swmm_convert_look_dir(d, option=False):
             except OSError:
                 pass
     if not packed:
+        # (2026-12-08, discussion 15) converted by an earlier build: the launcher's cache keeps the converted folder
+        # (stamped), so a later build (a co-op update) found no packed files, forgot the mod's other files and lost
+        # the merged-overlay look files and the options' world layers (Shield Fix). Read the list saved then.
+        try:
+            with open(os.path.join(d, SWMM_PACKED_LIST), encoding='utf-8') as fh:
+                lines = fh.read().splitlines()
+            SWMM_PACKED_OTHERS[os.path.normcase(os.path.abspath(d))] = (
+                {x for x in lines[1:] if x}, int(lines[0]), option)
+        except (OSError, ValueError, IndexError):
+            pass
         return 0, 0, 0
     zd = ukmm_dict()
     try:
@@ -1382,6 +1392,11 @@ def swmm_convert_look_dir(d, option=False):
             print(f'mods: {len(moved)} model(s) put back into its Pack/TitleBG.pack: '
                   + ', '.join(r.split('/')[-1] for r, _p in moved[:6]) + (' ...' if len(moved) > 6 else ''))
     SWMM_PACKED_OTHERS[os.path.normcase(os.path.abspath(d))] = (others, conv, option)
+    try:  # (for a later build of the same converted folder, above)
+        with open(os.path.join(d, SWMM_PACKED_LIST), 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write('\n'.join([str(conv)] + sorted(others)) + '\n')
+    except OSError:
+        pass
     # (its other files are taken from SWMM's merged overlay by swmm_looks_from_merged, once its options are read too)
     return conv, removed - failed, failed
 
@@ -1391,6 +1406,7 @@ def swmm_convert_look_dir(d, option=False):
 # models: its other files (Shield Fix: 33 Weapon_Shield packs; an animation option: AS files in GameROMPlayer) were
 # deleted, and OPTWORLD reads only BNP logs. SWMM's merged overlay holds them converted, with the ticked options applied.
 SWMM_PACKED_OTHERS = {}
+SWMM_PACKED_LIST = '.coop_swmm_packed.txt'  # (in a converted folder: its models count, then its other packed files)
 MERGED_WORLD_FILES = []  # (world-layer files copied from the merged overlay: their table entries come from SWMM's too)
 
 
@@ -1408,7 +1424,7 @@ def swmm_looks_from_merged(look_specs, look_opts):
         if os.environ.get('SAVAGEWIND_COOP_OPTMERGED') != '0':
             for od in look_opts.get(name, []):
                 o_others = SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(od)), (set(),))[0]
-                want |= {r for r in o_others if not _option_world_rel(r)}
+                want |= {r for r in o_others if not _option_world_pack(r)}
         if want:
             n += _swmm_look_from_merged(d, want, SWMM_MERGED)
     return n
@@ -1421,6 +1437,20 @@ def _option_world_rel(r):
         return None
     g = r if r.endswith('.sbactorpack') else r[:-len('.bactorpack')] + '.sbactorpack'
     return None if _LOOK_ACTOR_RE.match(g) else g
+
+
+def _option_world_pack(r):
+    """(2026-12-08, discussion 15, seen in SWMM+ 0.2.6's Zelda's Ballad.zip) _option_world_rel, or for an option's packed
+    inner file (SWMM+ keeps 'options/Shield Fix/Actor/GeneralParamList/Weapon_Shield_001.bgparamlist', not the pack) the
+    world actor pack named after it, when SWMM's merged overlay has that pack (SWMM changed it). None otherwise."""
+    g = _option_world_rel(r)
+    if g or not SWMM_MERGED or not r.startswith('Actor/') or r.startswith('Actor/Pack/'):
+        return g
+    stem = os.path.splitext(os.path.basename(r))[0]
+    g = 'Actor/Pack/' + stem + '.sbactorpack'
+    if _LOOK_ACTOR_RE.match(g) or not os.path.isfile(os.path.join(SWMM_MERGED, 'Actor', 'Pack', stem + '.sbactorpack')):
+        return None
+    return g
 
 
 # (2026-12-08, GitHub discussion 15: Zelda's Ballad's animations and voice gone after 0.5.5) A SWMM-packed character
@@ -1537,6 +1567,49 @@ def _merge_sarc(base_raw, opt_raw):
     return bytes(oead.yaz0.compress(out)) if comp else out
 
 
+def _option_gp_deepmerge(name, out, opts):
+    """(2026-12-08 OPTANIM, discussion 15: Zelda's Ballad Standalone Port's "Replacement Animations" = her walk / idle)
+    An option's BNP patches to the player's animation files (logs/deepmerge.aamp keys Pack/TitleBG.pack//
+    Actor/Pack/GameROMPlayer.sbactorpack//Actor/AS/Player_Move.bas, ...ASList/Player.baslist) were never applied: only
+    the option's model was used. They are applied to the look's GameROMPlayer (its own, else the game's) inside the
+    merged look's Pack/TitleBG.pack; look_gp_patch then lays it over the game's with grown table entries.
+    SAVAGEWIND_COOP_OPTANIM=0: off."""
+    if os.environ.get('SAVAGEWIND_COOP_OPTANIM') == '0':
+        return
+    pre = ('Pack/TitleBG.pack', GP_REL)
+    dm = {}
+    for od in opts:
+        for k, v in bnp_deepmerge(od).items():
+            if k[:2] == pre and len(k) > 2:
+                dm[k] = v
+    if not dm:
+        return
+    tb = os.path.join(out, 'Pack', 'TitleBG.pack')
+    if not os.path.isfile(tb):
+        print(f'look {name}: WARNING: its options patch the player animations, but the look has no Pack/TitleBG.pack; '
+              'not applied')
+        return
+    try:
+        s = oead.Sarc(open(tb, 'rb').read())
+        g = s.get_file(GP_REL)
+        gp_raw = bytes(g.data) if g is not None else bytes(
+            oead.Sarc(open(os.path.join(GAME, 'Pack', 'TitleBG.pack'), 'rb').read()).get_file(GP_REL).data)
+        new_gp, done = apply_deepmerge_sarc(gp_raw, dm, pre)
+        if new_gp is None:
+            print(f'look {name}: WARNING: its options\' animation patches matched no file; not applied')
+            return
+        w = oead.SarcWriter.from_sarc(s)
+        w.files[GP_REL] = new_gp
+        blob = bytes(w.write()[1])
+        os.remove(tb)  # (a hard link to the look's own file: never rewrite in place)
+        with open(tb, 'wb') as fh:
+            fh.write(blob)
+        print(f'look {name}: its options patch {len(done)} player animation file(s) '
+              f'({", ".join(sorted(n.split("/")[-1] for n, _s, _o in done))}): applied to its GameROMPlayer')
+    except Exception as e:  # (never lose the look over an option)
+        print(f'look {name}: WARNING: its options\' animation patches were not applied ({e})')
+
+
 def merge_look_options(name, base_dir, opt_dirs):
     """(2026-12-02) SWMM keeps a mod's ticked options (Linkle's Umbrella Glider: a TitleBG.pack patch with a new
     glider + Player_Animation) apart from its main files. Build <cache>/coop-merged/romfs = base dir with each option
@@ -1581,6 +1654,7 @@ def merge_look_options(name, base_dir, opt_dirs):
                 shutil.copy2(last, dst)
         print(f'look {name}: {len(opts)} SWMM option(s) laid over its files ({merged_packs} pack(s) merged): '
               + '; '.join(os.path.basename(os.path.dirname(os.path.dirname(o))) for o in opts))
+        _option_gp_deepmerge(name, out, opts)
         return out
     except Exception as e:  # (never lose the look over an option: keep the base files)
         print(f'look {name}: WARNING: could not apply its SWMM options ({e}); using its main files only')
@@ -1594,6 +1668,45 @@ def merge_look_options(name, base_dir, opt_dirs):
 # deepmerge targets, patched over the option's / the mod's / the game's pack) become a world layer of their own.
 # SAVAGEWIND_COOP_OPTWORLD=0: off.
 _LOOK_ACTOR_RE = re.compile(r'^Actor/Pack/(Armor_|Player|GameROMPlayer|Link|Obj_DLC_HeroSoul|Item_Chilled)')
+
+
+# (2026-12-08, discussion 15: Zelda's Ballad Standalone Port + "Replacement Animations" stuck loading, no crash) The
+# option's animation lists use a NEW model file, Model/Zelda_CameraPoses.sbfres (her camera poses), which the game does
+# not have. A look takes only its look models, so it was left out and the world never loaded (the player's animation
+# resources wait for it). An option's models the game has no file of are now laid over the world as is, each with a
+# table entry (its size + LOOK_RSTB_KB). SAVAGEWIND_COOP_OPTMODELS=0: off.
+OPTION_NEW_MODELS = {}  # RSTB name (Model/X.bfres) -> entry
+
+
+def look_option_new_models(name, opt_dirs, seen_dirs):
+    if os.environ.get('SAVAGEWIND_COOP_OPTMODELS') == '0':
+        return 0
+    import shutil
+    added = 0
+    for od in opt_dirs:
+        try:
+            rels = sorted(r for r in tree_rels(od) if r.startswith('Model/') and r.endswith('.sbfres')
+                          and not os.path.isfile(os.path.join(GAME, *r.split('/'))))
+            if not rels:
+                continue
+            opt_root = os.path.dirname(os.path.dirname(os.path.abspath(od)))
+            out = os.path.join(opt_root, 'coop-models')
+            shutil.rmtree(out, ignore_errors=True)
+            for r in rels:
+                src = os.path.join(od, *r.split('/'))
+                dst = os.path.join(out, *r.split('/'))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+                OPTION_NEW_MODELS[r[:-len('.sbfres')] + '.bfres'] = (len(unyaz(open(src, 'rb').read()))
+                                                                     + LOOK_RSTB_KB * 1024)
+            seen_dirs.add(os.path.normcase(os.path.abspath(out)))
+            MOD_LAYERS.append((out, False, f'Option:{name}:{os.path.basename(opt_root)}:models'))
+            print(f'look {name}: option "{os.path.basename(opt_root)}" adds {len(rels)} new model(s) '
+                  f'({", ".join(r.split("/")[-1] for r in rels[:4])}): applied as a world layer')
+            added += 1
+        except Exception as e:  # (never lose the build over an option)
+            print(f'look {name}: WARNING: option {od}: its new models were not applied ({e})')
+    return added
 
 
 def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
@@ -1619,7 +1732,7 @@ def look_option_world_layers(name, base_dir, opt_dirs, seen_dirs):
             merged_src = {}
             if SWMM_MERGED and os.environ.get('SAVAGEWIND_COOP_OPTMERGED') != '0':
                 for r in SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(od)), (set(),))[0]:
-                    g = _option_world_rel(r)
+                    g = _option_world_pack(r)
                     p = os.path.join(SWMM_MERGED, *g.split('/')) if g else None
                     if p and os.path.isfile(p):
                         merged_src[g] = p
@@ -2860,7 +2973,12 @@ def patch_look_rstb(out):
             want.get(GP_REL.replace('.sbactorpack', '.bactorpack'), 0), gpp['gp_size'] + LOOK_RSTB_KB * 1024)
         for name, (size, game_size) in gpp['files'].items():
             ge = game_entry(name) or 0
-            need = max(size + LOOK_RSTB_KB * 1024, ge * size // game_size + 4096 if game_size else 0)
+            # (2026-12-08, discussion 15: Zelda's Ballad "Replacement Animations" option) its 6 animation files
+            # (Actor/AS/*.bas, Actor/ASList/Player.baslist) are about the game's size, but each got +2 MB here: the
+            # world never loaded (stuck loading, no crash). Those parameter files get the game's entry scaled by
+            # their size (at least + 64 KB); the + LOOK_RSTB_KB room stays for models and cloth.
+            floor = size + (64 if name.startswith(('Actor/AS/', 'Actor/ASList/')) else LOOK_RSTB_KB) * 1024
+            need = max(floor, ge * size // game_size + 4096 if game_size else 0)
             want[name] = max(want.get(name, 0), need)
     # (2026-12-04, GitHub #45) the look's own actor packs (coop_look*/Actor/Pack/Armor_*.sbactorpack): a file inside
     # one that is bigger than the game's own file of that name (Linkle's Climbing Headgear cloth
@@ -2902,21 +3020,97 @@ def patch_look_rstb(out):
                                 game_inner[own] = {}
                         game_size = game_inner[own].get(n.name, 0)
                 ge = game_entry(n.name)
+                if ge and not game_size and os.environ.get('SAVAGEWIND_COOP_INNERRSTB') != '0':
+                    # (2026-12-08, discussion 15) the game's copy is in a pack of another name (Zelda's Ballad's hair
+                    # cloth Physics/Cloth/Npc_Zelda_Miko/Npc_Zelda_Miko.hkcl: 77,392 B in every look pack, the game's
+                    # 75,472 B in Dm_Npc_Zelda_Sibyl, entry 152,184 B; a cloth needs ~2x its size): it crashed every
+                    # boot (write at 0, 77,392 B copy). Room for the file once more (cloth: 2x + 64 KB).
+                    need = ge + size
+                    if n.name.endswith('.hkcl'):
+                        need = max(need, 2 * size + 64 * 1024)
+                    want[n.name] = max(want.get(n.name, 0), need)
+                    continue
                 if not ge or not game_size or size <= game_size:
                     continue
                 want[n.name] = max(want.get(n.name, 0), ge * size // game_size + 4096, size + 64 * 1024)
+    # (2026-12-08, discussion 15: Zelda's Ballad Standalone Port 1.2 crashed every boot, c0000005 write at 0 in
+    # FUN_71015795e8 copying 77,392 B, her hair cloth Npc_Zelda_Miko.hkcl, right after Armor_Default_Upper/Lower) The
+    # look's actor packs themselves are far bigger than the game's (her hair cloth + support bones in each: Armor_088_Lower
+    # 111,112 B against 5,040 B) but kept the game's pack entry (5,568 B): the pack's heap could not hold its files. SWMM's
+    # merged table grows them (122,944 B; 0.5.7's MERGEDRSTB only helped SWMM-packed mods). Each look pack's entry: its
+    # size + the game's spare room + 32 KB. SAVAGEWIND_COOP_PACKRSTB=0: off.
+    if os.environ.get('SAVAGEWIND_COOP_PACKRSTB') != '0':
+        for sub in sorted(os.listdir(out)):
+            packs = os.path.join(out, sub, 'Actor', 'Pack')
+            if not sub.startswith('coop_look') or not os.path.isdir(packs):
+                continue
+            for f in sorted(os.listdir(packs)):
+                gp = os.path.join(GAME, 'Actor', 'Pack', f)
+                if not f.endswith('.sbactorpack') or not os.path.isfile(gp):
+                    continue
+                pname = 'Actor/Pack/' + f[:-len('.sbactorpack')] + '.bactorpack'
+                ge = game_entry(pname)
+                try:
+                    size = len(unyaz(open(os.path.join(packs, f), 'rb').read()))
+                    game_size = len(unyaz(open(gp, 'rb').read()))
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if not ge or size <= game_size:
+                    continue
+                want[pname] = max(want.get(pname, 0), size + max(ge - game_size, 0) + 32 * 1024)
     # (DEEPMERGE) each patched parameter file (cloth/physics entries added): the game's entry scaled by its growth
     for name, (size, game_size) in DEEPMERGE_DONE.items():
         ge = game_entry(name) or 0
         if size > game_size and ge:
             want[name] = max(want.get(name, 0), ge * size // max(game_size, 1) + 4096)
     merged_names = merged_rstb_wants(out, want)
+    for name, need in OPTION_NEW_MODELS.items():  # (OPTMODELS: the options' new models)
+        want[name] = max(want.get(name, 0), need)
+    # (2026-12-08, discussion 15: Zelda's Ballad Standalone Port 1.2 crashed every boot, write at 0 after the default
+    # armor packs) the partner avatar's hair puppet carries the look's hair cloth under its own path
+    # (Physics/Cloth/CoopM_Default/Npc_Zelda_Miko.hkcl, issue #30), which had NO table entry: the game's guess held the
+    # Switch port's 75,472 B file but not this port's 77,392 B one. Each gets ~2x its size, as the game's cloth entries
+    # (Npc_Zelda_Miko: 152,184 B for 77,392 B). SAVAGEWIND_COOP_HAIRRSTB=0: off.
+    hair_cloth = {}
+    if os.environ.get('SAVAGEWIND_COOP_HAIRRSTB') != '0':
+        packs = os.path.join(out, 'Actor', 'Pack')
+        for f in (sorted(os.listdir(packs)) if os.path.isdir(packs) else ()):
+            if not (f.startswith('Dm_Coop') and f.endswith('_Armor_Default_Head.sbactorpack')):
+                continue
+            try:
+                for n in oead.Sarc(unyaz(open(os.path.join(packs, f), 'rb').read())).get_files():
+                    if re.match(r'Physics/Cloth/Coop[^/]*_Default/[^/]+\.hkcl$', n.name):
+                        need = 2 * len(unyaz(bytes(n.data))) + 64 * 1024
+                        hair_cloth[n.name] = max(hair_cloth.get(n.name, 0), need)
+            except (OSError, RuntimeError, ValueError):
+                continue
+    for name, need in hair_cloth.items():
+        want[name] = max(want.get(name, 0), need)
     grown = 0
     adds = {}
+    skipped_game = []
     for name, need in sorted(want.items()):
         off = entry(name)
         if off is None:
-            if (name in sets_want or name in merged_names) and need:  # (a file the game has no entry for: added)
+            if (name in sets_want or name in merged_names or name in OPTION_NEW_MODELS or name in hair_cloth) and need:  # (a file the game has no entry for: added)
+                # (2026-12-08, #31: every Link player crashed on the title screen with Linkle installed, read at 0x38
+                # loading Model/Link.Tex) the table is shared by every look, but a player of another look loads the
+                # GAME's file. SWMM's merged table sized Pack/TitleBG.pack for Linkle's (145,674,912) and the game's
+                # is 147,229,198 B: it no longer fit. The game has no entry for its own loose files (the loader takes
+                # the file's size), so none is added for them; a compressed one gets at least the game's size.
+                # SAVAGEWIND_COOP_GAMESIZE=0: off.
+                if os.environ.get('SAVAGEWIND_COOP_GAMESIZE') != '0':
+                    gp = os.path.join(GAME, *name.split('/'))
+                    if os.path.isfile(gp):
+                        skipped_game.append(name)
+                        continue
+                    head, ext = os.path.splitext(gp)
+                    gs = head + '.s' + ext[1:]
+                    if ext and os.path.isfile(gs):
+                        with open(gs, 'rb') as fh:
+                            h = fh.read(8)
+                        if h[:4] == b'Yaz0':
+                            need = max(need, struct.unpack_from('>I', h, 4)[0] + 64 * 1024)
                 adds[zlib.crc32(name.encode()) & 0xffffffff] = need
             continue
         have, = struct.unpack_from('<I', d, off)
@@ -2929,6 +3123,10 @@ def patch_look_rstb(out):
         for c, v in adds.items():
             table[c] = max(table.get(c, 0), v)
         body = b''.join(struct.pack('<II', c, table[c]) for c in sorted(table))
+    if skipped_game:
+        print(f'look RSTB: {len(skipped_game)} file(s) the game has loose keep no entry (players of other looks load '
+              f'the game\'s): ' + ', '.join(skipped_game[:5]) + (' ...' if len(skipped_game) > 5 else ''))
+    if adds:
         d = bytearray(d[:4] + struct.pack('<II', len(table), nname) + body + bytes(d[name_off:]))
     if not grown and not adds:
         return
@@ -2944,6 +3142,7 @@ def main():
     global GAME, OUT, MOD_LAYERS, AVATAR_PHYSICS, HORSE_BODY_PHYSICS
     global LOOK, PACK_LOOKS, PACK_MODELS, MOD_PLAYER_ANIM
     global LINK_DIR, LINK_M_PREFIX, LINK_LNK_M, LINK_K, LINK_LIST
+    t0 = time.time()  # (STALEFIG: figure packs older than this build are another look's leftovers)
     ap = argparse.ArgumentParser()
     ap.add_argument('--play', action='store_true')
     ap.add_argument('--game', default=GAME)
@@ -3031,6 +3230,7 @@ def main():
         for n, d, _s in look_specs:
             if n in look_opts:
                 look_option_world_layers(n, d, look_opts[n], seen_dirs)
+                look_option_new_models(n, look_opts[n], seen_dirs)
     if look_opts:
         look_specs = [(n, merge_look_options(n, d, look_opts[n]) if n in look_opts and os.path.isdir(d) else d, s)
                       for n, d, s in look_specs]
@@ -3087,7 +3287,9 @@ def main():
                 continue
             k = len(LOOK_PROFILES) + 1
             # (za2) the look's own extra animation sets (Zelda's Custom_Girly_Animations*), when it has some
-            sets = find_anim_sets(d, game_player_pack(), log=lambda t, n=name: print(f'look {n}: {t}'))
+            sets = find_anim_sets(d, game_player_pack(), log=lambda t, n=name: print(f'look {n}: {t}'),
+                                   game_model_dir=os.path.join(GAME, 'Model'),
+                                   extra_model_dirs=[os.path.join(SWMM_MERGED, 'Model')] if SWMM_MERGED else None)
             if sets is not None and not any(pk == sets['pack'] for pk in PACK_LOOKS):
                 print(f'look {name}: its animation sets are in {sets["pack"]}, which holds no other look file; not kept')
                 sets = None
@@ -3616,6 +3818,29 @@ def main():
             align_look_skeletons(OUT, 'CoopM_', 'LnkM')  # (figures2)
             look_dye_models(args, OUT)
             patch_look_rstb(OUT)
+    # (2026-12-08, discussion 15 split-screen test) Switching SWMM profiles left the earlier looks' figure packs in the
+    # overlay (151 Dm_CoopM_* armor parts Zelda's Ballad does not change, all of Dm_CoopMA_/MB_): the partner's game
+    # tried Dm_CoopM_Armor_210_Lower, whose model CoopM_210 was gone, was refused 11 times, and each refusal held all
+    # spawns 5-10 s, so her hair and other parts came late. Look figure packs this build did not write are removed
+    # (only when it wrote figures). SAVAGEWIND_COOP_STALEFIG=0: off.
+    packs_dir = os.path.join(OUT, 'Actor', 'Pack')
+    if os.environ.get('SAVAGEWIND_COOP_STALEFIG') != '0' and os.path.isdir(packs_dir):
+        figs = [f for f in os.listdir(packs_dir) if f.endswith('.sbactorpack')
+                and re.match(r'Dm_Coop(M[A-Z]?_|Lnk[A-Z][A-Z]\.|Glider[A-Z]\.)', f)]
+        fresh = [f for f in os.listdir(packs_dir) if f.startswith('Dm_Coop') and f.endswith('.sbactorpack')
+                 and os.path.getmtime(os.path.join(packs_dir, f)) >= t0 - 2]
+        if fresh:
+            gone = 0
+            for f in figs:
+                fp = os.path.join(packs_dir, f)
+                if os.path.getmtime(fp) < t0 - 2:
+                    try:
+                        os.remove(fp)
+                        gone += 1
+                    except OSError:
+                        pass
+            if gone:
+                print(f'figures: {gone} pack(s) of earlier looks removed (no longer built)')
     mod_names = list(args.mod_name)
     if not mod_names:  # (no names from the launcher: the looks and the layers' labels)
         mod_names = [p['name'] for p in LOOK_PROFILES]

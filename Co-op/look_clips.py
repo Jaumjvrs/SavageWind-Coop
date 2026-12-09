@@ -122,7 +122,7 @@ def rstb_name(rel):
     return rel
 
 
-def find_anim_sets(layer_dir, game_gp_sarc, log=print):
+def find_anim_sets(layer_dir, game_gp_sarc, log=print, game_model_dir=None, extra_model_dirs=None):
     """The look mod's extra animation sets, or None. Returns {'gp': the mod's GameROMPlayer pack bytes (as stored),
     'pack': 'Pack/TitleBG.pack' (where it sits), 'names': [extra set names], 'files': {name: .sbfres bytes},
     'rstb': {crc: size} of the mod's own table ({} when it has none), 'gp_sarc': the mod's pack (oead.Sarc)}."""
@@ -175,7 +175,33 @@ def find_anim_sets(layer_dir, game_gp_sarc, log=print):
             if f is not None:
                 files[a] = bytes(f.data)
                 break
-    missing = [a for a in extra if a not in files]
+    # (2026-12-08, Linkle under Zelda's Ballad in one SWMM profile) SWMM merges every mod's AS list into one
+    # GameROMPlayer, so Linkle's names Zelda's Custom_Girly_Animations*; those files sit in SWMM's merged overlay, not in
+    # Linkle's package. Without this the whole list was dropped and her figure kept Link's animations.
+    # SAVAGEWIND_COOP_MERGEDSETS=0: off.
+    if os.environ.get('SAVAGEWIND_COOP_MERGEDSETS') != '0':
+        from_merged = []
+        for a in extra:
+            if a in files:
+                continue
+            for md in extra_model_dirs or ():
+                p = os.path.join(md, a + '.sbfres')
+                if os.path.isfile(p):
+                    files[a] = open(p, 'rb').read()
+                    from_merged.append(a)
+                    break
+        if from_merged:
+            log(f'look animation sets: {", ".join(from_merged)} from SWMM\'s merged files')
+    # (2026-12-08, discussion 15: Zelda's Ballad's "Replacement Animations" list the game's own female NPC set
+    # UMii_Common_Body_W_Animation; the mod ships no copy) a set the game itself has is there for everyone: nothing to
+    # serve. It counted as missing, so the partner's figure of her kept Link's animations.
+    in_game = [a for a in extra if a not in files and game_model_dir
+               and os.path.isfile(os.path.join(game_model_dir, a + '.sbfres'))]
+    if in_game and os.environ.get('SAVAGEWIND_COOP_GAMESETS') != '0':
+        log(f'look animation sets: {", ".join(in_game)} from the game itself')
+    else:
+        in_game = []
+    missing = [a for a in extra if a not in files and a not in in_game]
     if missing:  # (an AddRes nobody serves keeps the game on the loading screen: leave the game's list)
         log(f'look animation sets: {", ".join(missing)} not found in the mod; the game\'s AS list stays')
         return None

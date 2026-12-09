@@ -286,12 +286,17 @@ function Get-CoopSwmmPlusDir([string]$GameDir, [string]$DataDir = '') {
 # get an 'aoc/' prefix like SWMM's merged overlay
 function Get-CoopSwmmManifestPaths([string]$Dir) {
     $out = @()
-    foreach ($mf in @((Join-Path $Dir 'manifest.yml'), (Join-Path $Dir 'metadata\manifest.yml'))) {
+    # (#89) a SWMM 0.2.6 slim zip's manifest is kept beside the romfs folder (Expand-CoopZipParts)
+    $side = if ($Dir) { Join-Path (Split-Path -Parent $Dir.TrimEnd('\', '/')) 'swmm-manifest.yml' } else { '' }
+    foreach ($mf in @((Join-Path $Dir 'manifest.yml'), (Join-Path $Dir 'metadata\manifest.yml'), $side)) {
+        if (!$mf) { continue }
         if (!(Test-Path -LiteralPath $mf -PathType Leaf)) { continue }
         $sect = ''
         foreach ($line in [IO.File]::ReadAllLines($mf)) {
             if ($line -match '^(content|aoc)\s*:') { $sect = $Matches[1]; continue }
-            if ($line -match '^\S') { $sect = ''; continue }
+            # (#89, 2026-12-08) SWMM writes the list items unindented ("- Event/X.sbeventpack"): those are items, not a
+            # new key (every SWMM manifest read as empty, so a packed world mod fell back to the whole merged overlay)
+            if ($line -match '^[^\s-]') { $sect = ''; continue }
             if ($sect -and $line -match '^\s*-\s*(.+?)\s*$') {
                 $p = $Matches[1].Trim('''', '"').Replace('\', '/').TrimStart('/')
                 if (!$p -or $p.Contains('..')) { continue }
@@ -309,7 +314,12 @@ function Get-CoopSwmmManifestPaths([string]$Dir) {
 function New-CoopSwmmTargetedLayer([string]$Name, [string]$Dir, [string]$MergedOverlay, [string]$Cache) {
     if (!$MergedOverlay -or !(Test-Path -LiteralPath $MergedOverlay -PathType Container)) { return '' }
     # its own files, as SWMM packed them (Model/X.bfres.zst), name the merged overlay's converted ones (Model/X.sbfres)
-    $paths = @(Get-CoopSwmmManifestPaths $Dir)
+    # (#89, 2026-12-08) the manifest names what SWMM merged the mod's files into (Epona Equipment Unlock: 4
+    # Event/*.sbeventpack). Not the shared packs and player/armor files: SWMM's merged copies of those also hold the
+    # character mods' changes (that mix crashed the boot, see above); those still come per file as before.
+    $paths = @(Get-CoopSwmmManifestPaths $Dir | Where-Object {
+        $env:SAVAGEWIND_COOP_MANIFESTLAYER -ne '0' -and
+        $_ -notmatch '^(?i)(Pack/|aoc/[^/]+/Pack/|Actor/Pack/(Armor_|GameROMPlayer|Dm_)|Model/(Link|Armor_|Player_)|Sound/Resource/PlayerVoice|System/)' })
     $seen = @{}
     foreach ($p in $paths) { $seen[$p.ToLowerInvariant()] = 1 }
     try {
@@ -461,7 +471,9 @@ function Get-CoopSwmmProfileName {
         foreach ($line in Get-Content -LiteralPath $yml) {
             if ($line -match '^switch_config:') { $inSwitch = $true; continue }
             if ($inSwitch -and $line -match '^\S') { break }
-            if ($inSwitch -and $line -match '^\s+profile:\s*(\S+)') { return $Matches[1].Trim('"', "'") }
+            # (2026-12-08) the whole name: a profile with a space ("Coop test") was cut to "Coop", so the per-mod
+            # looks were skipped and the merged overlay used
+            if ($inSwitch -and $line -match '^\s+profile:\s*(.+?)\s*$') { return $Matches[1].Trim('"', "'") }
         }
     }
     return 'Default'
@@ -474,7 +486,7 @@ function Get-CoopSwmmEnabledMods([string]$ProfileYml) {
         if ($line -match '^mods:\s*$') { $inMods = $true; continue }
         if ($inMods -and $line -match '^\S') { break }
         if (!$inMods) { continue }
-        if ($line -match '^  (\d+):\s*$') { $cur = [pscustomobject]@{ Id = $Matches[1]; Name = ''; Enabled = $false; Options = (New-Object 'System.Collections.Generic.List[string]') }; $mods.Add($cur); $inOpts = $false; continue }
+        if ($line -match '^  (\d+):\s*$') { $cur = [pscustomobject]@{ Id = $Matches[1]; Name = ''; Enabled = $false; Path = ''; Options = (New-Object 'System.Collections.Generic.List[string]') }; $mods.Add($cur); $inOpts = $false; continue }
         if (!$cur) { continue }
         # (2026-12-02) the options ticked in SWMM (enabled_options: "- name/path" entries; Linkle's Umbrella Glider)
         if ($line -match '^    enabled_options:') { $inOpts = $true; continue }
@@ -482,6 +494,8 @@ function Get-CoopSwmmEnabledMods([string]$ProfileYml) {
         if ($inOpts -and $line -match '^ {4,6}-? *path:\s*(.+?)\s*$') { $cur.Options.Add($Matches[1].Trim('"', "'")); continue }
         if ($line -match '^      name:\s*(.+?)\s*$' -and !$cur.Name) { $cur.Name = $Matches[1].Trim('"', "'"); continue }
         if ($line -match '^    enabled:\s*(\w+)\s*$') { $cur.Enabled = ($Matches[1] -eq 'true') }
+        # (2026-12-08) the package SWMM installed it from (mods\<file>): used before any guess by name
+        if ($line -match '^    path:\s*(.+?)\s*$') { $cur.Path = $Matches[1].Trim('"', "'") }
     }
     # (#69) SWMM's priority: the profile's "load_order:" list of mod ids, first = lowest (later mods override it, e.g.
     # an HD texture pack first, the mods that replace some of its files after it). The "mods:" map above is in no set
@@ -525,7 +539,8 @@ function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options
         # Aoc/0010/, and SWMM's manifest.yml / meta.yml beside them. Read as 01007EF00011E000/romfs/<path> (the DLC as
         # romfs/aoc/0010/, where the overlay keeps add-on files); top-level files (the yml) are not game files.
         $slim = !$prefixed -and !$bare -and (($zip.Comment -like 'swmm-slim*') -or ($names -contains 'meta.yml') -or ($names -contains 'manifest.yml'))
-        $want = @('01007EF00011E000/romfs/', 'logs/') + @($Options | ForEach-Object { "options/$_/01007EF00011E000/romfs/"; "options/$_/logs/" })
+        $want = @('01007EF00011E000/romfs/', 'logs/', '01007EF00011E000/swmm-manifest.yml') + @($Options | ForEach-Object {
+            "options/$_/01007EF00011E000/romfs/"; "options/$_/logs/"; "options/$_/01007EF00011E000/swmm-manifest.yml" })
         foreach ($e in $zip.Entries) {
             $n = $e.FullName.Replace('\', '/')
             if ($n -match ':') { continue }  # (#69: an entry named by a drive path, "Q:\...": not a game file)
@@ -535,7 +550,11 @@ function Expand-CoopZipParts([string]$Archive, [string]$Dest, [string[]]$Options
                 foreach ($o in $Options) { if ($n.StartsWith("options/$o/", [StringComparison]::OrdinalIgnoreCase)) { $opt = "options/$o/"; break } }
                 $rest = $n.Substring($opt.Length)
                 if (!$opt -and $n -like 'options/*') { continue }  # (an option not ticked)
+                # (#89, 2026-12-08) SWMM's manifest.yml lists the game files the mod changes as SWMM merged them (Epona
+                # Equipment Unlock: its one loose EventFlow file is inside 4 Event/*.sbeventpack): kept beside the romfs
+                # folder for New-CoopSwmmTargetedLayer (Get-CoopSwmmManifestPaths)
                 if ($rest -like 'logs/*' -and $opt) { $n = $opt + $rest }  # (an option's BNP logs: deepmerge.aamp, discussion 15)
+                elseif ($rest -eq 'manifest.yml') { $n = $opt + '01007EF00011E000/swmm-manifest.yml' }
                 else {
                     if ($rest -notlike '*/*' -or $rest -like 'logs/*') { continue }  # (manifest.yml, meta.yml, ...)
                     if ($rest -match '^(?i)aoc/') { $rest = 'aoc/' + $rest.Substring(4) }
@@ -564,7 +583,9 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     $Options = @($Options | Where-Object { $_ -and $_ -notmatch '[\\/:*?"<>|]|^\.' })
     # (stamp 5, 2026-12-08: packed looks are converted again to take their voice/animation lists from SWMM's merged overlay)
     # (stamp 6, 2026-12-08: the ticked options' logs\ too, for their deepmerge.aamp; discussion 15)
-    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|6|$($Options -join ';')"
+    # (stamp 8, 2026-12-08: SWMM slim zips' manifest.yml kept as swmm-manifest.yml; #89)
+    # (stamp 7, 2026-12-08: a converted folder now keeps its list of packed files for later builds; discussion 15)
+    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|8|$($Options -join ';')"
     $stampFile = Join-Path $CacheDir '.stamp'
     $romfs = Join-Path $CacheDir '01007EF00011E000\romfs'
     $optDirs = @($Options | ForEach-Object { Join-Path $CacheDir "options\$_\01007EF00011E000\romfs" })
@@ -678,6 +699,18 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
         $len = $script:coopMatchLen
         if (!$byMod.ContainsKey($best.Id) -or $byLen[$best.Id] -lt $len -or
             ($byLen[$best.Id] -eq $len -and $byMod[$best.Id].Length -lt $pk.Length)) { $byMod[$best.Id] = $pk; $byLen[$best.Id] = $len; $fromMods[$best.Id] = $true }
+    }
+    # (2026-12-08, discussion 15) the profile names the exact package of each mod (path:): it wins over the name match,
+    # which took a bigger 'Zelda's_Ballad_More_...' zip for 'Zelda's Ballad' (its ticked options then not found)
+    foreach ($m in $mods) {
+        if ($m.Path -and $env:SAVAGEWIND_COOP_SWMMPATH -ne '0' -and [IO.Path]::GetExtension($m.Path) -in '.bnp', '.7z', '.zip' -and
+            (Test-Path -LiteralPath $m.Path -PathType Leaf)) {
+            $pk = Get-Item -LiteralPath $m.Path
+            if (!$byMod.ContainsKey($m.Id) -or $byMod[$m.Id].FullName -ne $pk.FullName) {
+                Write-Host "mods: '$($m.Name)' <- $($pk.Name): the package SWMM's profile names"
+                $byMod[$m.Id] = $pk; $fromMods[$m.Id] = $true
+            }
+        }
     }
     if ($fromMods.Count) { Write-Host "mods: packages from SWMM's mods folder (none in tmp): $((@($mods | Where-Object { $fromMods.ContainsKey($_.Id) } | ForEach-Object { "$($_.Name) <- $($byMod[$_.Id].Name)" })) -join '; ')" }
     $cache = Join-Path $DataDir 'looks-cache'

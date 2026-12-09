@@ -1,5 +1,22 @@
 # Savage Wind Co-op - changelog
 
+## 0.5.7.2 (2026-12-08)
+
+Same co-op protocol as 0.5.6, 0.5.7 and 0.5.7.1 (123), so they play together. **Recommended for everyone who uses a
+character mod**, above all Linkle; the co-op files are rebuilt once at the next start.
+
+#### Fixed
+- **With Linkle installed, a player who plays as Link crashed on the title screen at every start (#31)**: the co-op
+  files gave the game's title pack the size of Linkle's, which is smaller, so the game's own pack no longer fit. The
+  Linkle player was fine, which is why it worked on one PC and not the other.
+- **Zelda's Ballad (Unofficial Standalone Port) 1.2 with the Shield Fix and Replacement Animations options stayed on
+  the loading screen, or crashed at boot (discussion #15)**: the options' new models and her hair's cloth now get
+  their files and the room they need. Her partner figure now plays her own walk and idle, and her hair shows at once.
+- **Epona Equipment Unlock and other SWMM+ mods that change only a few event files (#89)**: their files are now taken
+  from SWMM+ by themselves, instead of falling back to the whole merged mod folder.
+- **Linkle with Zelda's Ballad in one SWMM+ profile**: Linkle's partner figure kept Link's animations; it now plays
+  hers.
+
 ## 0.5.7.1 (2026-12-08)
 
 Same co-op protocol as 0.5.6 and 0.5.7 (123), so they play together. Recommended for everyone who uses a character
