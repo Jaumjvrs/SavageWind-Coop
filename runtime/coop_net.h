@@ -667,6 +667,32 @@ typedef struct {
     float from[2];       // sender's X/Z for the direction of the hit effect
 } CoopTreeHit;
 bool coop_tree_hit_ok(const CoopTreeHit *e);
+// (protocol 124, TREELIVE) The trees still cut down or damaged in the sender's game, within COOP_TREE_LIVE_M of its
+// Link (runtime/coop/trees.inc): a solo player's cut tree stays cut until he goes about 150 m away, then grows back.
+// Sent every 2 s in pages of up to COOP_TREE_LIVE_N; an entry not repeated for a few seconds is over.
+#define COOP_EV_TREE_LIVE 52
+#define COOP_TREE_LIVE_N 13
+typedef struct {
+    uint32_t area;        // crc of the sender's area, not 0
+    uint8_t n, pad[3];    // 1..COOP_TREE_LIVE_N entries; pad 0
+    struct { uint32_t hash; int32_t life; } e[COOP_TREE_LIVE_N];  // hash not 0; life 0 = felled, else 1..COOP_TREE_LIFE_MAX; unused entries 0
+} CoopTreeLive;
+bool coop_tree_live_ok(const CoopTreeLive *e);
+// (protocol 124, FRUITONE) A tree's fallen fruit (runtime/coop/trees.inc), one in the world: REST = where it came to
+// rest in the game that dropped it first (the others put theirs there); TAKEN = picked up there (the others delete
+// theirs: whoever picks it up first has it).
+#define COOP_EV_FRUIT 54
+// MOVE = its pose and velocities while it falls and rolls there (the others steer theirs along). LIVE = the
+// sender's game still has it lying there (resent every 2 s; a player coming in gets it there; no owner change).
+enum { COOP_FRUIT_REST = 1, COOP_FRUIT_TAKEN = 2, COOP_FRUIT_MOVE = 3, COOP_FRUIT_LIVE = 4 };
+typedef struct {
+    uint32_t hash, area;   // the fruit's map HashId and the sender's area CRC, both nonzero
+    uint8_t kind, pad[3];  // COOP_FRUIT_REST / TAKEN / MOVE / LIVE; pad 0
+    float pos[3];          // REST / MOVE / LIVE: |pos| <= 100000; TAKEN: 0
+    float rot[4];          // REST / MOVE / LIVE: a unit quaternion; TAKEN: 0
+    float vel[3], ang[3];  // MOVE: linear (|v| <= 60 m/s a component) and angular (<= 200 rad/s); else 0
+} CoopFruit;
+bool coop_fruit_ok(const CoopFruit *e);
 // (protocol 74, coop-grass2) Partner's arrow in flight (runtime/coop/arrows.inc, SAVAGEWIND_COOP_ARROWFLY): sent when
 // our arrow leaves the bow (SHOT: start position, velocity, gravity and arrow kind) and when it stops / hits / vanishes
 // (STOP: matching id). Receivers fly a physics-free visual copy (Dm_CoopW_*Arrow) that never deals damage.
@@ -1005,7 +1031,10 @@ typedef struct {
 // (protocol 34) A drop is sent as soon as it leaves the dropper's Link (dropped from the menu while the menu is still
 // open, put down from the hands, thrown): MOVING = it was not at rest yet (the copy falls with its own physics). When
 // the original then comes to rest somewhere else, the same id is sent again with UPDATE: the copy is moved there.
-enum { COOP_DROP_F_MOVING = 1, COOP_DROP_F_UPDATE = 2 };
+// (124, TREEDROP) TREE: an item a tree dropped when hit or felled (acorn, branch, Korok leaf), shared at any distance
+// in the same area; LIVE (with TREE, never MOVING): the sender's game still has it lying there (every 2 s), so a
+// game that has none makes it once its player comes close.
+enum { COOP_DROP_F_MOVING = 1, COOP_DROP_F_UPDATE = 2, COOP_DROP_F_TREE = 4, COOP_DROP_F_LIVE = 8 };
 enum { COOP_DROP_PICKED = 1, COOP_DROP_VANISHED = 2 };
 typedef struct { uint32_t id; uint8_t reason, pad[3]; } CoopDropGone;  // reason COOP_DROP_PICKED / _VANISHED, pad 0
 bool coop_drop_ok(const CoopDrop *d);           // (the receiver's validation; tests)

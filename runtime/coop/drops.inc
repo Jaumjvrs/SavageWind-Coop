@@ -197,6 +197,12 @@ struct Drop {
     unsigned life_frames;
     uint64_t actor, unit;
     bool ours, confirmed, sent, flying, hit_done, resting, held_last;
+    bool tree;                 // (TREEDROP) a tree's drop: shared at any distance, LIVE while it lies
+    float tree_at[3], tree_rot[4];  // (TREEDROP) a copy: where it lies in the sender's game (put back there if it sinks)
+    bool tree_rest;            // (TREEDROP) ... known: made at rest, or the sender's "came to rest" since
+    uint8_t tree_fixes;
+    uint64_t tree_fix_ns;
+    uint64_t live_ns;          // (TREEDROP) last LIVE sent
     float fly_dir[3];          // (34) a thrown weapon's last horizontal move direction (bounce check)
     bool menu;                 // (34) ours, found while the pouch menu is open (the pouch confirms it on menu close)
     bool kill_later;           // (34) picked up in the other game while our menu was open: deleted once it closes
@@ -293,6 +299,79 @@ static int drop_far_find(uint32_t id) {
     for (int i = 0; i < drop_far_n; i++)
         if (drop_far_q[i].id == id) return i;
     return -1;
+}
+// ---- TREEDROP (user's split test 2026-12-09: a white tree dropped an acorn in P1's game when felled with P2 far away;
+// P2 came: nothing on the ground) What trees drop when hit or felled, by their actor packs' drop tables
+// (Actor/DropTable/*.bdrop, the ActorLink's DropTableUser): Tree_Drop_Leaf (Broadleaf_A_L, the conifers, WhiteBirch_A_03
+// ...) and Tree_Drop_Nuts (maples): acorns Item_Fruit_K, a branch Weapon_Sword_044, a Korok leaf Weapon_Lsword_056;
+// Tree_Drop_Fruits(_Leaf) (apple trees, durian, beach palms, banana): the branch / the leaf (their fruits are placed
+// actors: trees.inc FRUIT*). 85 tree types drop nothing. A drop is a new actor of its own name, no map HashId, rolled
+// only in the hitter's game (as the apples, fo1-fo5): sim td1, sword swings at Broadleaf_A_L 71525727 - nothing on the
+// hits, a branch at the fell, 1.5 m from the trunk; it lay on to 90 m from Link and was gone at 100 m.
+// How: our hit / cut of a watched tree (trees.inc) opens a note for TREEDROP_NOTE_NS; a new actor (proc id past the
+// newest one 2-3 s before: the game makes it at the hit, before our scan sees the hit - sim tq10) of a drop name with no HashId within TREEDROP_NOTE_M of that tree is our drop (drops below), sent
+// with COOP_DROP_F_TREE at any distance in the same area. One world, as FRUITZONE: every game that has one lying
+// (original or copy) sends it (LIVE) every TREEDROP_LIVE_NS; a game without it remembers it TREEDROP_KEEP_NS after the
+// last and makes it once its player comes within DROP_MAKE_M (a far material made here was removed by the game:
+// FARDROP). Ours gone by itself while our Link is TREEDROP_NEAR_M or more away (the game's own distance) is not "gone"
+// for the others; picked up / gone near: never made again (TREEDROP_GONE_NS).
+// Whoever picks it up first has it only in one world (SAVAGEWIND_COOP_ONEWORLD=1, as enemy loot and chests); without
+// it each player has a share: one picked up is gone only in that game (not sent; the others' LIVE does not bring it
+// back there), the others keep theirs.
+// Limits: shown for a player coming in only within DROP_MAKE_M (25 m). SAVAGEWIND_COOP_TREEDROP=0: off (a tree's drop
+// stays in the hitter's game).
+#define TREEDROP_NOTE_NS 5000000000ull
+#define TREEDROP_NOTE_M 20.0f
+#define TREEDROP_LIVE_NS 2000000000ull
+#define TREEDROP_KEEP_NS 6000000000ull
+#define TREEDROP_NEAR_M 60.0f
+#define TREEDROP_GONE_NS 600000000000ull
+#define TREEDROP_SAME_M 2.0f
+#define TREEDROP_MUTE_NS 10000000000ull
+static bool treedrop_on(void) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREEDROP");
+    return on && drops_on();
+}
+static bool treedrop_one(void) { return enemyloot_on(); }  // (SAVAGEWIND_COOP_ONEWORLD=1: one per world, gate.inc)
+static bool treedrop_name(const char *n) {
+    return !strcmp(n, "Item_Fruit_K") || !strcmp(n, "Weapon_Sword_044") || !strcmp(n, "Weapon_Lsword_056");
+}
+static struct { float x, z; uint32_t ref; uint64_t until_ns; bool mute; } treedrop_notes[8];
+static uint64_t drop_far_ns[DROP_FAR_MAX];  // (TREE entries: last heard of)
+static struct { uint32_t id; uint64_t ns; } treedrop_gone[32];
+static unsigned treedrop_gone_next;
+static uint32_t drop_wm[128];  // (tentative: defined below)
+static unsigned drop_wm_i;
+// (trees.inc) our hit or cut of a tree at x z: its drops are looked for a moment; mute: the other player's cut
+// felled it here (sim tq6: our game rolled its own branch then, beside the hitter's shared ones): deleted.
+static void treedrop_note_as(float x, float z, bool mute) {
+    if (!treedrop_on()) return;
+    int k = 0;
+    for (int i = 1; i < 8; i++)
+        if (treedrop_notes[i].until_ns < treedrop_notes[k].until_ns) k = i;
+    treedrop_notes[k].x = x, treedrop_notes[k].z = z, treedrop_notes[k].ref = drop_wm_i >= 3 ? drop_wm[(drop_wm_i - 3) % 128] : 0;
+    treedrop_notes[k].until_ns = plat_now_ns() + (mute ? TREEDROP_MUTE_NS : TREEDROP_NOTE_NS), treedrop_notes[k].mute = mute;
+}
+static void treedrop_note(float x, float z) { treedrop_note_as(x, z, false); }
+static void treedrop_mute(float x, float z) { treedrop_note_as(x, z, true); }
+// (sim tq14) a tree's drop we deleted (our game's own roll, or our original picked up in another game): the game makes
+// it again near there once our Link comes closer (its own record stays): deleted again.
+#define TREEDROP_MUTED_M 6.0f
+static struct { char name[24]; float x, z; uint64_t ns; } treedrop_muted[16];
+static unsigned treedrop_muted_next;
+static void treedrop_muted_add(const char *name, const float p[3]) {
+    unsigned k = treedrop_muted_next++ % 16;
+    snprintf(treedrop_muted[k].name, sizeof treedrop_muted[k].name, "%s", name);
+    treedrop_muted[k].x = p[0], treedrop_muted[k].z = p[2], treedrop_muted[k].ns = plat_now_ns();
+}
+static void treedrop_gone_add(uint32_t id) {
+    treedrop_gone[treedrop_gone_next % 32].id = id, treedrop_gone[treedrop_gone_next++ % 32].ns = plat_now_ns();
+}
+static bool treedrop_gone_has(uint32_t id) {
+    for (int k = 0; k < 32; k++)
+        if (treedrop_gone[k].id == id && plat_now_ns() - treedrop_gone[k].ns < TREEDROP_GONE_NS) return true;
+    return false;
 }
 static struct PouchCount drop_pouch[POUCH_MAX];
 static int drop_pouch_n = -1;
@@ -399,6 +478,7 @@ static void drop_gone_send(const struct Drop *d, int reason) {
         LOG("[coop] drops: %s (id %08x) vanished while a save loads: not sent\n", d->name, d->id);
         return;
     }
+    if (d->tree) treedrop_gone_add(d->id);  // (TREEDROP: a partner's LIVE in flight does not bring it back)
     CoopDropGone g = {d->id, (uint8_t)reason, {0, 0, 0}};
     bool ok = coop_net_send_event(COOP_EV_DROP_GONE, &g, sizeof g);
     LOG("[coop] drops: %s %s (id %08x) %s here: told the other game%s\n", d->ours ? "our" : "the shared", d->name, d->id,
@@ -957,6 +1037,15 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         CoopDropGone g;
         memcpy(&g, data, sizeof g);
         if (!coop_drop_gone_ok(&g)) { LOG("[coop] drops: an invalid pick-up event dropped\n"); return; }
+        if (g.reason == COOP_DROP_PICKED && !treedrop_one()) {  // (TREEDROP without one world: each player has a share)
+            struct Drop *td = drop_by_id(g.id);
+            int tk = td ? -1 : drop_far_find(g.id);
+            if (td ? td->tree : tk >= 0 && (drop_far_q[tk].flags & COOP_DROP_F_TREE)) {
+                LOG("[coop] drops: the tree's %s (id %08x) picked up in the other game: ours stays (each player has a "
+                    "share; SAVAGEWIND_COOP_ONEWORLD=1: one)\n", td ? td->name : drop_far_q[tk].name, g.id);
+                return;
+            }
+        }
         // (race a) we picked this one up ourselves a moment ago, and told them: both have it
         if (g.reason == COOP_DROP_PICKED && droprace_on()) {
             for (int k = 0; k < 4; k++) {
@@ -976,11 +1065,12 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 return;
             }
         }
+        treedrop_gone_add(g.id);  // (TREEDROP: picked up / gone there: never made again here)
         struct Drop *d = drop_by_id(g.id);
         int fk = d ? -1 : drop_far_find(g.id);
         if (fk >= 0) {  // (FARDROP: never made here)
             LOG("[coop] drops: the other player's far %s (id %08x) is gone there: not made here\n", drop_far_q[fk].name, g.id);
-            drop_far_q[fk] = drop_far_q[--drop_far_n];
+            drop_far_ns[fk] = drop_far_ns[drop_far_n - 1], drop_far_q[fk] = drop_far_q[--drop_far_n];
             return;
         }
         if (!d) { LOG("[coop] drops: the other game's item %08x is gone there (not here)\n", g.id); return; }
@@ -996,6 +1086,7 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         float pd = alive ? drop_bone_dist(d->pos) : 99;
         // (already on our own Link's body: we picked it up at the same moment - keep ours, the network was too slow)
         if (alive && pd >= GEAR_NEAR_M) del = despawn_now(c, d->actor, ACTOR_DELETE_REASON);
+        if (del && d->tree && d->ours) treedrop_muted_add(d->name, d->pos);  // (TREEDROP: its remake, deleted too)
         // (race b) on our Link, or gone here right by us: if our pouch rises now, we picked it up too
         float me[3];
         drop_me(me);
@@ -1015,6 +1106,8 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
     memcpy(&e, data, sizeof e);
     if (!coop_drop_ok(&e)) { LOG("[coop] drops: an invalid drop event dropped\n"); return; }
     if (!drops_on()) return;
+    bool tree = (e.flags & COOP_DROP_F_TREE) && treedrop_on();
+    if (tree && treedrop_gone_has(e.id)) return;  // (picked up / gone: a LIVE in flight)
     struct Drop *have = drop_by_id(e.id);
     if (have) {  // (34) the item came to rest there (COOP_DROP_F_UPDATE) or mid-flight steering (UPDATE|MOVING)
         if (!(e.flags & COOP_DROP_F_UPDATE) || have->ours) return;
@@ -1023,6 +1116,8 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         drop_read_pos(have->actor, p);
         float off = dist3(p, e.pos);
         if (!(e.flags & COOP_DROP_F_MOVING)) have->rs_n = 0;  // (THROWREPLAY: at rest there, the replay ends)
+        if (have->tree && !(e.flags & COOP_DROP_F_MOVING))  // (TREEDROP: its rest spot there, for the sink check)
+            memcpy(have->tree_at, e.pos, 12), memcpy(have->tree_rot, e.rot, sizeof have->tree_rot), have->tree_rest = true;
         if (throwreplay_on() && have->rs_n && (e.flags & COOP_DROP_F_MOVING)) {
             drop_rs_push(have, &e, now);  // (THROWREPLAY: followed by drop_replay each frame, not snapped)
             have->moved_ns = now, have->resting = false;
@@ -1085,25 +1180,36 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         int fk = drop_far_find(e.id);
         if (fk >= 0) {  // (FARDROP: it came to rest there; made there once we come close)
             memcpy(drop_far_q[fk].pos, e.pos, sizeof e.pos);
+            drop_far_ns[fk] = now;
             return;
         }
-        LOG("[coop] drops: update for the other player's %s (id %08x): no copy of it here, ignored\n", e.name, e.id);
-        return;
+        if (!tree) {
+            LOG("[coop] drops: update for the other player's %s (id %08x): no copy of it here, ignored\n", e.name, e.id);
+            return;
+        }
+    }
+    if (tree) {  // (TREEDROP: a LIVE of one waiting here)
+        int fk = drop_far_find(e.id);
+        if (fk >= 0) {
+            memcpy(drop_far_q[fk].pos, e.pos, sizeof e.pos);
+            drop_far_ns[fk] = now;
+            return;
+        }
     }
     char area[96];
     float me[3];
     drop_me(me);
     float d = dist3(me, e.pos);
-    if (e.area != local_area(area, sizeof area) || d > DROP_SHARE_M + 10.0f) {
+    if (e.area != local_area(area, sizeof area) || (!tree && d > DROP_SHARE_M + 10.0f)) {
         LOG("[coop] drops: the other player dropped %s (id %08x) - not here (%.0f m away%s)\n", e.name, e.id, d,
             e.area == local_area(area, sizeof area) ? "" : ", another area");
         return;
     }
-    if (fardrop_on() && strncmp(e.name, "Weapon_", 7) && d > DROP_MAKE_M && drop_far_n < DROP_FAR_MAX &&
+    if ((tree || (fardrop_on() && strncmp(e.name, "Weapon_", 7))) && d > DROP_MAKE_M && drop_far_n < DROP_FAR_MAX &&
         drop_far_find(e.id) < 0) {
         e.flags &= ~COOP_DROP_F_MOVING;  // (it lies there by the time we come)
         memset(e.vel, 0, sizeof e.vel);
-        drop_far_q[drop_far_n++] = e;
+        drop_far_ns[drop_far_n] = now, drop_far_q[drop_far_n++] = e;
         LOG("[coop] drops: the other player dropped %s (id %08x) %.0f m away: made when we come within %.0f m\n", e.name,
             e.id, d, DROP_MAKE_M);
         return;
@@ -1123,7 +1229,11 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         memcpy((void *)(uintptr_t)(a + ACTOR_MTX), mtx, sizeof mtx);
     }
     struct Drop *x = drop_new(a, e.name, false, now);
-    x->id = e.id, x->confirmed = x->sent = true;
+    x->id = e.id, x->confirmed = x->sent = true, x->tree = tree;
+    if (tree) {  // (made still falling there: no rest spot yet - its fall here is no sinking, user's split 2026-12-10)
+        memcpy(x->tree_at, at, 12), memcpy(x->tree_rot, e.rot, sizeof x->tree_rot);
+        x->tree_rest = !(e.flags & COOP_DROP_F_MOVING);
+    }
     if (fly) {
         memcpy(x->kick, e.vel, 12);
         memcpy(x->kick_pos, e.pos, 12);
@@ -1331,6 +1441,76 @@ static void drops_cook_cancel(const float me[3], uint64_t now) {
     }
 }
 
+// (TREEDROP) our tree's drop: a new actor of a drop name, no HashId, near a tree we just hit or cut.
+struct TreeDropSeen { uint64_t now; };
+static void treedrop_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
+    struct TreeDropSeen *t = ctx;
+    if (drop_by_actor(a) || actor_hash(c, a) || LD8(a + PROC_STATE) == 3) return;
+    float p[3];
+    drop_read_pos(a, p);
+    uint32_t id = LD32(a + PROC_ID);
+    int mute = -1;
+    for (int k = 0; k < 8; k++) {
+        if (treedrop_notes[k].until_ns < t->now || id <= treedrop_notes[k].ref) continue;
+        float dx = p[0] - treedrop_notes[k].x, dz = p[2] - treedrop_notes[k].z;
+        if (dx * dx + dz * dz > TREEDROP_NOTE_M * TREEDROP_NOTE_M) continue;
+        if (treedrop_notes[k].mute) { mute = k; continue; }
+        struct Drop *d = drop_new(a, name, true, t->now);
+        d->tree = d->confirmed = true;
+        LOG("[coop] drops: a tree we hit dropped %s (id %08x) at %.1f %.1f %.1f: shared at any distance\n", name, d->id, p[0],
+            p[1], p[2]);
+        return;
+    }
+    // (sim tq4) the game makes a tree's drop again where it lay when its Link comes back (~87 m; the original had gone
+    // at ~200 m): by a shared one we have, it is deleted; by one we wait for, it becomes that one (none made).
+    for (int i = 0; i < drop_n; i++) {
+        struct Drop *d = &drops[i];
+        if (!d->tree || strcmp(d->name, name) || d->actor == a || !drop_alive(d) || dist3(d->pos, p) > TREEDROP_SAME_M) continue;
+        bool del = despawn_now(c, a, ACTOR_DELETE_REASON);
+        LOG("[coop] drops: the game made a %s again at %.1f %.1f %.1f, by the shared one (id %08x): %s\n", name, p[0], p[1],
+            p[2], d->id, del ? "deleted" : "delete refused");
+        return;
+    }
+    for (int i = 0; i < drop_far_n; i++) {
+        CoopDrop *e = &drop_far_q[i];
+        if (!(e->flags & COOP_DROP_F_TREE) || strcmp(e->name, name) || dist3(e->pos, p) > TREEDROP_SAME_M) continue;
+        struct Drop *x = drop_new(a, name, false, t->now);
+        x->id = e->id, x->confirmed = x->sent = x->tree = true;
+        LOG("[coop] drops: the game made a %s again at %.1f %.1f %.1f: it is the shared one (id %08x), none made\n", name, p[0],
+            p[1], p[2], e->id);
+        drop_far_ns[i] = drop_far_ns[drop_far_n - 1], drop_far_q[i] = drop_far_q[--drop_far_n];
+        return;
+    }
+    for (int k = 0; k < 16 && mute < 0; k++) {
+        float dx = p[0] - treedrop_muted[k].x, dz = p[2] - treedrop_muted[k].z;
+        if (!treedrop_muted[k].ns || t->now - treedrop_muted[k].ns > TREEDROP_GONE_NS || strcmp(treedrop_muted[k].name, name) ||
+            dx * dx + dz * dz > TREEDROP_MUTED_M * TREEDROP_MUTED_M)
+            continue;
+        bool del = despawn_now(c, a, ACTOR_DELETE_REASON);
+        LOG("[coop] drops: the game made a %s again at %.1f %.1f %.1f, where we deleted one: %s\n", name, p[0], p[1], p[2],
+            del ? "deleted" : "delete refused");
+        return;
+    }
+    if (mute >= 0) {
+        treedrop_muted_add(name, p);
+        bool del = despawn_now(c, a, ACTOR_DELETE_REASON);
+        LOG("[coop] drops: a tree another player cut fell here and our game dropped %s at %.1f %.1f %.1f: %s (the "
+            "hitter's game shares its own)\n", name, p[0], p[1], p[2], del ? "deleted" : "delete refused");
+    }
+}
+static void treedrop_scan(Cpu *c, uint64_t now) {
+    bool any = false;
+    for (int k = 0; k < 8; k++) any |= treedrop_notes[k].until_ns >= now;
+    bool kept = false;  // (a tree's drop tracked or waited for: the game's own remakes looked for once a second)
+    for (int i = 0; i < drop_n && !kept; i++) kept = drops[i].tree;
+    for (int i = 0; i < drop_far_n && !kept; i++) kept = (drop_far_q[i].flags & COOP_DROP_F_TREE) != 0;
+    for (int k = 0; k < 16 && !kept; k++) kept = treedrop_muted[k].ns && now - treedrop_muted[k].ns < TREEDROP_GONE_NS;
+    static uint64_t last_ns;
+    if ((!any && !kept) || !treedrop_on() || now - last_ns < (any ? 100000000ull : 1000000000ull)) return;
+    last_ns = now;
+    struct TreeDropSeen t = {now};
+    walk_actors(c, treedrop_name, treedrop_seen, &t);
+}
 static void drops_frame(Cpu *c) {
     static uint32_t area_was;
     static uint64_t poll_ns;
@@ -1366,14 +1546,35 @@ static void drops_frame(Cpu *c) {
     if (drop_far_n && !spawn_hold()) {  // (FARDROP) the ones we came close to: made now
         float me[3];
         drop_me(me);
+        static uint64_t far_live_ns;
+        bool far_live = now - far_live_ns >= TREEDROP_LIVE_NS;
+        if (far_live) far_live_ns = now;
         for (int i = 0; i < drop_far_n; i++) {
+            // (TREEDROP) one our Link is near, not made yet (made within DROP_MAKE_M): we are in its range, it stays
+            // for the others (sim tq3: two leaves 25-35 m from B were lost when the hitter left)
+            if ((drop_far_q[i].flags & COOP_DROP_F_TREE) && treedrop_on() && dist3(me, drop_far_q[i].pos) < TREEDROP_NEAR_M) {
+                drop_far_ns[i] = now;
+                if (far_live) {
+                    CoopDrop e = drop_far_q[i];
+                    e.flags = COOP_DROP_F_TREE | COOP_DROP_F_LIVE;
+                    memset(e.vel, 0, sizeof e.vel), memset(e.angvel, 0, sizeof e.angvel);
+                    if (coop_drop_ok(&e)) coop_net_send_event(COOP_EV_DROP, &e, sizeof e);
+                }
+            }
+            if ((drop_far_q[i].flags & COOP_DROP_F_TREE) && now - drop_far_ns[i] > TREEDROP_KEEP_NS) {
+                LOG("[coop] drops: the other player's %s (id %08x) not lying in any other game now: forgotten\n",
+                    drop_far_q[i].name, drop_far_q[i].id);
+                drop_far_ns[i] = drop_far_ns[drop_far_n - 1], drop_far_q[i--] = drop_far_q[--drop_far_n];
+                continue;
+            }
             if (dist3(me, drop_far_q[i].pos) > DROP_MAKE_M) continue;
             CoopDrop e = drop_far_q[i];
-            drop_far_q[i--] = drop_far_q[--drop_far_n];
+            drop_far_ns[i] = drop_far_ns[drop_far_n - 1], drop_far_q[i--] = drop_far_q[--drop_far_n];
             drops_ev(c, COOP_EV_DROP, (const uint8_t *)&e, (int)sizeof e);
         }
     }
     drops_throw_watch(c, now);
+    treedrop_scan(c, now);
     drop_held_note(now);
     bool paused = local_paused(), polled = false;
     drops_race_frame(c, now, paused);
@@ -1516,14 +1717,20 @@ static void drops_frame(Cpu *c) {
         if (!alive || on_us) {
             int32_t now_has = pouch_count_of(drop_pouch_name(d->name));
             if (now_has > d->base && my_d < 4.0f) {
-                if (d->sent) drop_gone_send(d, COOP_DROP_PICKED);
+                bool one = !d->tree || treedrop_one();  // (TREEDROP without one world: our share, not sent)
+                if (d->sent && one) drop_gone_send(d, COOP_DROP_PICKED);
+                else if (d->sent) {
+                    treedrop_gone_add(d->id);  // (the others' LIVE does not bring it back here)
+                    LOG("[coop] drops: we picked up our share of the tree's %s (id %08x): the others keep theirs\n",
+                        d->name, d->id);
+                }
                 else LOG("[coop] drops: we picked up our %s again (id %08x, never shared)\n", d->name, d->id);
                 LOG("[coop] drops: picked up %s: pouch %d -> %d (its durability was %d)\n", d->name, d->base, now_has,
                     d->life);
                 int k = 0;
                 for (int j = 1; j < 4; j++) if (drop_picked[j].at_ns < drop_picked[k].at_ns) k = j;
                 snprintf(drop_picked[k].name, sizeof drop_picked[k].name, "%s", d->name), drop_picked[k].at_ns = now;
-                drop_picked[k].id = d->sent ? d->id : 0;
+                drop_picked[k].id = d->sent && one ? d->id : 0;
                 drop_forget(d), i--;
                 continue;
             }
@@ -1554,8 +1761,10 @@ static void drops_frame(Cpu *c) {
                 drop_forget(d), i--;
                 continue;
             }
-            if (d->ours && d->sent) drop_gone_send(d, COOP_DROP_VANISHED);
-            else LOG("[coop] drops: %s %s (id %08x) gone here by itself\n", d->ours ? "our" : "the shared", d->name, d->id);
+            bool far_tree = d->tree && dist3(me, d->pos) >= TREEDROP_NEAR_M;  // (the game's own distance)
+            if (d->ours && d->sent && !far_tree) drop_gone_send(d, COOP_DROP_VANISHED);
+            else LOG("[coop] drops: %s %s (id %08x) gone here by itself%s\n", d->ours ? "our" : "the shared", d->name, d->id,
+                     far_tree ? " (our Link far from it: still there for the others)" : "");
             drop_forget(d), i--;
             continue;
         }
@@ -1570,6 +1779,14 @@ static void drops_frame(Cpu *c) {
             continue;
         }
         if (on_us) continue;
+        // (TREEDROP, sim tq11: a copy made next to a tree still standing here sank through the ground) put back where
+        // it lies there - only a known rest spot: one made still falling was put back up into the tree crown each time
+        // it landed, falling again and again (user's split 2026-12-10)
+        if (d->tree && !d->ours && d->tree_rest && p[1] < d->tree_at[1] - 3.0f && d->tree_fixes < 5 && now - d->tree_fix_ns > 2000000000ull) {
+            d->tree_fixes++, d->tree_fix_ns = now;
+            drop_copy_move(c, d, d->tree_at, d->tree_rot, "sank through the ground");
+            continue;
+        }
         if (cooknodrop_on() && d->ours && strncmp(d->name, "Weapon_", 7) && drops_in_cookpot(&drop_pots_now, p)) {
             if (!d->sent) {
                 LOG("[coop] drops: our %s (id %08x) in cooking pot: not a drop\n", d->name, d->id);
@@ -1608,7 +1825,7 @@ static void drops_frame(Cpu *c) {
                  (throwpose_on() ? d->sent_ns && now - d->sent_ns >= 50000000ull
                                  : (d->mid_updates < 4 && d->sent_ns && now - d->sent_ns >= 120000000ull)))
             send_mid = true;
-        if ((send_new || send_upd || send_mid) && have_partner && dist3(partner, p) < DROP_SHARE_M) {
+        if ((send_new || send_upd || send_mid) && have_partner && (d->tree || dist3(partner, p) < DROP_SHARE_M)) {
             CoopDrop e;
             memset(&e, 0, sizeof e);
             e.id = d->id, e.area = d->area;
@@ -1627,6 +1844,7 @@ static void drops_frame(Cpu *c) {
             if (e.life < -1 || e.life > 10000000) e.life = -1;
             e.flags = send_mid ? (COOP_DROP_F_UPDATE | COOP_DROP_F_MOVING)
                                : send_upd ? COOP_DROP_F_UPDATE : d->resting && !paused ? 0 : COOP_DROP_F_MOVING;
+            if (d->tree) e.flags |= COOP_DROP_F_TREE;
             if ((e.flags & COOP_DROP_F_MOVING) && !paused && dropvel_on())  // (102) the copy flies on with it
                 for (int k = 0; k < 3; k++) e.vel[k] = isfinite(d->vel[k]) ? fmaxf(-60.0f, fminf(60.0f, d->vel[k])) : 0;
             snprintf(e.name, sizeof e.name, "%s", d->name);
@@ -1648,6 +1866,20 @@ static void drops_frame(Cpu *c) {
                     d->menu && paused ? "dropped from the menu (still open), hangs" : e.flags ? "left our Link, now" : "lies",
                     p[0], p[1], p[2], e.vel[0], e.vel[1], e.vel[2], d->vel_rb ? " rb" : "", dist3(partner, p),
                     ok ? "told them" : "NOT sent (queue full)");
+        }
+        // (TREEDROP) still lying here: told every TREEDROP_LIVE_NS, so a game without it keeps it / makes it.
+        if (d->tree && treedrop_on() && have_partner && (d->sent || !d->ours) && d->resting && !paused &&
+            now - d->live_ns >= TREEDROP_LIVE_NS) {
+            CoopDrop e;
+            memset(&e, 0, sizeof e);
+            e.id = d->id, e.area = d->area, e.flags = COOP_DROP_F_TREE | COOP_DROP_F_LIVE;
+            memcpy(e.pos, p, 12);
+            drop_read_quat(d->actor, e.rot);
+            e.life = !strncmp(d->name, "Weapon_", 7) ? (int32_t)LD32(d->actor + DROP_LIFE_OFS) : -1;
+            if (e.life < -1 || e.life > 10000000) e.life = -1;
+            snprintf(e.name, sizeof e.name, "%s", d->name);
+            if (coop_drop_ok(&e)) coop_net_send_event(COOP_EV_DROP, &e, sizeof e);
+            d->live_ns = now;
         }
     }
 }

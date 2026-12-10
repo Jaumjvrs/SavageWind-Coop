@@ -372,6 +372,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "tree", "queued");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "treecut") && !strcmp(argv[2], "bomb")) {  // coop treecut bomb (dev): felled at once
+        tree_dev = 4;
+        control_field_str(r, "tree", "queued");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "treestate")) {  // coop treestate <hash> (dev): one tree's state, to the log
+        tree_state_dev = (uint32_t)strtoul(argv[2], NULL, 10);
+        control_field_str(r, "treestate", "queued");
+        return;
+    }
     if (argc >= 3 && !strcmp(argv[1], "mapmark")) {  // coop mapmark dump | place <No> x y z | del <No> x y z | set 0..2
         int op = !strcmp(argv[2], "dump") ? 1 : !strcmp(argv[2], "place") ? 2 : !strcmp(argv[2], "del") ? 3
                : !strcmp(argv[2], "set") ? 4 : 0;
@@ -1487,6 +1497,7 @@ RT_ON_RESET(coop_reset) {
     getdemo_dlg_mem = 0;
     world_mem = 0;
     world_reset();
+    fruit_reset();
     gate_n = 0;
     shrine_boarded.hash = 0;
     shrine_follow_ns = 0;

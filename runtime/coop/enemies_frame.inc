@@ -34,6 +34,8 @@ static void world_flags(uint64_t now, const float *me) {
                 chest_early_sent_crc = 0;
             } else if (ours && nm && !strncmp(nm->name, "Open_Dungeon", 12)) {
                 shrine_door_send(nm->name, me);
+            } else if (ours && nm && fruit_flag_send(nm->name, nm->hashid, me)) {
+                // (trees.inc FRUITFALL: an apple dropped off its tree, sent at once)
             } else if (ours && nm) {
                 acq_send();  // (one still open goes first)
                 memset(&acq, 0, sizeof acq);

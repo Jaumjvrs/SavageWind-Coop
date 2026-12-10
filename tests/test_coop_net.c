@@ -458,6 +458,33 @@ static int events_main(void) {
     in.e[0].len=COOP_EVENT_DATA+1; in.e[0].id=3; in.count=1;  // too long: dropped
     sendto(sender,(char *)&in,sizeof in,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
     assert(!coop_net_next_event(&type,data,&n));
+    { CoopTreeLive e; memset(&e,0,sizeof e); e.area=0x99u; e.n=2; e.e[0].hash=7; e.e[0].life=0; e.e[1].hash=8; e.e[1].life=20;
+      assert(COOP_VERSION>=124 && COOP_EV_TREE_LIVE==52 && sizeof e==112 && sizeof e<=COOP_EVENT_DATA && coop_tree_live_ok(&e));
+      e.area=0; assert(!coop_tree_live_ok(&e)); e.area=0x99u;
+      e.n=0; assert(!coop_tree_live_ok(&e)); e.n=COOP_TREE_LIVE_N+1; assert(!coop_tree_live_ok(&e)); e.n=2;
+      e.pad[1]=1; assert(!coop_tree_live_ok(&e)); e.pad[1]=0;
+      e.e[1].hash=0; assert(!coop_tree_live_ok(&e)); e.e[1].hash=8;
+      e.e[1].life=-1; assert(!coop_tree_live_ok(&e)); e.e[1].life=COOP_TREE_LIFE_MAX+1; assert(!coop_tree_live_ok(&e));
+      e.e[1].life=20; e.e[2].hash=9; assert(!coop_tree_live_ok(&e)); e.e[2].hash=0;  // (an entry past n)
+      e.e[2].life=5; assert(!coop_tree_live_ok(&e)); e.e[2].life=0;
+      assert(coop_tree_live_ok(&e)); }
+    { CoopFruit e={0x1234u,0x99u,COOP_FRUIT_REST,{0},{545.6f,124.5f,-305.7f},{0,0,0,1},{0},{0}};
+      assert(COOP_VERSION>=124 && COOP_EV_FRUIT==54 && sizeof e==64 && sizeof e<=COOP_EVENT_DATA && coop_fruit_ok(&e));
+      e.hash=0; assert(!coop_fruit_ok(&e)); e.hash=0x1234u;
+      e.area=0; assert(!coop_fruit_ok(&e)); e.area=0x99u;
+      e.pad[1]=1; assert(!coop_fruit_ok(&e)); e.pad[1]=0;
+      e.kind=0; assert(!coop_fruit_ok(&e)); e.kind=5; assert(!coop_fruit_ok(&e)); e.kind=COOP_FRUIT_LIVE; assert(coop_fruit_ok(&e)); e.kind=COOP_FRUIT_REST;
+      e.pos[1]=NAN; assert(!coop_fruit_ok(&e)); e.pos[1]=-100001; assert(!coop_fruit_ok(&e)); e.pos[1]=124.5f;
+      e.rot[3]=0; assert(!coop_fruit_ok(&e)); e.rot[3]=INFINITY; assert(!coop_fruit_ok(&e)); e.rot[3]=1;
+      assert(coop_fruit_ok(&e));
+      e.vel[1]=-3; assert(!coop_fruit_ok(&e));  // (velocities only in MOVE)
+      e.kind=COOP_FRUIT_MOVE; assert(coop_fruit_ok(&e)); e.ang[0]=12; assert(coop_fruit_ok(&e));
+      e.vel[1]=-61; assert(!coop_fruit_ok(&e)); e.vel[1]=NAN; assert(!coop_fruit_ok(&e)); e.vel[1]=-3;
+      e.ang[0]=201; assert(!coop_fruit_ok(&e)); e.ang[0]=INFINITY; assert(!coop_fruit_ok(&e)); e.ang[0]=0;
+      e.rot[3]=0; assert(!coop_fruit_ok(&e)); e.rot[3]=1;
+      memset(e.vel,0,sizeof e.vel); e.kind=COOP_FRUIT_REST; assert(coop_fruit_ok(&e));
+      e.kind=COOP_FRUIT_TAKEN; assert(!coop_fruit_ok(&e));  // (a pick-up carries no pose)
+      memset(e.pos,0,sizeof e.pos); assert(!coop_fruit_ok(&e)); memset(e.rot,0,sizeof e.rot); assert(coop_fruit_ok(&e)); }
     { CoopTreeHit e={0x1234u,0x99u,30,{-1145,1954}}, got;
       assert(COOP_VERSION>=95 && sizeof e==20 && sizeof e<=COOP_EVENT_DATA && coop_tree_hit_ok(&e));
       in.count=1;
@@ -925,9 +952,12 @@ static int events_main(void) {
       { CoopDrop q=d; q.angvel[0]=32513; assert(!coop_drop_ok(&q)); }
       { CoopDrop q=d; q.angvel[2]=-32512; assert(coop_drop_ok(&q)); }
       { CoopDrop q=d; q.pad2=1; assert(!coop_drop_ok(&q)); }
+      { CoopDrop q=d; assert(COOP_VERSION>=124); q.flags=COOP_DROP_F_TREE; assert(coop_drop_ok(&q));  // (124, TREEDROP)
+        q.flags=COOP_DROP_F_TREE|COOP_DROP_F_LIVE; assert(coop_drop_ok(&q)); q.flags=COOP_DROP_F_LIVE; assert(!coop_drop_ok(&q));
+        q.flags=COOP_DROP_F_TREE|COOP_DROP_F_LIVE|COOP_DROP_F_MOVING; assert(!coop_drop_ok(&q)); q.flags=16; assert(!coop_drop_ok(&q)); }
       { CoopDrop f=d; f.vel[1]=-12.5f; assert(coop_drop_ok(&f)); f.vel[0]=61; assert(!coop_drop_ok(&f)); f.vel[0]=NAN; assert(!coop_drop_ok(&f)); }  // (102)
       { CoopDrop f=d; f.flags=COOP_DROP_F_MOVING; assert(coop_drop_ok(&f)); f.flags=COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f));  // (34)
-        f.flags=COOP_DROP_F_MOVING|COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f)); f.flags=4; assert(!coop_drop_ok(&f));
+        f.flags=COOP_DROP_F_MOVING|COOP_DROP_F_UPDATE; assert(coop_drop_ok(&f)); f.flags=16; assert(!coop_drop_ok(&f));  // (124: 4, 8 are TREE, LIVE)
         f.flags=0; f.pad[1]=1; assert(!coop_drop_ok(&f)); }
       CoopDrop e=d; strcpy(e.name,"Item_Fruit_A"); e.life=-1; assert(coop_drop_ok(&e));
       e=d; strcpy(e.name,"Obj_FireWoodBundle"); assert(coop_drop_ok(&e));

@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 123 // (123: BOLTWARN, state packet aim_flags bit COOP_AIM_BOLTWARN 8 (#31-a: a storm warns the sender's own gear; the partner shows the sparks); 122: PING (120, reliable event COOP_EV_PING 50, #87: a spot pointed at with the scope) merged with STORYSPOT; 121: STORYSPOT, reliable event COOP_EV_STORYREQ 51 (#91: a shared cutscene's start matrix, so the other game's camera matches); 119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 124 // (124: TREELIVE, reliable event COOP_EV_TREE_LIVE 52 (trees still cut / damaged within 150 m of the sender); FRUITONE, reliable event COOP_EV_FRUIT 54 (a tree's fallen fruit: REST / TAKEN / MOVE / LIVE, 64 B); TREEDROP, COOP_DROP_F_TREE 4 / COOP_DROP_F_LIVE 8 in a CoopDrop (an item a tree dropped, shared at any distance; LIVE: still lying in the sender's game); 123: BOLTWARN, state packet aim_flags bit COOP_AIM_BOLTWARN 8 (#31-a: a storm warns the sender's own gear; the partner shows the sparks); 122: PING (120, reliable event COOP_EV_PING 50, #87: a spot pointed at with the scope) merged with STORYSPOT; 121: STORYSPOT, reliable event COOP_EV_STORYREQ 51 (#91: a shared cutscene's start matrix, so the other game's camera matches); 119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -215,6 +215,12 @@ typedef int CoopSocket;
                         //      spot, shown to the others in the same area for a while, or taken away); same datagram
                         //      sizes
                         // 122: PING (120) and STORYSPOT (121) merged: both events; same datagram sizes
+                        // 123: (BOLTWARN) see the version line
+                        // 124: (TREELIVE) reliable event COOP_EV_TREE_LIVE 52: the trees the sender still has cut down
+                        //      or damaged within 150 m of its Link (pages of 13, every 2 s); same datagram sizes
+                        //      (FRUITONE) reliable event COOP_EV_FRUIT 54: a tree's fallen fruit (where it rests,
+                        //      its fall, still lying there, picked up); (TREEDROP) CoopDrop flags TREE 4 / LIVE 8: an
+                        //      item a tree dropped, shared at any distance; same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -1677,6 +1683,41 @@ bool coop_tree_ok(const CoopTree *e) {
         if (!isfinite(e->dir[k]) || fabsf(e->dir[k]) > 1.01f) return false;
     return true;
 }
+_Static_assert(sizeof(CoopTreeLive) == 112 && sizeof(CoopTreeLive) <= COOP_EVENT_DATA, "co-op tree live layout (124)");
+bool coop_tree_live_ok(const CoopTreeLive *e) {
+    if (!e->area || !e->n || e->n > COOP_TREE_LIVE_N || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int i = 0; i < COOP_TREE_LIVE_N; i++) {
+        if (i >= e->n) {
+            if (e->e[i].hash || e->e[i].life) return false;
+        } else if (!e->e[i].hash || e->e[i].life < 0 || e->e[i].life > COOP_TREE_LIFE_MAX) {
+            return false;
+        }
+    }
+    return true;
+}
+_Static_assert(sizeof(CoopFruit) == 64 && sizeof(CoopFruit) <= COOP_EVENT_DATA, "co-op fruit layout (124)");
+bool coop_fruit_ok(const CoopFruit *e) {
+    if (!e->hash || !e->area || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int k = 0; k < 3; k++) {
+        if (!isfinite(e->vel[k]) || !isfinite(e->ang[k])) return false;
+        if (e->kind != COOP_FRUIT_MOVE ? e->vel[k] || e->ang[k] : fabsf(e->vel[k]) > 60.0f || fabsf(e->ang[k]) > 200.0f)
+            return false;
+    }
+    if (e->kind == COOP_FRUIT_TAKEN) {
+        for (int k = 0; k < 4; k++)
+            if (e->rot[k] || (k < 3 && e->pos[k])) return false;
+        return true;
+    }
+    if (e->kind != COOP_FRUIT_REST && e->kind != COOP_FRUIT_MOVE && e->kind != COOP_FRUIT_LIVE) return false;
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 100000.0f) return false;
+    float n = 0;
+    for (int k = 0; k < 4; k++) {
+        if (!isfinite(e->rot[k])) return false;
+        n += e->rot[k] * e->rot[k];
+    }
+    return n >= 0.9f && n <= 1.1f;
+}
 bool coop_tree_hit_ok(const CoopTreeHit *e) {
     return e->hash && e->area && e->life > 0 && e->life <= COOP_TREE_LIFE_MAX &&
            isfinite(e->from[0]) && fabsf(e->from[0]) <= 100000.0f &&
@@ -2089,7 +2130,10 @@ bool coop_areafx_ok(const CoopAreaFx *e) {
 }
 bool coop_drop_ok(const CoopDrop *d) {
     if (!(d->id & COOP_DROP_ID) || d->life < -1 || d->life > 10000000 || d->pad2) return false;
-    if ((d->flags & ~(COOP_DROP_F_MOVING | COOP_DROP_F_UPDATE)) || d->pad[0] || d->pad[1] || d->pad[2]) return false;  // (34)
+    if ((d->flags & ~(COOP_DROP_F_MOVING | COOP_DROP_F_UPDATE | COOP_DROP_F_TREE | COOP_DROP_F_LIVE)) || d->pad[0] ||
+        d->pad[1] || d->pad[2])
+        return false;  // (34; 124: TREE, LIVE)
+    if ((d->flags & COOP_DROP_F_LIVE) && (!(d->flags & COOP_DROP_F_TREE) || (d->flags & COOP_DROP_F_MOVING))) return false;
     // (108, THROWPOSE) rot: all 0 (unknown) or a unit quaternion
     float qlen = 0;
     for (int i = 0; i < 4; i++) {

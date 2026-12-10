@@ -86,6 +86,10 @@ static const struct { uint64_t addr; uint32_t word; } expect[] = {
     {0x70014a0040ull, 0xb940b808},   // (A_CURRENT_AS) ldr w8, [x0, #0xb8]
     {0x700056b6d0ull, 0xa9bf7bfd},   // (A_ACTOR_TYPE) stp x29, x30, [sp, #-0x10]!
     {0x700128d5b8ull, 0xd10103ff},   // (A_BYML_GET_U32) sub sp, sp, #0x40
+    {0x70010a70dcull, 0xd100c3ff},   // (A_MO_NAME, trees.inc) sub sp, sp, #0x30
+    {0x70015417fcull, 0xa9be7bfd},   // (A_MO_INST_HIDE, trees.inc) stp x29, x30, [sp, #-0x20]!
+    {0x700154194cull, 0xa9be7bfd},   // (A_MO_INST_SHOW, trees.inc) stp x29, x30, [sp, #-0x20]!
+    {0x7001541844ull, 0xd100c3ff},   // (A_MO_LOD_SET, trees.inc) sub sp, sp, #0x30
 };
 
 enum { COOP_IDLE, COOP_QUEUED, COOP_DONE, COOP_FAILED };
