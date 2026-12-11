@@ -266,6 +266,20 @@ static void horse_own_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     } else if ((k == 2 || k == 3) && d < HORSE_OWN_M + HORSE_ACC_M && o->na < HORSE_OWN_MAX * 2)
         memcpy(o->acc[o->na++], p, 12);
 }
+// (2026-12-09 HORSERIDER, GitHub #31: "a second horse followed the travelling merchant who has a horse") A road
+// traveller on horseback (Npc_Road_*, NpcTraveler[Warrior]Rider) sits on a saddled GameRomHorse: the scan below took it
+// for our own saddled horse and sent it, and the partner's game showed a copy of it beside its own traveller's horse
+// (probe_roadrider.sh 12-09: "GameRomHorse01 (8.3 m away, saddled) sent before mounting" in both games). A horse with a
+// traveller within HORSE_RIDER_M of it is that traveller's: not sent. SAVAGEWIND_COOP_HORSERIDER=0: as before.
+#define HORSE_RIDER_M 3.0f
+struct HorseRiders { float at[3]; int n; float p[16][3]; };
+static bool horse_rider_name(const char *n) { return !strncmp(n, "Npc_Road_", 9); }
+static void horse_rider_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
+    (void)c, (void)name;
+    struct HorseRiders *r = ctx;
+    float p[3];
+    if (r->n < 16 && actor_dist(a, r->at, p) < HORSE_OWN_M + HORSE_RIDER_M) memcpy(r->p[r->n++], p, 12);
+}
 static bool horse_own_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -343,10 +357,28 @@ static void horse_publish(Cpu *c) {
         memset(&o, 0, sizeof o);
         memcpy(o.at, me, 12);
         walk_actors(c, horse_any_name, horse_own_seen, &o);
+        static int rider_c = -1;
+        static struct HorseRiders rd;
+        rd.n = 0;
+        memcpy(rd.at, me, 12);
+        if (o.nb && env_on("SAVAGEWIND_COOP_HORSERIDER", &rider_c)) walk_actors(c, horse_rider_name, horse_rider_seen, &rd);
         int best = -1;
         for (int i = 0; i < o.nb; i++) {
             float bp[3], dummy = actor_dist(o.body[i].actor, me, bp);
             (void)dummy;
+            bool ridden = false;
+            for (int j = 0; j < rd.n && !ridden; j++) {
+                float dx = rd.p[j][0] - bp[0], dy = rd.p[j][1] - bp[1], dz = rd.p[j][2] - bp[2];
+                ridden = dx * dx + dy * dy + dz * dz < HORSE_RIDER_M * HORSE_RIDER_M;
+            }
+            if (ridden) {
+                static uint64_t said_actor;
+                if (said_actor != o.body[i].actor)
+                    LOG("[coop] horse: %s (%.1f m away) has a traveller on it: not ours, not sent (HORSERIDER)\n",
+                        o.body[i].name, o.body[i].best);
+                said_actor = o.body[i].actor;
+                continue;
+            }
             bool saddled = false;
             for (int j = 0; j < o.na && !saddled; j++) {
                 float dx = o.acc[j][0] - bp[0], dy = o.acc[j][1] - bp[1], dz = o.acc[j][2] - bp[2];

@@ -39,7 +39,9 @@ function Test-CoopDependencies([string]$Directory) {
 }
 
 function Get-CoopProgram([string]$Root, [string]$Game, [string]$Runtime = 'C:\msys64\ucrt64\bin') {
-    $dev = Join-Path $Root 'upstream\build\savagewind.exe'
+    # (dev: COOP_DEV_BUILD = another source build's folder, e.g. a pull request's test build)
+    $devDir = if ($env:COOP_DEV_BUILD) { $env:COOP_DEV_BUILD } else { Join-Path $Root 'upstream\build' }
+    $dev = Join-Path $devDir 'savagewind.exe'
     $sourceBuild = (Test-Path -LiteralPath $dev -PathType Leaf) -and (Test-CoopDependencies $Runtime)
     # The packaged copy must keep the name savagewind.exe: swgame.dll imports symbols from a module with that exact
     # name, and any other name loads but leaves them unbound (the game crashes at init).
@@ -62,7 +64,7 @@ function Get-CoopProgram([string]$Root, [string]$Game, [string]$Runtime = 'C:\ms
             }
         }
     }
-    $library = if ($sourceBuild) { Join-Path $Root 'upstream\build\swgame.dll' } else { Join-Path $Game 'extracted\swgame.dll' }
+    $library = if ($sourceBuild) { Join-Path $devDir 'swgame.dll' } else { Join-Path $Game 'extracted\swgame.dll' }
     if (!(Test-Path -LiteralPath $library)) { $library = Join-Path $Game 'extracted\swgame.dll' }
     # The zip's program works only with the Savage Wind version it was made for: its game library id must match
     # (gamelib.id from make_share.ps1; a different one crashes or refuses to load).
@@ -628,7 +630,8 @@ function Expand-CoopModPackage([string]$Archive, [string]$CacheDir, [string[]]$O
     # (stamp 6, 2026-12-08: the ticked options' logs\ too, for their deepmerge.aamp; discussion 15)
     # (stamp 8, 2026-12-08: SWMM slim zips' manifest.yml kept as swmm-manifest.yml; #89)
     # (stamp 7, 2026-12-08: a converted folder now keeps its list of packed files for later builds; discussion 15)
-    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|8|$($Options -join ';')"
+    # (stamp 9, 2026-12-10: a packed look keeps its own voice bank, VOICEPACKED; HAIRMERGED writes its hair pack)
+    $stampText = "$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)|9|$($Options -join ';')"
     $stampFile = Join-Path $CacheDir '.stamp'
     $romfs = Join-Path $CacheDir '01007EF00011E000\romfs'
     $optDirs = @($Options | ForEach-Object { Join-Path $CacheDir "options\$_\01007EF00011E000\romfs" })
@@ -866,6 +869,11 @@ function Get-CoopSwmmPerModArgs([string]$MergedOverlay, [string]$DataDir) {
     $nameArgs = @()  # (savagewind-mods.txt: the looks, then the world mods, then the merged ones; highest priority first)
     foreach ($n in @($lookNames + $worldNames + $(if ($fallArgs.Count) { $skipped } else { @() })) | Select-Object -Unique) { $nameArgs += @('--mod-name', $n) }  # (#78: a packed look is both)
     if ($packedLook -and $MergedOverlay) { $nameArgs += @('--swmm-merged', $MergedOverlay) }
+    # (2026-12-09, SETSMERGEDFIRST) a look's animation sets of another mod (Linkle's Custom_Girly_*): SWMM's merged copy
+    # first, also when no look is packed (only for that lookup; --swmm-merged changes more)
+    elseif ($MergedOverlay -and (Test-Path -LiteralPath (Join-Path $MergedOverlay 'Model') -PathType Container)) {
+        $nameArgs += @('--swmm-merged-sets', $MergedOverlay)
+    }
     return @($lookArgs + $worldArgs + $targetArgs + $fallArgs + $nameArgs)
 }
 function Get-CoopModArgs([string]$GameDir, [string]$DataDir = '') {

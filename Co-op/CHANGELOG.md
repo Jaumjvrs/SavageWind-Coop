@@ -1,5 +1,46 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.0 (2026-12-10)
+
+**Needs Savage Wind 0.7.1-beta.1, and everyone in the room needs 0.6.0** (co-op protocol 125; it doesn't connect to
+0.5.8.2 or older). Update normal Savage Wind first and start it once; then start the co-op, which offers this update by
+itself. Older co-op versions don't start on Savage Wind 0.7.1. Everyone's co-op files are rebuilt once at the next start.
+
+#### New
+- **Savage Wind 0.7.1-beta.1 support (#108)**, with its new settings and fixes.
+- **Cut trees are shared** (PR #106 by Witredd): a tree one player cut stays cut for the others, also when they get there
+  later, and grows back for everyone. Its logs, fruit and drops are shared too.
+- **Killed enemies fall the same way on both screens (#104)**: the body follows the other game's, bone by bone, instead of
+  dropping on the spot, flipping or sitting up. Knock-downs are copied the same way.
+- **Shared progression reaches further**:
+  - quest steps and Captured Memories count for everyone at any distance (#103). Steps done while you are not connected
+    are not caught up;
+  - a shrine or lab one player opened can be traveled to by the others, at any distance (#103);
+  - Remote Bomb+, Stasis+ and Sheikah Sensor+ bought by one player reach the others, also those bought before you
+    connected. Only the buyer pays (#109).
+- **A Korok your partner found while you were far away appears when you get there (#31)**. Hide-and-seek Koroks are still
+  not shown to the partner.
+
+#### Fixed
+- **You can split up for the four Great Plateau shrines (#107, #82)**: with Shared progression on, the old man now appears
+  for everyone, not only for the player who did the shrine in person.
+- **Shared inventory: a Game Over no longer deletes items for both players**, and the same armor no longer doubles when
+  both games give it at about the same time (a possible cause of #102).
+- **The partner's weapons (#105)**: draws no longer play twice or show the wrong animation; a sword without a shield is
+  drawn properly; spears and two-handed weapons show on the back; weapons and bows are held right when standing still;
+  the quiver and the arrow in the hand show.
+- **The partner froze in a hanging pose at the top of a climb (#104)**: the pull-up now plays every time.
+- **A chest floating in a river spun and jumped around (#31)**. It should help other floating things too; rafts are
+  unchanged.
+- **A second horse followed a merchant on horseback (#31)**.
+- **A game could close after the host loaded a save (#31)**: likely fixed. We found a probable cause in a player's log but
+  could not make the crash happen here. If it still happens, please send the log.
+- **Character mods**: Zelda's hair no longer sticks out stiffly (#104); Zelda speaks with her own voice when she is not the
+  top mod in SWMM; a character mod no longer brings its own cutscenes and voices into the game (#104); Linkle no longer
+  hangs the loading screen when Zelda's Ballad & More is installed too, nor shows her stretched paraglider while sprinting.
+- **The scraping sound next to walls and slopes (#104)**, made by the partner's invisible body.
+- The settings menu's sidebar scrolls to the open page in a low window (Co-op was cut off at 720p).
+
 ## 0.5.8.2 (2026-12-09)
 
 Same co-op protocol as 0.5.6 to 0.5.8.1 (123), so they play together. Everyone's co-op files are rebuilt once at the

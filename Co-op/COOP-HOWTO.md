@@ -4,19 +4,18 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.4.2 in one line:** enemies notice and fight both players (a camp's lookout calls the whole camp, a weapon an
-enemy picks up is in its hands for both of you), loading a save no longer breaks things in your partner's world,
-a new optional **one shared world** mode, mods installed with SWMM 0.2.6 as ZIPs work again, and the settings menu
-is readable in side-by-side split screen. Everyone in the room needs 0.4.2.
+**0.6.0 in one line:** for Savage Wind 0.7.1-beta.1; cut trees and falling enemies are the same for everyone, and Shared
+progression now reaches your partner at any distance. Everyone in the room needs 0.6.0.
 
 ## Quick start
 
 **You need:** Windows, and a working Savage Wind set up with **your own** game files (the normal Savage Wind setup;
-the game must start and play normally first). The co-op files contain no game files: each player's co-op files are
+the game must start and play normally first). **Co-op 0.6.0 needs Savage Wind 0.7.1-beta.1** (0.5.8.2 and
+older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should use the **same** version; 0.5.8.2 uses protocol 123, so
-   it plays with 0.5.6 and newer: ask your friend to update too).
+1. Download `SavageWind-Coop.zip` (everyone in the room needs the **same** version; 0.6.0 uses protocol
+   125 and does not play with 0.5.8.2 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -125,7 +124,8 @@ Each player plays their own copy of the game; the mod keeps the important parts 
 - Shrines and towers: when one of you opens a shrine, it opens for a partner nearby. Each rides the elevator alone,
   or both together when both stand on it.
 - **Optional Shared progression & Shared inventory** (Options > Co-op, host's choice, both **Off** by default; protocol
-  107): **Shared progression** syncs Heart Containers, Stamina Vessels and map-wide shrine/tower/Divine Beast progress;
+  107): **Shared progression** syncs Heart Containers, Stamina Vessels, rune upgrades from Purah, map-wide shrine/tower/Divine Beast progress,
+  quest steps with their rewards, and the shrines you can travel to, however far apart you are;
   **Shared inventory** syncs pickups and uses of materials, roasted/frozen food, arrows, Spirit Orbs, Korok Seeds,
   weapons, shields, bows and armor (cooked meals still use **Give a dish**). Joining or turning these on reconciles
   existing items, Koroks, orbs, hearts, stamina, shrines and towers to the higher count (never lowering anyone's),
@@ -253,7 +253,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (currently **117**, since 0.4.3).
+Every player in a room needs the same co-op protocol (0.6.0: **125**; 0.5.6 to 0.5.8.2 use 123).
 
 ## Problems
 

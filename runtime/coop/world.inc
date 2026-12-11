@@ -148,6 +148,33 @@ static bool rune_flag(const char *f) {
     return false;
 }
 
+// (FARQUEST, 2026-12-10, GitHub #103: quests done far from the partner were not shared) With Shared progression a quest step (and what it gave, EV_ITEM) is taken from a partner at any distance and
+// in any area, not only within the share radius. The quest lists and Captured Memories below; not the castle's and the
+// Divine Beasts' inner state, and not states of something running in the other game (a minigame, a carried flame).
+// Steps done while not connected are not caught up (their rewards would be missing). SAVAGEWIND_COOP_FARQUEST=0: off.
+#define FAR_QUEST_MAX 1200
+static uint32_t far_quest[FAR_QUEST_MAX];
+static int far_quest_n;
+static void far_quest_add(const char *name) {
+    static const char *const running[] = {"Playing", "_GameReady", "_ResetGame", "_Retire", "_Play", "_Game", "_Carry",
+                                          "_Fired", "_Failed", "_Battle", "Boko_Away"};  // (how the name ends)
+    if (!strncmp(name, "MiniGame", 8)) return;
+    for (size_t i = 0; i < sizeof running / sizeof *running; i++) {
+        size_t n = strlen(name), r = strlen(running[i]);
+        if (n >= r && !strcmp(name + n - r, running[i])) return;
+    }
+    if (far_quest_n < FAR_QUEST_MAX) far_quest[far_quest_n++] = crc_of(name);
+}
+static bool far_quest_crc(uint32_t crc) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARQUEST") && !strcmp(getenv("SAVAGEWIND_COOP_FARQUEST"), "0"));
+    if (!on) return false;
+    for (int i = 0; i < far_quest_n; i++)
+        if (far_quest[i] == crc) return true;
+    return false;
+}
+static bool far_quest_flag(const char *f) { return far_quest_crc(crc_of(f)); }
+
 // The fixed progress flags: shrines, towers, Divine Beasts, and quests (seen_ns UINT64_MAX: never replaced).
 static void named_story(void) {
     static const char *const kinds[] = {"Open_Dungeon", "Clear_Dungeon", "CompleteTreasure_Dungeon"};
@@ -276,6 +303,7 @@ static void named_story(void) {
         snprintf(s, sizeof s, "Location_MapTower%02d", t), named_add(s, 0, UINT64_MAX);
     }
     for (int b = 0; b < 4; b++) named_add(beasts[b], 0, UINT64_MAX);
+    far_quest_n = 0;
     // (2026-11-12) Divine Beast progress: entered, all terminals on (opens the main control unit), Blight defeated,
     // the beast map app. Not Appear_PGanon* (the boss fight start: each game's own, near the control unit).
     static const char *const beast_names[] = {"Water", "Fire", "Wind", "Electric"};
@@ -286,7 +314,8 @@ static void named_story(void) {
             snprintf(s, sizeof s, "Die_PGanon%s", beast_names[b]), named_add(s, 0, UINT64_MAX);
             snprintf(s, sizeof s, "IsGet_App_%sRelic", beast_names[b]), named_add(s, 0, UINT64_MAX);
         }
-    for (size_t i = 0; i < sizeof quest_deps / sizeof *quest_deps; i++) named_add(quest_deps[i], 0, UINT64_MAX);
+    for (size_t i = 0; i < sizeof quest_deps / sizeof *quest_deps; i++)
+        named_add(quest_deps[i], 0, UINT64_MAX), far_quest_add(quest_deps[i]);
     // (2026-12-03, RUNESHARE; players asked: "if one of us does a Plateau shrine, does everyone get the rune?") The
     // four Plateau runes were never shared (each player had to take each rune at its pedestal). Now like the camera
     // and sensor flags above: for a partner near or in the same shrine, and at any distance with Shared progression
@@ -305,7 +334,7 @@ static void named_story(void) {
             const char *comma = strchr(p, ',');
             int slen = comma ? (int)(comma - p) : (int)strlen(p);
             snprintf(s, sizeof s, "%.*s_%.*s", qlen, q, slen, p);
-            named_add(s, 0, UINT64_MAX);
+            named_add(s, 0, UINT64_MAX), far_quest_add(s);
             p += slen + (comma ? 1 : 0);
         }
     }

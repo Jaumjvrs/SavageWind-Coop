@@ -18,8 +18,8 @@ other Linux or Windows players running the same co-op protocol version.
 
 No compiler or Python needed.
 
-1. Set up normal **Savage Wind 0.7.0-beta.1** for Linux (the
-   [x86_64 AppImage](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.7.0-beta.1)): choose your game files
+1. Set up normal **Savage Wind 0.7.1-beta.1** for Linux (the
+   [x86_64 AppImage](https://github.com/Revivedx/SavageWindRecomp/releases/tag/v0.7.1-beta.1)): choose your game files
    on its start screen, let it finish and check that the game plays.
 2. Download `SavageWind-Coop-linux-x86_64.tar.gz` from the
    [co-op releases](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest) and extract it anywhere you can write:

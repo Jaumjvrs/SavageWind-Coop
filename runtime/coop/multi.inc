@@ -12,7 +12,7 @@
     X(gtail) X(hurt_flash) X(outfit_done) X(armor_resync) X(glidefx_pup) X(ears) X(hr) X(rag) X(rag_pup) X(aim) \
     X(aim_pup) X(fx_avatar_map) X(rip) X(rip_water_set) X(wfx) X(step_pup) X(snd_avatar_map) X(steps) X(avl) \
     X(col) X(body_pup) X(hcol) X(hbody_pup) X(grass) X(magbeam) X(stasisfx) X(champ) X(fire_torch) \
-    X(grip) X(grip_node) X(boltfx)
+    X(grip) X(grip_node) X(boltfx) X(quiver_pup) X(nock_pup) X(upper_hold_in_hand)
 #define MULTI_FIELD(v) __typeof__(v) v;
 typedef struct { MULTI_SWAP(MULTI_FIELD) } MultiCtx;
 #undef MULTI_FIELD

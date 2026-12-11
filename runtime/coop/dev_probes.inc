@@ -30,24 +30,54 @@ static void rbscan_frame(Cpu *c) {
 // `coop bodyfind <actor hex>` (dev, RE 2026-11-16 world2): every rigid body (RIGID_BODY_VT) reachable from the actor
 // within 3 pointer hops (0x800 bytes per object), with its path and its distance from the actor's matrix position.
 static struct { volatile int pending; uint64_t actor; int found; } bodyfind_dev;
+// (ENEMYRAG RE 2026-12-10) objects and bodies already seen, so the walk can go one hop deeper (the ragdoll's bodies)
+static uint64_t bf_seen[8192], bf_bodies[96];
+static int bf_nbodies;
+static bool bf_mark(uint64_t o) {
+    uint32_t h = (uint32_t)((o >> 3) * 2654435761u) & 8191;
+    for (int k = 0; k < 64; k++, h = (h + 1) & 8191) {
+        if (bf_seen[h] == o) return false;
+        if (!bf_seen[h]) { bf_seen[h] = o; return true; }
+    }
+    return false;
+}
 static void bodyfind_walk(uint64_t obj, int depth, const char *path) {
     const float *m = (const float *)(uintptr_t)(bodyfind_dev.actor + ACTOR_MTX);
-    for (uint32_t off = 0; off < 0x800 && bodyfind_dev.found < 24; off += 8) {
+    for (uint32_t off = 0; off < 0x800 && bodyfind_dev.found < 64; off += 8) {
         uint64_t p = LD64(obj + off);
         if (!in_guest(p) || (p & 7) || !in_guest(p + 0x800)) continue;
         char np[96];
         snprintf(np, sizeof np, "%s+%x", path, off);
         if (LD64(p) == RIGID_BODY_VT) {
+            bool dup = false;
+            for (int k = 0; k < bf_nbodies; k++) dup = dup || bf_bodies[k] == p;
+            if (dup || bf_nbodies >= 96) continue;
+            bf_bodies[bf_nbodies++] = p;
             const float *bp = (const float *)(uintptr_t)(p + 0x1a0);
             float dx = bp[0] - m[3], dy = bp[1] - m[7], dz = bp[2] - m[11];
             uint64_t rb = LD64(p + 0x18);
-            LOG("[coop] bodyfind %llx: body %llx at %s, %.2f m off (%.2f %.2f %.2f), wrapper %llx flags %08x\n",
+            // (ENEMYRAG RE 2026-12-10) a name: the first pointer in the body or its wrapper to a printable string
+            char nm[48] = "";
+            uint32_t nmoff = 0;
+            for (int w = 0; w < 2 && !nm[0]; w++) {
+                uint64_t o = w ? rb : p;
+                if (!in_guest(o)) continue;
+                for (uint32_t k = 0; k < 0x180 && !nm[0]; k += 8) {
+                    uint64_t sp = LD64(o + k);
+                    if (!in_guest(sp) || !in_guest(sp + 48)) continue;
+                    const char *str = (const char *)(uintptr_t)sp;
+                    int len = 0;
+                    while (len < 40 && str[len] >= 0x20 && str[len] < 0x7f) len++;
+                    if (len >= 4 && str[len] == 0) snprintf(nm, sizeof nm, "%.40s", str[-1] >= 0x20 && str[-1] < 0x7f ? str - 1 : str), nmoff = (w ? 0x1000 : 0) + k;
+                }
+            }
+            LOG("[coop] bodyfind %llx: body %llx at %s, %.2f m off (%.2f %.2f %.2f), wrapper %llx flags %08x name %s (+%x)\n",
                 (unsigned long long)bodyfind_dev.actor, (unsigned long long)p, np, sqrtf(dx * dx + dy * dy + dz * dz),
-                bp[0], bp[1], bp[2], (unsigned long long)rb, in_guest(rb) ? LD32(rb + 0x68) : 0);
+                bp[0], bp[1], bp[2], (unsigned long long)rb, in_guest(rb) ? LD32(rb + 0x68) : 0, nm, nmoff);
             bodyfind_dev.found++;
             continue;
         }
-        if (depth < 2) bodyfind_walk(p, depth + 1, np);
+        if (depth < 3 && bf_mark(p)) bodyfind_walk(p, depth + 1, np);
     }
 }
 static void bodyfind_frame(void) {
@@ -59,8 +89,30 @@ static void bodyfind_frame(void) {
     LOG("[coop] bodyfind %llx %.40s at %.2f %.2f %.2f (vt %llx)\n", (unsigned long long)a, (const char *)(uintptr_t)(a + 0x1c),
         m[3], m[7], m[11], (unsigned long long)LD64(a));
     bodyfind_dev.found = 0;
+    memset(bf_seen, 0, sizeof bf_seen), bf_nbodies = 0;
+    bf_mark(a);
     bodyfind_walk(a, 0, "");
     LOG("[coop] bodyfind done: %d bodies\n", bodyfind_dev.found);
+    // (ENEMYRAG RE) the ragdoll controller: physics instance (actor+0x190) +0x80 (the player's setup FUN_71011e488c
+    // configures it there)
+    // (open-ead decomp: Actor::mPhysics (InstanceSet) at +0x578 -> mRagdollInstance -> mBoneRigidBodies -> bodies)
+    uint64_t pi = LD64(a + 0x578);
+    uint64_t rc = pi;
+    if (in_guest(pi))  // (the physics object's pointers, to place the ragdoll controller)
+        for (uint32_t o = 0; o < 0x100; o += 8) {
+            uint64_t q = LD64(pi + o);
+            if (in_guest(q) && !(q & 7) && in_guest(q + 8))
+                LOG("[coop] bodyfind physics +%x = %llx (vt %llx)\n", o, (unsigned long long)q, (unsigned long long)LD64(q));
+        }
+    LOG("[coop] bodyfind %llx: physics %llx, ragdoll controller %llx (vt %llx)\n", (unsigned long long)a,
+        (unsigned long long)pi, (unsigned long long)rc, in_guest(rc) ? (unsigned long long)LD64(rc) : 0ull);
+    if (in_guest(rc) && in_guest(rc + 0x800)) {
+        bodyfind_dev.found = 0;
+        memset(bf_seen, 0, sizeof bf_seen), bf_nbodies = 0;
+        bf_mark(rc);
+        bodyfind_walk(rc, 0, "set");
+        LOG("[coop] bodyfind ragdoll done: %d bodies\n", bodyfind_dev.found);
+    }
 }
 
 // `coop rbmove <actor hex> dx dy dz [vel]` (dev, RE): move an object through the game's own setTransform (or, with

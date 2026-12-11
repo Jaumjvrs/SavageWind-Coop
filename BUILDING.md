@@ -13,7 +13,7 @@ co-op starter makes the co-op files from them (the same as with the release zip)
 
 - Windows 10 or 11, 64-bit, with [Git for Windows](https://git-scm.com/download/win).
 - About 3 GB of free disk space for the build tools.
-- Savage Wind **0.7.0-beta.1** already set up and working (to play; not needed for the build itself).
+- Savage Wind **0.7.1-beta.1** already set up and working (to play; not needed for the build itself).
 
 ## Steps
 

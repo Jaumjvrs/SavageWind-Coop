@@ -80,6 +80,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc >= 3 && !strcmp(argv[1], "sharedinv")) { sharedinv_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "rest")) { rest_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "korok")) { korok_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "mark")) { LOG("[coop] ==== mark %s\n", argv[2]); return; }  // (dev: a probe's step in the log)
     if (argc >= 3 && !strcmp(argv[1], "party")) { party_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "voice")) {  // (105, dev) coop voice stats|on|off|mode|range|vol|agc|inject|record
         if (!strcmp(argv[2], "on")) {
@@ -372,6 +373,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "tree", "queued");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "treecut") && !strcmp(argv[2], "bomb")) {  // coop treecut bomb (dev): felled at once
+        tree_dev = 4;
+        control_field_str(r, "tree", "queued");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "treestate")) {  // coop treestate <hash> (dev): one tree's state, to the log
+        tree_state_dev = (uint32_t)strtoul(argv[2], NULL, 10);
+        control_field_str(r, "treestate", "queued");
+        return;
+    }
     if (argc >= 3 && !strcmp(argv[1], "mapmark")) {  // coop mapmark dump | place <No> x y z | del <No> x y z | set 0..2
         int op = !strcmp(argv[2], "dump") ? 1 : !strcmp(argv[2], "place") ? 2 : !strcmp(argv[2], "del") ? 3
                : !strcmp(argv[2], "set") ? 4 : 0;
@@ -589,6 +600,17 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         evdump_x = argc == 4 ? strtof(argv[3], NULL) : 0;
         evdump_dev = 1;
         control_field_str(r, "state", "queued (see the log: [coop] evdump ...)");
+        return;
+    }
+    if (argc == 4 && !strcmp(argv[1], "ragwatch")) {  // coop ragwatch <actor hex> <seconds>: bones per frame, to the log
+        erag_watch.until_ns = plat_now_ns() + (uint64_t)(strtof(argv[3], NULL) * 1e9);
+        erag_watch.actor = strtoull(argv[2], NULL, 16);
+        control_field_str(r, "state", "queued (see the log: [coop] ragwatch ...)");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "skel")) {  // coop skel <actor hex>: its skeleton bones, to the log (dev)
+        erag_skel_dev = strtoull(argv[2], NULL, 16);
+        control_field_str(r, "state", "queued (see the log: [coop] skel ...)");
         return;
     }
     if (argc == 3 && !strcmp(argv[1], "as")) {  // coop as <actor hex>: its AS and output signals, to the log (dev)
@@ -1487,6 +1509,7 @@ RT_ON_RESET(coop_reset) {
     getdemo_dlg_mem = 0;
     world_mem = 0;
     world_reset();
+    fruit_reset();
     gate_n = 0;
     shrine_boarded.hash = 0;
     shrine_follow_ns = 0;

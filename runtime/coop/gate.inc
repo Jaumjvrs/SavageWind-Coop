@@ -215,6 +215,7 @@ static void gyro_ev(const uint8_t *data, int len);  // (COOP_EV_GYRO 15: gyro.in
 static void ice_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_ICE 17: runes.inc)
 static void tree_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_TREE 18: trees.inc)
 static void tree_hit_ev(const uint8_t *data, int len);
+static void tree_live_ev(const uint8_t *data, int len);
 static void trunk_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_TRUNK 20: trees.inc)
 static void critter_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_CRITTER 19: critters.inc)
 static void fire_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_FIRE 27: fire.inc)
@@ -225,6 +226,9 @@ static void waterpuz_ev(const uint8_t *data, int len);  // (COOP_EV_WATERPUZ 29:
 static void beam_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_BEAM 33: beams.inc)
 static void mapmark_ev(Cpu *c, const uint8_t *data, int len);  // (COOP_EV_MAPMARK 34: mapmark.inc)
 static void ping_ev(Cpu *c, const uint8_t *data, int len, int origin);  // (COOP_EV_PING 50: ping.inc)
+static bool fruit_flag_rx(Cpu *c, uint64_t a, const char *flag);  // (trees.inc FRUITFALL)
+static bool fruit_flag_send(const char *flag, uint32_t hashid, const float *me);
+static void fruit_ev(const uint8_t *data, int len);
 static void downed_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_REVIVE 39: downed.inc)
 static void sharedinv_dish_ev(const uint8_t *data, int len, int origin);  // (108, COOP_EV_SHAREDINV_DISH 42)
 static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GONE 46: gone.inc)
@@ -236,6 +240,7 @@ static bool downed_is_alive(void);
 static int respawn_mode(void);
 static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
 static void sinv_loc_peer(const char *flag);  // (SHARELOC: sharedinv.inc)
+static bool sinv_travel_peer(const char *flag, const float pos[3], const float me[3]);  // (FARTRAVEL: sharedinv.inc)
 static bool chest_is_ours_now(uint64_t a, uint32_t hid);  // (CHESTMINE, below)
 static bool shared_inv_on(void);
 static bool sharedinv_handles_name(const char *name);
@@ -253,6 +258,7 @@ static void gate_pending_frame(Cpu *c, uint64_t now);
 struct HashHit { uint32_t hid; uint64_t a; };
 static void give_shared_item(Cpu *c, const char *name, int count);
 static bool enemyloot_on(void);  // (enemyloot.inc: SAVAGEWIND_COOP_ONEWORLD)
+static bool fruitzone_on(void);  // (trees.inc: SAVAGEWIND_COOP_FRUITZONE)
 // (ONEWORLD FARPICK) a placed weapon in a live enemy's hand here (its equipment slot 0/1): not ours to remove.
 // (review 2026-12-05: was "within 2.5 m of a live enemy", which also kept a weapon still on its stand with a Bokoblin
 // standing by it - the partner took it, ours stayed: two of it.)
@@ -694,6 +700,11 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         memcpy(&w, data, sizeof w);
         w.flag[sizeof w.flag - 1] = 0;
         peer_world_chest = false, peer_world_map = false;
+        // (FARTRAVEL, sharedinv.inc) a travel point the partner unlocked, with Shared progression: ours too, anywhere
+        if (sinv_travel_peer(w.flag, w.pos, me)) {
+            peer_world_taken = false;
+            return;
+        }
         if (!strncmp(w.flag, "Open_Dungeon", 12) || !strncmp(w.flag, "Enter_Dungeon", 13)) {
             peer_world_taken = false;
             return;
@@ -720,7 +731,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 struct Enemy *pk = &enemies[k];
                 uint64_t pnow = plat_now_ns();
                 if (pk->hash == w.hashid && pk->actor && enemy_alive(pk) && pk->last > 0 && pk->base > 1 &&
-                    enemy_body(pk->actor) && pk->peer_hit_ns && pnow - pk->peer_hit_ns < 5000000000ull &&
+                    enemy_body(pk->actor) && !pk->erag_wait_ns && pk->peer_hit_ns && pnow - pk->peer_hit_ns < 5000000000ull &&
                     !strstr(pk->name, "Stal") && env_on("SAVAGEWIND_COOP_PEERKILL", &peerkill_c)) {
                     pk->peer_dead_ns = pnow;
                     LOG("[coop] enemy flag %s from the partner: died there right after their hit, alive here (life %d, "
@@ -768,7 +779,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         bool global_prog = shared_prog_on() &&
                            (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
                             !strncmp(w.flag, "MapTower_", 9) ||
-                            !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag));
+                            !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag) ||
+                            (!w.hashid && far_quest_flag(w.flag)));  // (FARQUEST, world.inc)
         bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
         // (2026-12-05, GitHub #38: a partner did not get a Korok found together) Korok puzzles are spread out (balloons,
         // races, high rocks): a Korok counts for partners within 120 m, as an enemy camp's chest does.
@@ -809,10 +821,29 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                 walk_actors(c, share_actor_name, find_hashid, &hit);
                 const char *what = !hit.a ? "not loaded here"
                                  : held_by_live_enemy(hit.a) ? "in a live enemy's hand here: left alone"
+                                 : fruit_flag_rx(c, hit.a, w.flag) ? "a tree's fruit: drops here too"
                                  : despawn_now(c, hit.a, ACTOR_DELETE_REASON) ? "ours removed" : "ours could NOT be removed";
                 LOG("[coop] share from the other player: %s - taken %.0f m away: gone here too (one world; %s)\n", w.flag,
                     d, what);
                 return;
+            }
+            // (FRUITZONE; user's split test 2026-12-09, ONEWORLD off: an apple tree felled 176 m off, its apples'
+            // flags not set here; P1 came in, its apples were made on their branches over the felled tree and floated
+            // until ~10 m. Sims fb8/fb9: set once made, the game deleted 4 of 8 a minute later, and one stayed gone.)
+            // A tree's fruit dropped or picked in another game, not loaded here: its flag here too, as in that game, so
+            // it is made hidden on its branch (FRUITFAR then puts it where it lies there).
+            if (w.hashid && !strncmp(w.flag, "MainField_Item_Fruit_", 21) && same_area && local_in_world() &&
+                fruitzone_on() && gdt_get_bool(w.flag) == 0) {
+                struct HashHit hit = {w.hashid, 0};
+                walk_actors(c, share_actor_name, find_hashid, &hit);
+                if (!hit.a) {
+                    gdt_set_bool(c, w.flag, true);
+                    applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
+                    applied_next = (applied_next + 1) % 64;
+                    LOG("[coop] share from the other player: %s - %.0f m away, a tree's fruit not loaded here: flag set "
+                        "(made hidden)\n", w.flag, d);
+                    return;
+                }
             }
             LOG("[coop] share from the other player: %s - not here (%.0f m away%s)\n", w.flag, d,
                 same_area ? "" : ", another area");
@@ -826,6 +857,12 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             peer_world_taken = false;
             LOG("[coop] share from the other player: %s - already taken here too (both took it): items not given twice\n",
                 w.flag);
+            return;
+        }
+        // (FARQUEST) a quest step we did ourselves: our own game already gave its reward
+        if (global_prog && !w.hashid && far_quest_flag(w.flag) && gdt_get_bool(w.flag) == 1) {
+            peer_world_taken = false;
+            LOG("[coop] share from the other player: %s - already done here: its items not given twice\n", w.flag);
             return;
         }
         // (2026-11-15, play report: while the other player's chest scene played, ours could still be opened, and
@@ -864,6 +901,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                     w.flag);
                 hit.a = 0;
             }
+            if (hit.a && fruit_flag_rx(c, hit.a, w.flag)) hit.a = 0;
             if (hit.a && despawn_now(c, hit.a, ACTOR_DELETE_REASON)) gone = hit.a;
         } else if (w.hashid) {
             // Our copy of the chest: the game read its flag when it loaded it, so it still shows closed, and opening
@@ -932,6 +970,10 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         tree_ev(c, data, len);
     } else if (type == COOP_EV_TREE_HIT) {
         tree_hit_ev(data, len);
+    } else if (type == COOP_EV_TREE_LIVE) {  // (trees.inc: the trees still cut / damaged there)
+        tree_live_ev(data, len);
+    } else if (type == COOP_EV_FRUIT) {  // (trees.inc FRUITONE: a fallen fruit at rest / picked up there)
+        fruit_ev(data, len);
     } else if (type == COOP_EV_TRUNK) {  // (trees.inc: a felled trunk's pose there)
         trunk_ev(c, data, len);
     } else if (type == COOP_EV_CRITTER) {  // (critters.inc: a placed bird / fish / insect caught or killed there)

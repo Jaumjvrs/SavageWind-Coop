@@ -1,16 +1,32 @@
 // Part of runtime/coop.c (included there, same translation unit): per-frame work of the shared enemies (uses the world and gate code above).
 // The bool flags that turned on since the last look: one of ours opens an acquisition.
+// (FARQUEST) A scene can take Link out of "the world" for a few seconds: the baseline is dropped and a quest step that
+// turns on then was never seen as new. True when only a few quest steps turned on since the last look and none turned
+// off: a scene, not a save loading. Those steps are then shared as usual.
+static bool world_flags_gap(uint32_t count, uint64_t ptrs, uint32_t last_n) {
+    if (!shared_prog_on() || count != last_n || reload_guard()) return false;
+    int on = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t f = LD64(ptrs + 8ull * i);
+        uint8_t v = in_guest(f) ? (LD8(f + 0xb) & 1) : 0;
+        if (v == flag_val[i] || !in_guest(f) || !far_quest_crc(LD32(f + 0xc))) continue;
+        if (!v || ++on > 6) return false;
+    }
+    return on > 0;
+}
 static void world_flags(uint64_t now, const float *me) {
+    static uint32_t last_n;  // (how many flags flag_val holds, also after the baseline was dropped)
     uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
     if (!in_guest(tp)) return;
     uint32_t count = LD32(tp + 0x08);
     uint64_t ptrs = LD64(tp + 0x10);
     if (!count || count > FLAG_MAX || !in_guest(ptrs)) return;
     bool baseline = (int)count != flag_n;
+    bool gap = baseline && world_flags_gap(count, ptrs, last_n);
     for (uint32_t i = 0; i < count; i++) {
         uint64_t f = LD64(ptrs + 8ull * i);
         uint8_t v = in_guest(f) ? (LD8(f + 0xb) & 1) : 0;
-        if (!baseline && v && !flag_val[i] && !reload_guard()) {  // (RELOADGUARD: the save's flags)
+        if ((!baseline || (gap && in_guest(f) && far_quest_crc(LD32(f + 0xc)))) && v && !flag_val[i] && !reload_guard()) {  // (RELOADGUARD: the save's flags)
             uint32_t crc = LD32(f + 0xc);
             bool ours = true;
             for (int k = 0; k < 64; k++)
@@ -34,6 +50,8 @@ static void world_flags(uint64_t now, const float *me) {
                 chest_early_sent_crc = 0;
             } else if (ours && nm && !strncmp(nm->name, "Open_Dungeon", 12)) {
                 shrine_door_send(nm->name, me);
+            } else if (ours && nm && fruit_flag_send(nm->name, nm->hashid, me)) {
+                // (trees.inc FRUITFALL: an apple dropped off its tree, sent at once)
             } else if (ours && nm) {
                 acq_send();  // (one still open goes first)
                 memset(&acq, 0, sizeof acq);
@@ -48,7 +66,7 @@ static void world_flags(uint64_t now, const float *me) {
         }
         flag_val[i] = v;
     }
-    flag_n = (int)count;
+    flag_n = (int)count, last_n = count;
 }
 
 #define ENEMY_HURT_FIRST_NS 5000000000ull  // enemies our player hurt this recently go first in the packet
@@ -1043,6 +1061,7 @@ static void enemies_frame(Cpu *c) {
                 if (e->following) e->react_ns = now;  // (HITREACT, enemy_follow: the owner's reaction starts again)
                 LOG("[coop] enemy %s %u hit here: life %d -> %d (own damage %u)\n", e->name, e->hash, e->last, life,
                     e->own);
+                if (life <= 0) e->erag_killed_ns = now;  // (ENEMYRAG: its real throw is here)
                 // (KILLPASS, GitHub #95: our hit killed our copy, life 2 -> 0, but the totals left the owner's at 1:
                 // dead here, alive and fighting there) A hit that kills our copy kills the enemy: our total grows by
                 // what the shared totals still leave, so the other games reach 0 too. Not Stal (their life is not
@@ -1562,7 +1581,12 @@ static void enemies_frame(Cpu *c) {
                 // game's way). The drop to `target` is then ours to expect, not our player's damage. If the game
                 // has not applied it after 0.3 s (a state that ignores hits), the life is written directly.
                 bool host = e->mine;  // (the side running the enemy's AI: its copy is the real one)
-                if (host && peer_kill && !e->inject_ns) {
+                if (target <= 0 && erag_holds_life(e, now)) {
+                    // (ENEMYRAG) the partner's killing hit: the real throw is in their game (they send its ragdoll
+                    // pose). Our copy, runner or not, keeps its life while that pose streams (a dead copy runs its own
+                    // Havok ragdoll, which overrides it); it dies once their throw lies still.
+                    advance_applied = false;
+                } else if (host && peer_kill && !e->inject_ns) {
                     // (PEERKILL) ours runs it: the killing blow as a received hit, so the game plays its death
                     if (enemy_hit(e->actor, (int)life)) e->inject_ns = now;
                     e->last = 0;
@@ -1581,6 +1605,7 @@ static void enemies_frame(Cpu *c) {
                 } else if (host && e->inject_ns && now - e->inject_ns < 300000000ull) {
                     e->last = (int32_t)target;  // (waiting for the game to apply the hit)
                 } else {
+                    e->erag_wait_ns = 0;
                     // (DOWNLIFE) the copied knock-down's 1-damage hit is still waiting in the receiver (+1 life given
                     // for it this frame): the write keeps that +1, so the game's knock lands on the partner's life
                     uint64_t drcv = LD64(e->actor + ENEMY_RECEIVER);

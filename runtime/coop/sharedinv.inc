@@ -22,7 +22,7 @@
 
 #define SINV_SETTLE_NS 250000000ull
 #define SINV_Q_MAX 256
-#define SINV_PROG_FLAGS_MAX 480  // (2026-12-07: + shrine and tower map markers, SHARELOC)
+#define SINV_PROG_FLAGS_MAX 640  // (+ shrine and tower map markers, SHARELOC; travel points, FARTRAVEL)
 #define SINV_PACE_NS 50000000ull
 #define SINV_PACE_BATCH 4
 #define SINV_SNAP_COOLDOWN_NS 5000000000ull
@@ -870,16 +870,49 @@ static void sinv_apply_rupee(Cpu *c, const CoopSharedInv *ev) {
 // Shared inventory each +1 was then also sent to the other: 2 orbs each (seen with test_monk.sh SINV=1: each game
 // queued the partner's +1 on top of its own). A twin rule pairs them: an orb gained while the partner is in the same
 // shrine cancels against the partner's orb within SINV_TWIN_NS, whichever comes first, so each player ends with one.
-// Only orbs: two Korok seeds close together can be two different Koroks. Off switch SAVAGEWIND_COOP_SINVTWIN=0.
+// Two Korok seeds close together can be two different Koroks: not paired. Off switch SAVAGEWIND_COOP_SINVTWIN=0.
+// (ARMORTWIN, 2026-12-10, GitHub #102 "wear equipment duplicated") Armor too, anywhere: a shared scene, a quest's
+// reward or a chest both players open gives each game its own piece, and each +1 then also went to the other: two
+// each. The same piece gained in both games within SINV_TWIN_NS is one piece. SAVAGEWIND_COOP_ARMORTWIN=0: orbs only.
 #define SINV_TWIN_NS 180000000000ull
-static struct { int32_t local_n, recv_n; uint64_t local_ns, recv_ns, together_ns; } sinv_twin;
+static struct {
+    struct SinvTwin { char name[64]; int32_t local_n, recv_n; uint64_t local_ns, recv_ns; } t[16];
+    uint64_t together_ns;
+} sinv_twin;
 #define SINV_TWIN_TOGETHER_NS 60000000000ull  // (the orb can show in the pouch after the ride out of the shrine)
 static bool sinv_twin_on(void) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_SINVTWIN");
     return on;
 }
-static bool sinv_twin_item(const char *name) { return sinv_twin_on() && !strcmp(name, "Obj_DungeonClearSeal"); }
+static bool sinv_twin_armor(const char *name) {
+    static int on = -1;
+    if (on < 0) on = look_on("SAVAGEWIND_COOP_ARMORTWIN");
+    return on && !strncmp(name, "Armor_", 6);
+}
+static bool sinv_twin_item(const char *name) {
+    return sinv_twin_on() && (!strcmp(name, "Obj_DungeonClearSeal") || sinv_twin_armor(name));
+}
+// The pairing counts of one item (the slot least recently used when all are taken).
+static struct SinvTwin *sinv_twin_of(const char *name) {
+    struct SinvTwin *old = &sinv_twin.t[0];
+    uint64_t old_ns = UINT64_MAX;
+    for (int i = 0; i < (int)(sizeof sinv_twin.t / sizeof *sinv_twin.t); i++) {
+        struct SinvTwin *t = &sinv_twin.t[i];
+        if (!strcmp(t->name, name)) return t;
+        uint64_t ns = t->local_ns > t->recv_ns ? t->local_ns : t->recv_ns;
+        if (ns < old_ns) old = t, old_ns = ns;
+    }
+    memset(old, 0, sizeof *old);
+    snprintf(old->name, sizeof old->name, "%s", name);
+    return old;
+}
+// One was sold, dropped or used here or there: what came before no longer pairs with the next gain (armor only).
+static void sinv_twin_spent(const char *name) {
+    if (!sinv_twin_armor(name)) return;
+    struct SinvTwin *t = sinv_twin_of(name);
+    t->local_n = t->recv_n = 0;
+}
 // The partner is in the same shrine as we are (fresh state, same area, a CDungeon area).
 static bool sinv_twin_partner_here(void) {
     CoopState rs;
@@ -892,33 +925,40 @@ static bool sinv_twin_partner_here(void) {
 static void sinv_twin_watch(uint64_t now) {
     if (sinv_twin_on() && sinv_twin_partner_here()) sinv_twin.together_ns = now;
 }
-static bool sinv_twin_together(uint64_t now) {
+static bool sinv_twin_together(const char *name, uint64_t now) {
+    if (sinv_twin_armor(name)) return true;
     return sinv_twin.together_ns && now - sinv_twin.together_ns < SINV_TWIN_TOGETHER_NS;
 }
-// A partner's orb gain arriving: the part that pairs with our own recent orb is not applied. Returns what is left.
+// A partner's gain arriving: the part that pairs with our own recent one is not applied. Returns what is left.
 static int32_t sinv_twin_incoming(const char *name, int32_t delta, uint64_t now) {
+    if (delta < 0) sinv_twin_spent(name);
     if (delta <= 0 || !sinv_twin_item(name)) return delta;
-    if (sinv_twin.local_n > 0 && now - sinv_twin.local_ns < SINV_TWIN_NS) {
-        int32_t k = delta < sinv_twin.local_n ? delta : sinv_twin.local_n;
-        sinv_twin.local_n -= k, delta -= k;
-        LOG("[coop] sharedinv: the other player's %s +%d is the same shrine clear as ours: not counted twice\n", name, k);
+    struct SinvTwin *t = sinv_twin_of(name);
+    if (now - t->local_ns >= SINV_TWIN_NS) t->local_n = 0;
+    if (now - t->recv_ns >= SINV_TWIN_NS) t->recv_n = 0;
+    if (t->local_n > 0) {
+        int32_t k = delta < t->local_n ? delta : t->local_n;
+        t->local_n -= k, delta -= k;
+        LOG("[coop] sharedinv: the other player's %s +%d is the one we just got too: not counted twice\n", name, k);
     }
-    if (delta > 0 && sinv_twin_together(now)) sinv_twin.recv_n += delta, sinv_twin.recv_ns = now;
+    if (delta > 0 && sinv_twin_together(name, now)) t->recv_n += delta, t->recv_ns = now;
     return delta;
 }
-// Our own orb gain: the part that pairs with a partner's orb already applied here is taken back and not sent.
+// Our own gain: the part that pairs with a partner's one already applied here is taken back and not sent.
 static int32_t sinv_twin_local(Cpu *c, const char *name, int32_t delta, uint64_t now) {
     if (delta <= 0 || !sinv_twin_item(name)) return delta;
-    if (sinv_twin.recv_n > 0 && now - sinv_twin.recv_ns < SINV_TWIN_NS && !local_paused() && sinv_twin_together(now)) {
-        int32_t k = delta < sinv_twin.recv_n ? delta : sinv_twin.recv_n;
+    struct SinvTwin *t = sinv_twin_of(name);
+    if (now - t->local_ns >= SINV_TWIN_NS) t->local_n = 0;
+    if (now - t->recv_ns >= SINV_TWIN_NS) t->recv_n = 0;
+    if (t->recv_n > 0 && !local_paused() && sinv_twin_together(name, now)) {
+        int32_t k = delta < t->recv_n ? delta : t->recv_n;
         int32_t took = sinv_pouch_remove(c, name, k);
         if (took > 0) {
-            sinv_twin.recv_n -= took, delta -= took;
-            LOG("[coop] sharedinv: our %s +%d is the same shrine clear the other player's already gave: taken back\n",
-                name, took);
+            t->recv_n -= took, delta -= took;
+            LOG("[coop] sharedinv: our %s +%d is the one the other player's already gave: taken back\n", name, took);
         }
     }
-    if (delta > 0 && sinv_twin_together(now)) sinv_twin.local_n += delta, sinv_twin.local_ns = now;
+    if (delta > 0 && sinv_twin_together(name, now)) t->local_n += delta, t->local_ns = now;
     return delta;
 }
 
@@ -1128,6 +1168,97 @@ static void sinv_loc_frame(Cpu *c) {
     }
 }
 
+// (FARTRAVEL, 2026-12-10, GitHub #103: a shrine's travel point only came with its completion) The map
+// lets a player travel to a shrine once Open_DungeonNNN is on (the door opened at its pedestal). That flag went only to
+// a partner within the share radius (shrine_door_send, with the door scene). With Shared progression it now goes to
+// everyone, as do the labs' and the Shrine of Resurrection's travel points: sent when it turns on here and with the
+// progression reconciliation (EV_WORLD, no protocol change; older versions ignore it). A partner close by gets the
+// door scene first: its flag waits 20 s. SAVAGEWIND_COOP_FARTRAVEL=0: off.
+// (RUNEUP, 2026-12-10, GitHub #109: one player bought Stasis+ from Purah, the other kept plain Stasis) The slate's
+// three upgrades go the same way. Buying one only turns its flag on (Demo032_0), and Purah's shop asks the same flags
+// (Npc_AncientDoctor), so the partner is not offered it again. An upgrade waits until its plain rune is here.
+// SAVAGEWIND_COOP_RUNEUP=0: off.
+#define SINV_RUNEUP_FIRST (136 + 3)
+#define SINV_TRAVEL_N (SINV_RUNEUP_FIRST + 3)
+#define SINV_TRAVEL_HOLD_NS 20000000000ull
+static const char *const sinv_travel_more[] = {"Open_HatenoLabo", "Open_AncientLabo", "Open_StartPoint",
+    "IsGet_Obj_RemoteBombLv2", "IsGet_Obj_StopTimerLv2", "IsGet_Obj_SheikSensorLv2"};
+static const char *const sinv_runeup_base[] = {"IsGet_Obj_RemoteBomb", "IsGet_Obj_StopTimer", "IsGet_Obj_SheikSensor"};
+static bool sinv_runeup_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_RUNEUP", &on);
+}
+static int sinv_travel_n(void) { return sinv_runeup_on() ? SINV_TRAVEL_N : SINV_RUNEUP_FIRST; }
+static bool sinv_travel_on(void) {
+    static int on = -1;
+    return shared_prog_on() && env_on("SAVAGEWIND_COOP_FARTRAVEL", &on);
+}
+static void sinv_travel_name(int i, char *out, size_t n) {
+    if (i < 136) snprintf(out, n, "Open_Dungeon%03d", i);
+    else snprintf(out, n, "%s", sinv_travel_more[i - 136]);
+}
+static int sinv_travel_index(const char *f) {
+    if (strncmp(f, "Open_", 5) && strncmp(f, "IsGet_Obj_", 10)) return -1;
+    char name[40];
+    for (int i = 0; i < sinv_travel_n(); i++) {
+        sinv_travel_name(i, name, sizeof name);
+        if (!strcmp(f, name)) return i;
+    }
+    return -1;
+}
+static struct {
+    uint8_t known[SINV_TRAVEL_N];        // on here, or set for the partner
+    uint64_t want_ns[SINV_TRAVEL_N];     // the partner has it: set ours from this time on (0: nothing)
+    int scan, rounds;
+} strav;
+
+// A travel point the partner has (world_event, gate.inc). False: not one, or not shared this way.
+static bool sinv_travel_peer(const char *flag, const float pos[3], const float me[3]) {
+    int i = sinv_travel_on() ? sinv_travel_index(flag) : -1;
+    if (i < 0) return false;
+    float dx = pos[0] - me[0], dz = pos[2] - me[2];
+    if (!strav.want_ns[i])
+        strav.want_ns[i] = plat_now_ns() + (i < 136 && dx * dx + dz * dz < 100.0f * 100.0f ? SINV_TRAVEL_HOLD_NS : 0);
+    return true;
+}
+
+// Every frame in the world: set the partner's travel points, then look at one of ours for a new one (a full look: ~2.5 s).
+static void sinv_travel_frame(Cpu *c, uint64_t now) {
+    if (!sinv_travel_on()) return;
+    char flag[40], area[96];
+    for (int i = 0; i < sinv_travel_n(); i++) {
+        if (!strav.want_ns[i] || now < strav.want_ns[i]) continue;
+        if (i >= SINV_RUNEUP_FIRST && gdt_get_bool(sinv_runeup_base[i - SINV_RUNEUP_FIRST]) != 1) continue;  // (waits)
+        strav.want_ns[i] = 0;
+        strav.known[i] = 1;
+        sinv_travel_name(i, flag, sizeof flag);
+        if (gdt_get_bool(flag) != 0) continue;
+        bool ok = gdt_set_bool(c, flag, true);
+        applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = now;  // (not ours to send back)
+        applied_next = (applied_next + 1) % 64;
+        session_flag_record(flag, 0, crc_of("MainField"));  // (kept after a death's older save)
+        LOG("[coop] sharedinv: %s from the partner: %s%s\n", flag,
+            i >= SINV_RUNEUP_FIRST ? "our rune is upgraded too" : "we can travel there too", ok ? "" : " (set refused)");
+    }
+    for (int k = 0; k < 1; k++) {
+        int i = strav.scan;
+        strav.scan = (strav.scan + 1) % sinv_travel_n();
+        if (!strav.scan) strav.rounds++;
+        if (strav.known[i]) continue;
+        sinv_travel_name(i, flag, sizeof flag);
+        if (gdt_get_bool(flag) != 1) continue;
+        strav.known[i] = 1;
+        if (strav.rounds < 1) continue;  // (the first pass: what the save already had, sent by the reconciliation)
+        EvWorld w = {0};
+        w.area = local_area(area, sizeof area);
+        player_pos(w.pos);
+        snprintf(w.flag, sizeof w.flag, "%s", flag);
+        bool sent = coop_net_send_event(EV_WORLD, &w, sizeof w);
+        if (!sent) strav.known[i] = 0;  // (queue full: again next pass)
+        LOG("[coop] sharedinv: %s on here%s\n", flag, sent ? i >= SINV_RUNEUP_FIRST ? ": sent to the partner (rune upgrade)" : ": sent to the partner (travel point)" : "");
+    }
+}
+
 static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     sinv.send_prog_stats = true;
     sinv.prog_flag_n = 0;
@@ -1150,6 +1281,10 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     for (int i = 0; i < SINV_LOC_N && sinv_loc_on() && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
         if (sinv_loc_name(i, flag, sizeof flag) && gdt_get_s32(flag, &seen) && seen > 0)
             snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+    for (int i = 0; i < sinv_travel_n() && sinv_travel_on() && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++) {  // (FARTRAVEL)
+        sinv_travel_name(i, flag, sizeof flag);
+        if (gdt_get_bool(flag) == 1) snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", flag);
+    }
     static const char *const remains[] = {
         "Clear_RemainsWater", "Clear_RemainsFire", "Clear_RemainsWind", "Clear_RemainsElectric",
     };
@@ -1297,6 +1432,72 @@ static void sinv_dev_frame(Cpu *c) {
     }
 }
 
+// (SINVRELOAD, 2026-12-10) A player who dies loads an older save alone (the others play on). Their pouch went back to
+// that save, and the difference was then sent as if they had used those things up: what either player had got since the
+// save vanished for BOTH (its chests stay opened: RELOADSYNC). The shared pouch is the others', so after a death the
+// loader's pouch is brought back to what it was: each kind, the rupees and the cooked dishes; nothing is sent. A load
+// the player chose (the pause menu) still goes as before. SAVAGEWIND_COOP_SINVRELOAD=0: off.
+// A Game Over's load runs no Demo025_2, so reload_guard() never sees it: a death (revive.pending) whose world went away.
+static int sinv_reload;  // 1: a death's load is running, 2: over, restore at the next frame in the world
+static void sinv_reload_watch(void) {
+    static int on_c = -1;
+    if (!last_local.world_since_ns) {
+        if (revive.pending && sinv_reload != 1 && env_on("SAVAGEWIND_COOP_SINVRELOAD", &on_c)) {
+            sinv_reload = 1;
+            LOG("[coop] sharedinv: a death's load begins: our pouch comes back to the shared one after it\n");
+        }
+    } else if (sinv_reload == 1 && local_in_world()) sinv_reload = 2;
+}
+// The death's load is over and our Link is placed. Returns true while the restore still waits (nothing may be polled).
+static bool sinv_reload_restore(Cpu *c) {
+    if (!sinv_reload) return false;
+    if (sinv_reload == 1 || local_paused() || spawn_hold() || framepace_in_event()) return true;
+    sinv_reload = 0;
+    if (!coop_net_players(5.0)) return false;  // (nobody else here: the save is what counts)
+    if (shared_inv_on() && sinv.inv_was_on && sinv.prev_n >= 0) {
+        static struct PouchCount want[POUCH_MAX], cur[POUCH_MAX];
+        int wn = sinv.prev_n, cn = sinv_read_filtered(cur), kinds = 0;
+        memcpy(want, sinv.prev, sizeof *want * (size_t)wn);
+        for (int i = 0; i < cn; i++) {  // more than before here (used or sold since the save)
+            int32_t w = 0;
+            for (int j = 0; j < wn; j++)
+                if (!strcmp(want[j].name, cur[i].name)) { w = want[j].count; break; }
+            if (cur[i].count > w) sinv_pouch_remove(c, cur[i].name, cur[i].count - w), kinds++;
+        }
+        for (int j = 0; j < wn && cn >= 0; j++) {  // less than before (got since the save)
+            int32_t have = 0;
+            for (int i = 0; i < cn; i++)
+                if (!strcmp(cur[i].name, want[j].name)) { have = cur[i].count; break; }
+            if (want[j].count > have) sinv_pouch_add(c, want[j].name, want[j].count - have), kinds++;
+        }
+        for (int j = 0; j < wn; j++) sinv_sync_other_baselines(want[j].name, pouch_count_of(want[j].name));
+        for (int i = 0; i < cn; i++) sinv_sync_other_baselines(cur[i].name, pouch_count_of(cur[i].name));
+        if ((cn = sinv_read_filtered(cur)) >= 0) memcpy(sinv.prev, cur, sizeof *cur * (size_t)cn), sinv.prev_n = cn;
+        LOG("[coop] sharedinv: back from a death's older save: %d kinds put back to the shared pouch\n", kinds);
+    }
+    if (shared_rupees_on() && sinv.rupees_was_on && sinv.prev_rupees >= 0) {
+        LOG("[coop] sharedinv: back from a death's older save: rupees back to %d\n", sinv.prev_rupees);
+        sinv_rupee_to(c, sinv.prev_rupees);
+    }
+    uint64_t mgr = LD64(A_POUCH_MGR);
+    if (shared_dish_on() && sinv.dish_base_have && in_guest(mgr)) {
+        CoopDish cur[COOP_DISH_MAX];
+        int cn = sinv_dish_read(cur), added = 0, gone = 0;
+        bool used[COOP_DISH_MAX] = {false};
+        for (int i = 0; i < cn; i++) {
+            int j = 0;
+            while (j < sinv.dish_base_n && (used[j] || !dish_same(&cur[i], &sinv.dish_base[j]))) j++;
+            if (j < sinv.dish_base_n) used[j] = true;
+            else if (dish_remove(c, mgr, &cur[i])) gone++;
+        }
+        for (int j = 0; j < sinv.dish_base_n && cn >= 0; j++)
+            if (!used[j] && dish_add(c, mgr, &sinv.dish_base[j])) added++;
+        sharedinv_dish_resync();
+        LOG("[coop] sharedinv: back from a death's older save: %d dishes put back, %d taken away\n", added, gone);
+    }
+    return false;
+}
+
 static void sharedinv_frame(Cpu *c) {
     coop_net_set_share_prog(g_settings.coop_share_prog);
     coop_net_set_share_inv(g_settings.coop_share_inv);
@@ -1314,12 +1515,14 @@ static void sharedinv_frame(Cpu *c) {
     }
     sinv_dev_frame(c);
 
+    sinv_reload_watch();
     uint64_t now = plat_now_ns();
     bool placed = last_local.placed_since_ns && now - last_local.placed_since_ns > 3000000000ull;
     if (!local_in_world() || !placed) {  // (108) keep the baselines and peer sessions: a short pause or reload is no resync
         sinv.calm_ns = 0;
         return;
     }
+    if (sinv_reload_restore(c)) return;
 
     sinv_drain_in(c, now);
     sinv_dish_drain(c);
@@ -1334,6 +1537,7 @@ static void sharedinv_frame(Cpu *c) {
     }
     sinv_pace_out(now);
     sinv_loc_frame(c);  // (SHARELOC)
+    sinv_travel_frame(c, now);  // (FARTRAVEL)
 
     static uint64_t next_ns;
     if (now < next_ns) return;
@@ -1372,6 +1576,7 @@ static void sharedinv_frame(Cpu *c) {
                         d = left;
                         if (!d) continue;
                     }
+                    if (d < 0) sinv_twin_spent(cur[i].name);
                     if (d > 999) d = 999;
                     if (d < -999) d = -999;
                     CoopSharedInv ev = {0};
@@ -1390,6 +1595,7 @@ static void sharedinv_frame(Cpu *c) {
                     for (int i = 0; i < cn && !found; i++) found = !strcmp(cur[i].name, sinv.prev[j].name);
                     if (found || sinv.prev[j].count <= 0) continue;
                     int32_t d = -sinv.prev[j].count;
+                    sinv_twin_spent(sinv.prev[j].name);
                     if (d < -999) d = -999;
                     CoopSharedInv ev = {0};
                     ev.kind = COOP_SINV_ITEM;
@@ -1543,6 +1749,7 @@ static void sharedinv_frame(Cpu *c) {
 
 static void sharedinv_reset(void) {
     memset(&sinv, 0, sizeof sinv);
+    sinv_reload = 0;
     sinv.prev_n = -1;
     sinv.prev_orbs = -1;
     sinv.prev_rupees = -1;

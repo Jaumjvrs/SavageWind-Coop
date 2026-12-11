@@ -141,6 +141,7 @@ void rt_paths_init(void) {
 }
 
 const char *rt_data_root(void) { return g_root; }
+const char *rt_start_dir(void) { return g_start; }
 
 #ifdef _WIN32
 static bool upscalers_fallback_on(void) {

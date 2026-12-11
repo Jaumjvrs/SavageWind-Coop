@@ -134,6 +134,9 @@ static struct Obj {
                             // between two others)
     uint16_t gen;           // the claim's generation (ours or theirs)
     float rest[3];          // where it rested when nobody owned it
+    uint64_t ro_move_ns;    // (RIVERFLOAT) when the other side's was last seen moving
+    uint64_t drift_ns;      // (RIVERFLOAT) since when it has been drifting slowly there (0: not)
+    bool river_held;        // (RIVERFLOAT) our copy is held still (no physics) and put at their pose each frame
     float last[3], vel[3];  // last sample, and the velocity from the last two
     uint64_t last_ns, found_ns, moved_ns, changed_ns;
     float put[3];           // where we put it last frame (following)
@@ -1331,13 +1334,62 @@ static void objects_frame(Cpu *c) {
             LOG("[coop] stasis: %s %u: the other player's Stasis ended: following (their vel %.2f %.2f %.2f)\n",
                 o->name, o->hash, ro.vel[0], ro.vel[1], ro.vel[2]);
         }
-        if (o->parked || o->free_until_ns || o->frozen_there) {
+        // (2026-12-10 RIVERFLOAT, GitHub #31 "a chest in the river spins and drifts"; the partner's log + test_riverchest.sh)
+        // A floating thing drifts with nobody near (~0.4 m/s). Two faults: our followed copy, put at their pose every
+        // frame but still simulated, was thrown about by the water (4 m/s, 30 rad/s; clearing its speeds did not help),
+        // and half a metre off counted as "our player moved it": it changed hands every few seconds with both players
+        // 30-50 m away, flung 12 m each time. Now: what drifts slowly in their game for 1 s is held still here and put
+        // at their pose (like the Stasis copy), never claimed from afar; our player right at it (1 m closer than theirs)
+        // takes it over as it lies. Rafts (a rider needs the physics), balls and hinged things are left out.
+        // SAVAGEWIND_COOP_RIVERFLOAT=0: as before.
+        static int river_c = -1;
+        bool river = overworld && !hinged && !obj_is_ball(o->name) && !strstr(o->name, "Raft") && env_on("SAVAGEWIND_COOP_RIVERFLOAT", &river_c);
+        {
+            static const float zero[3] = {0, 0, 0};
+            float sp = theirs && o->owner == 2 ? dist3(ro.vel, zero) : 0;
+            if (sp > 0.05f) o->ro_move_ns = now;
+            if (!river || !theirs || o->owner != 2 || sp > 1.5f || !o->ro_move_ns || now - o->ro_move_ns > 3000000000ull) o->drift_ns = 0;
+            else if (!o->drift_ns) o->drift_ns = now;
+            bool want = o->drift_ns && now - o->drift_ns > 1000000000ull && !o->parked && !o->free_until_ns && !o->frozen_there;
+            if (want && settled && calm && my_d < 2.5f && my_d + 1.0f < owner_d) {
+                want = false;
+                o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = o->matched = false;
+                o->moved_ns = o->changed_ns = now, o->drift_ns = 0;
+                LOG("[coop] objects: %s %u drifting, our player is at it: ours (claim %u)\n", o->name, o->hash, o->gen);
+            }
+            if (want && !o->river_held)
+                LOG("[coop] objects: %s %u drifts in the other game: our copy held at their pose (RIVERFLOAT)\n", o->name, o->hash);
+            if (!want && o->river_held) {
+                rb_fix(c, o->rb, false);
+                rb_set_linvel(c, o->rb, theirs && o->owner == 1 ? ro.vel : zero);
+            }
+            if (want != o->river_held) o->river_held = want, o->have_put = o->matched = false;
+            if (want) {
+                float lead = (float)(age < 0.1 ? age : 0.1), to[3], m[12];
+                for (int k = 0; k < 3; k++) to[k] = ro.pos[k] + ro.vel[k] * lead;
+                if (LD32(o->rb + 0x68) & 0x80000) rb_fix(c, o->rb, false);  // (a fixed body ignores the move)
+                quat_mtx(ro.rot, to, m);
+                rb_set_transform(c, o->rb, m);
+                rb_set_linvel(c, o->rb, zero);
+                rb_fix(c, o->rb, true);
+                o->driven_ns = now;
+            }
+        }
+        if (o->parked || o->free_until_ns || o->frozen_there || o->river_held) {
             // (handled above)
         } else if (o->owner == 2) {
             static const float zero[3] = {0, 0, 0};
             bool ro_moving = dist3(ro.vel, zero) > 0.15f;
+            // (2026-12-09 BOTHNEAR, GitHub #31: a wooden chest floating in a river "spun wildly and drifted" with both
+            // players next to it) The river moves it in both games; with both players swimming around it, "ours is
+            // the closer player" flipped every few frames and so did the owner. With the owner's player within 3 m
+            // too, ours must be clearly closer (1 m) to take it. SAVAGEWIND_COOP_BOTHNEAR=0: as before.
+            static int bothnear_c = -1;
+            float near_margin = owner_d < 3.0f && env_on("SAVAGEWIND_COOP_BOTHNEAR", &bothnear_c) ? 1.0f : 0.0f;
+            // (RIVERFLOAT) their velocity reads 0 now and then: what moved in the last 3 s counts as moving for a claim.
+            if (river && o->ro_move_ns && now - o->ro_move_ns < 3000000000ull) ro_moving = true;
             bool moving_claim_ok = !shrine_calm_on() || !ro_moving || holding || mag_holding || frozen ||
-                                   gyro_driving || (my_d < 2.0f && my_d < owner_d);
+                                   gyro_driving || (my_d < 2.0f && my_d + near_margin < owner_d);
             float settle_m = (cratefix_on() && obj_is_crate(o->name)) ? 0.12f : 0.03f;
             if (!theirs) {  // (they stopped sending it: it stays where it is, nobody's)
                 o->owner = 0, o->have_put = false, o->changed_ns = now;
@@ -1347,7 +1399,7 @@ static void objects_frame(Cpu *c) {
                 o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = false, o->moved_ns = o->changed_ns = now;
                 LOG("[coop] objects: %s %u taken over here (moved %.2f m off; claim %u)\n", o->name, o->hash,
                     dist3(pos, o->put), o->gen);
-            } else if (CLAIM_OK(o->matched && settled && calm && dist3(pos, o->rest) > move_m, true)) {
+            } else if (CLAIM_OK(o->matched && settled && calm && (!river || moving_claim_ok) && dist3(pos, o->rest) > move_m, true)) {
                 // We had let go of it (it rested at o->rest, matching theirs) and OUR copy left that spot: our player
                 // moved it. This must not depend on their velocity (2026-11-10: a barrel that still crept on the
                 // owner's side, vel >= 0.05, sent us to the follow branch below, which silently put our player's
@@ -1359,7 +1411,7 @@ static void objects_frame(Cpu *c) {
             } else if (o->matched && dist3(ro.vel, zero) < 0.05f) {
                 // Resting on both sides and we let go of it: if it drifts off their spot now, our player is moving
                 // it (magnesis pulls slowly: a few cm a frame, never a jump).
-                if (CLAIM_OK(settled && calm && dist3(pos, ro.pos) > move_m, true)) {
+                if (CLAIM_OK(settled && calm && (!river || moving_claim_ok) && dist3(pos, ro.pos) > move_m, true)) {
                     o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = false, o->matched = false;
                     o->moved_ns = o->changed_ns = now;
                     LOG("[coop] objects: %s %u moved here: taken over (%.2f m off their spot; claim %u)\n", o->name,

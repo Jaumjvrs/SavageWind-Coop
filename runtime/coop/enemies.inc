@@ -240,6 +240,11 @@ static struct Enemy {
     uint64_t apart_try_ns; // (STALAPARTRETRY) the last knock-apart try (0: none yet since the apart began)
     bool down_copy;        // (DOWNCOPY) apart_ns is a knock-down here (not a Stal falling apart): see enemies_frame.inc
     uint64_t down_plus_ns; // (DOWNLIFE, #95) enemy_inject_down added +1 life for its 1-damage hit then (0: no)
+    uint64_t dthrow_ns, dthrow_still_ns;  // (DEATHTHROW) our copy died while following: since then / the runner's still
+    float dthrow_last[3];  // (DEATHTHROW) the runner's last position seen
+    bool dthrow_logged;
+    uint64_t erag_killed_ns;  // (ENEMYRAG) our own player's hit killed our copy then (its real throw is here: we send it)
+    uint64_t erag_wait_ns;  // (ENEMYRAG) a lethal partner hit waits here for the runner's ragdoll pose (life not yet 0)
     uint64_t down_end_ns;  // (DOWNEASE, #95) the copied knock-down ended then: the follow eases to the owner's pose
     uint64_t peer_dead_ns; // (PEERKILL, #95) the partner's game said it died there right after their hit: dies here too
     uint64_t react_ns;     // (HITREACT, #95) follower: a damage total rose then; its hit-reaction AS restarts once
@@ -788,6 +793,10 @@ static bool enemy_set_up(uint64_t a) {  // (LYNELTWIN) past the game's dormant f
 }
 
 static void enemy_death_share(Cpu *c, struct Enemy *e);  // (DEADSAVE: enemies_frame.inc)
+static bool erag_thrown(uint32_t hash);  // (ENEMYRAG: enemyrag.inc)
+static bool erag_on(void);  // (ENEMYRAG: enemyrag.inc)
+static bool eragdie_on(void);  // (ERAGDIE: enemyrag.inc)
+static bool erag_sending(uint32_t hash);  // (ENEMYRAG: enemyrag.inc)
 static bool beam_guardian_aiming(uint32_t hash);  // (issue #34: beams.inc)
 static int gdt_get_bool(const char *name);
 static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
@@ -877,6 +886,9 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     e->skull_off = false, e->skull_body = 0, e->skulldie_ns = 0, e->stalgone_ns = 0;  // (STALSKULL: linked the game's way)
     e->wake_buried = 0;
     e->down_plus_ns = 0, e->down_end_ns = 0, e->peer_dead_ns = 0, e->react_ns = 0;  // (#95: per actor)
+    // (2026-12-10, playtest log: a lookout killed 0.5 s after a mid-fight take-over still had its wake check pending; the
+    // game loaded the dead one again, dormant, and the replayed hit set it up: it died a second time in both games)
+    e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false;
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -1921,7 +1933,51 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         enemy_reapply(e->actor);  // (SWAPHOLD: keep the last pose; AI stays off)
         return;
     }
-    if (!fresh || life <= 0) {  // (dead: the game's death may need the AI; let it run)
+    // (DEATHTHROW, GitHub #104 Bug 4, 2026-12-09) The killing blow throws the enemy in the game that runs it (the
+    // hitter's: a hit takes the enemy over), ~12 m in probe_hitkb; a following copy here went to its own AI at life 0
+    // and died where it stood. While the runner's dying copy still moves, ours keeps following it (up to 2 s), then dies
+    // where it landed. An injected hit here cannot throw it (probe_hitkb2: no level did on flat ground; the throw comes
+    // from the attacker's swing). SAVAGEWIND_COOP_DEATHTHROW=0: off.
+    bool dthrow = false;
+    if (life > 0) e->dthrow_ns = 0;
+    // (ENEMYRAG) not for a copy our own player's hit killed: its real throw is here (sent to the others)
+    bool killed_here = erag_on() && e->erag_killed_ns && plat_now_ns() - e->erag_killed_ns < 6000000000ull;
+    if (fresh && life <= 0 && e->following && !killed_here) {
+        static int dt_c = -1;
+        uint64_t now = plat_now_ns();
+        if (!e->dthrow_ns) {
+            e->dthrow_ns = now, e->dthrow_still_ns = 0;
+            memcpy(e->dthrow_last, p, sizeof e->dthrow_last);
+        }
+        float mx = p[0] - e->dthrow_last[0], my = p[1] - e->dthrow_last[1], mz = p[2] - e->dthrow_last[2];
+        bool moving = mx * mx + my * my + mz * mz > 0.02f * 0.02f;
+        memcpy(e->dthrow_last, p, sizeof e->dthrow_last);
+        if (moving) e->dthrow_still_ns = 0;
+        else if (!e->dthrow_still_ns) e->dthrow_still_ns = now;
+        bool keep = env_on("SAVAGEWIND_COOP_DEATHTHROW", &dt_c) && now - e->dthrow_ns < 2000000000ull &&
+                    (now - e->dthrow_ns < 300000000ull || !e->dthrow_still_ns || now - e->dthrow_still_ns < 250000000ull);
+        // (ENEMYRAG, enemyrag.inc) while the runner sends its moving ragdoll pose, ours follows it (up to 6 s)
+        if (!keep && env_on("SAVAGEWIND_COOP_DEATHTHROW", &dt_c) && now - e->dthrow_ns < 6000000000ull && erag_thrown(e->hash))
+            keep = true;
+        // (ERAGDIE) it dies its own death now: its ragdoll is moved along the runner's pose (enemyrag.inc)
+        if (eragdie_on() && erag_thrown(e->hash)) keep = false;
+        if (keep) {
+            if (!e->dthrow_logged) {
+                e->dthrow_logged = true;
+                LOG("[coop] enemy %s %u: dead here, the runner's copy still moves (AS %s): following its throw (DEATHTHROW)\n",
+                    e->name, e->hash, as[0] ? as : "-");
+            }
+            dthrow = true;
+        }
+        if (!keep && e->dthrow_logged) {
+            const float *hm = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+            float dx = hm[3] - p[0], dz = hm[11] - p[2];
+            LOG("[coop] enemy %s %u: DEATHTHROW ends after %.2f s, %.2f m from the runner's copy: dies here\n", e->name,
+                e->hash, (now - e->dthrow_ns) / 1e9, sqrtf(dx * dx + dz * dz));
+            e->dthrow_logged = false;
+        }
+    }
+    if (!fresh || (life <= 0 && !dthrow)) {  // (dead: the game's death may need the AI; let it run)
         if (e->following) {
             if (life > 0) stal_head_settle(c, e, "no position from the other side");  // (STALHEADFALL)
             enemy_ai(e, true);
@@ -2056,7 +2112,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         enemy_as_name(c, e->actor, cur, sizeof cur);
         uint64_t now = plat_now_ns();
         // (NOTICE) our game's own AS, not one we played: our Link was noticed. Kept while the hand-over comes.
-        bool own_notice = notice_on() && !e->animal && life > 0 && e->playing[0] && strcmp(cur, e->playing) &&
+        bool own_notice = notice_on() && !e->animal && life > 0 && !e->erag_wait_ns && e->playing[0] && strcmp(cur, e->playing) &&
                           strcmp(cur, e->played_prev) && strcmp(cur, as) && notice_as(cur) && notice_calm(as);
         float me_d = -1;
         if (own_notice && alertswap_on() && player_info_ptr()) {
@@ -2109,6 +2165,17 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
             play_anim(c, e->actor, as, 0);
             static int said;
             if (said++ < 60) LOG("[coop] enemy %s %u: %s again (a new hit; HITREACT)\n", e->name, e->hash, as);
+        }
+        // (ENEMYRAG) A dead copy does not play the runner's death AS while it follows: Die starts its own Havok ragdoll,
+        // which overrides the runner's pose (probe_erag: bones 50-80 deg off once it ran). Its own death comes when it
+        // stops following (DEATHTHROW end), from the pose it holds then.
+        if ((life <= 0 || e->erag_wait_ns) && erag_on() && (strstr(as, "Die") || strstr(as, "Killed") || strstr(as, "Dead"))) {
+            static int said;
+            if (strcmp(e->playing, as) && said++ < 40)
+                LOG("[coop] enemy %s %u: the runner's %s not played here (its ragdoll pose comes instead; ENEMYRAG)\n",
+                    e->name, e->hash, as);
+            snprintf(e->playing, sizeof e->playing, "%s", as);
+            return;
         }
         if (strcmp(cur, as)) {
             // (STALEWAKE) The first mirror of this follow period replaces what our AI asked for last: that request
@@ -3437,6 +3504,16 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     // to that dead copy; the guest's live one then followed it into Die, went dark, and was woken out of Die when it
     // came back) A change of hands never goes to a copy that is dead: the host's (life 0 here) or the guest's (it
     // sends AS Die). SAVAGEWIND_COOP_DEADKEEP=0: off.
+    // (ENEMYRAG) no change of hands while a death throw is copied (the copy holds its life for it; a new runner would
+    // start its own death and ragdoll): user's split test 2026-12-09 handed it over at the kill.
+    if (e->guest_runs != was && erag_on() && (e->erag_wait_ns || erag_sending(e->hash) ||
+                                             (e->erag_killed_ns && now - e->erag_killed_ns < 6000000000ull))) {
+        static uint64_t esaid_ns;
+        if (now - esaid_ns > 1000000000ull)
+            esaid_ns = now, LOG("[coop] enemy %s %u: not handed to the %s during its copied death throw (ENEMYRAG)\n",
+                                e->name, e->hash, e->guest_runs ? "guest" : "host");
+        e->guest_runs = was;
+    }
     static int deadkeep_c = -1;
     if (e->guest_runs != was && !strstr(e->name, "Stal") && env_on("SAVAGEWIND_COOP_DEADKEEP", &deadkeep_c)) {
         char das[32] = "";

@@ -355,11 +355,17 @@ int ui_sidebar(const UiNavPage *pages, int n, int cur, float u, ImVec2 size, boo
     float w = ImGui::GetContentRegionAvail().x;
     int pick = cur, bottom = 0;
     bool any_focus = false, settings_label = false;
+    int *shown_at = ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##shown"), 0);  // (the page last scrolled to, + 1)
     auto item = [&](const UiNavPage &p) {
         if (p.group == 1 && !settings_label) ui_nav_group(tr("Settings"), u), settings_label = true;
         if (ui_nav_item(p.icon, tr(p.name), p.id == cur, p.on, u, w)) {
             pick = p.id;
             if (activated) *activated = true;
+        }
+        // (a low window shows only the first items: scroll to the open page's item when the page changes)
+        if (p.id == cur && shown_at[0] != cur + 1) {
+            shown_at[0] = cur + 1;
+            ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
         }
         if (focus_page == p.id) {
             ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());

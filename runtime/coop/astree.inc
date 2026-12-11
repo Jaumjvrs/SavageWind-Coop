@@ -241,6 +241,39 @@ static uint64_t as_layer_time(Cpu *c, uint64_t rec) {
 static CoopAsTree astree_sent;  // what we sent last (dev `coop asmirror on`: our own avatar plays it)
 static struct { volatile uint16_t as; volatile uint8_t seq; volatile uint64_t until_ns; } look_tree;  // `coop look tree` (dev)
 static struct { volatile uint16_t as[3]; } pad_dev;  // `coop padas <0.0> [1.0 [1.1]]` (dev): the menu pose's AS
+// (CLIMBTOP, 2026-12-10, GitHub #104 "stuck in a frozen pose at the top of a climb"; the user's video + probe_ledge.sh
+// CLIMBTRACE.) ClimbEd, the pull-up over the edge, picks its clip once, when it starts, by WallAngle (kind 15): [0,101) or
+// [101,180). The game gives that angle (98..109 seen) for ONE frame; before and after it the input is the climbing one
+// (about -85), for which ClimbEd plays nothing. The tree goes out 20 times a second, so a packet often had ClimbEd with
+// -85 and the avatar slid over the edge in its last hanging pose. Sender: the start's angle is sent as long as that
+// ClimbEd plays. Receiver: a ClimbEd with an angle outside 0..180 (an older partner) gets 90, the usual edge clip.
+// No packet change. SAVAGEWIND_COOP_CLIMBTOP=0: off (each side its own part).
+#define ASTREE_F_WALL 12  // index of kind 15 in astree_float_kinds
+static bool climbtop_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = look_on("SAVAGEWIND_COOP_CLIMBTOP");
+        LOG("[coop] tree: pull-up at the top of a climb keeps its wall angle (CLIMBTOP): %s\n", on ? "on" : "off");
+    }
+    return on > 0;
+}
+static bool climbtop_playing(const CoopAsTree *t) {
+    uint16_t a = t->as[0], b = t->as[1 * COOP_AS_LAYERS];
+    return (a && a < COOP_AS_NAME_COUNT && !strcmp(coop_as_names[a], "ClimbEd")) ||
+           (b && b < COOP_AS_NAME_COUNT && !strcmp(coop_as_names[b], "ClimbEd"));
+}
+static bool climbtop_angle_ok(float f) { return f >= 0 && f < 180; }
+static void climbtop_send(CoopAsTree *t) {
+    static float angle;
+    static uint8_t seq;
+    static bool have;
+    if (!climbtop_playing(t)) { have = false; return; }
+    if (have && seq != t->seq[0]) have = false;  // (a new pull-up right after another)
+    float f = t->f[ASTREE_F_WALL];
+    if (!have && climbtop_angle_ok(f)) angle = f, seq = t->seq[0], have = true;
+    if (have && climbtop_on()) t->f[ASTREE_F_WALL] = angle;
+}
+
 static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
     static char str_last[COOP_ASIN_STRS][48], as_last[ASTREE_N][48];
     static uint8_t str_idx[COOP_ASIN_STRS], seq[ASTREE_N];
@@ -318,6 +351,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
         t->as[i] = as_idx[i];
         t->seq[i] = seq[i];
     }
+    climbtop_send(t);
     // (protocol 46) Horseback bow: the body twist toward the aim is the frame of AimHorseLowerF/B (layer 0.1, a Rate 0
     // clip) that the game sets by code every frame (FUN_71014a2274, ratio from the aim azimuth): send that frame.
     {
@@ -437,6 +471,7 @@ static void astree_settle(CoopAsTree *t) {
 
 static void eat_publish(Cpu *c, CoopAsTree *t, bool paused);  // (protocol 81, coop/eat.inc) eating from the menu
 static void champ_publish(Cpu *c, uint64_t pa, CoopAsTree *t);  // (protocol 89, coop/champ.inc) Champion abilities
+static const char *astree_family_idle(const char *n);  // (below)
 static void astree_publish(Cpu *c, uint64_t pa) {
     CoopAsTree t;
     if (pa && astree_table_ready()) astree_build(c, pa, &t);
@@ -446,6 +481,36 @@ static void astree_publish(Cpu *c, uint64_t pa) {
     static bool was_paused;
     bool paused = pa && settle_on && local_paused() && (t.flags & COOP_ASTREE_VALID);
     if (paused != was_paused) LOG("[coop] tree: game %s\n", paused ? "paused (menu): the avatar is sent idle" : "running again");
+    // (NORESUME, 2026-12-09, GitHub #105 "equipping a weapon and immediately opening the menu makes the Slate
+    // animation play twice"; probe_b104 trace: WeaponEquipNG, then the menu's ItemScopeReady, then the SAME
+    // WeaponEquipNG (same restart counter) again after the menu: the receiver started it over.) A one-shot that was
+    // playing when the menu opened and is still the one when it closes is sent as its family's idle until our Link
+    // changes state. Loops (idle, walk, climb, swim...: settle keeps them or picks their own family) are not touched.
+    // SAVAGEWIND_COOP_NORESUME=0: off.
+    static int nores_on = -1;
+    static uint16_t nores_as;
+    static uint8_t nores_seq;
+    if (nores_on < 0) nores_on = look_on("SAVAGEWIND_COOP_NORESUME");
+    if (nores_on && paused && !was_paused) {
+        const char *n0 = t.as[0] && t.as[0] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[0]] : "";
+        bool oneshot = n0[0] && strcmp(astree_family_idle(n0), n0) && !strstr(n0, "Wait") && !strstr(n0, "Move") &&
+                       !starts(n0, "Climb") && !starts(n0, "Swim") && !starts(n0, "Ladder") && !strstr(n0, "Fall") &&
+                       !starts(n0, "Parashawl") && !starts(n0, "Horse") && !starts(n0, "Squat");
+        nores_as = oneshot ? t.as[0] : 0, nores_seq = t.seq[0];
+    }
+    if (!paused && nores_as) {
+        if (t.as[0] != nores_as || t.seq[0] != nores_seq) nores_as = 0;
+        else {
+            static unsigned said;
+            const char *idle = astree_family_idle(coop_as_names[nores_as]);
+            uint16_t ii = as_name_index(idle);
+            if (said++ < 20) LOG("[coop] tree: %s still runs after the menu: sent as %s (NORESUME)\n", coop_as_names[nores_as], idle);
+            if (ii) {
+                for (int l = 0; l < 2; l++) t.as[l * COOP_AS_LAYERS] = ii, t.seq[l * COOP_AS_LAYERS] = 0;
+                if (t.as[2 * COOP_AS_LAYERS] == nores_as) t.as[2 * COOP_AS_LAYERS] = 0, t.seq[2 * COOP_AS_LAYERS] = 0;
+            }
+        }
+    }
     was_paused = paused;
     if (paused) astree_settle(&t);
     if (t.flags & COOP_ASTREE_VALID) eat_publish(c, &t, paused);
@@ -490,6 +555,13 @@ static struct {
     struct { bool active, had; uint8_t seq, kind; uint64_t start_ns; } eat;  // (protocol 81, coop/eat.inc)
     struct { const char *as; bool seen, done; uint16_t face; uint8_t miss; } idf;  // (idlehair) the idle fidget the avatar plays for the sender
 } astree;
+// (NOCK, coop/avatar.inc gear_frame) the avatar's upper body draws the bow (an arrow in the right hand)
+static bool astree_avatar_nocking(void) {
+    uint16_t u = astree.as[1 * COOP_AS_LAYERS + 1];
+    if (!u || u >= COOP_AS_NAME_COUNT) return false;
+    const char *n = coop_as_names[u];
+    return starts(n, "BowCharge") || starts(n, "BowReload");
+}
 
 // (2026-12-01 idlehair, user report, paraphrased: the partner's idle on my screen differs from what that player sees) The player's
 // Player_Wait.bas picks its idle fidgets (Random_Nml_Wait_Nemui / RelaxUpper / Kinnikujiman) with random nodes
@@ -543,7 +615,9 @@ static void astree_write(uint64_t actor, const CoopAsTree *t) {
     if (!h) return;
     for (int i = 0; i < COOP_ASIN_FLOATS; i++) {
         uint64_t s = asin_slot(h, astree_float_kinds[i]);
-        if (s) memcpy((void *)(uintptr_t)s, &t->f[i], 4);
+        float f = t->f[i];
+        if (i == ASTREE_F_WALL && !climbtop_angle_ok(f) && climbtop_playing(t) && climbtop_on()) f = 90;
+        if (s) memcpy((void *)(uintptr_t)s, &f, 4);
     }
     uint64_t s = asin_slot(h, 21), v = s ? LD64(s) : 0;
     if (in_guest(v)) memcpy((void *)(uintptr_t)v, t->normal, 12);
@@ -665,6 +739,19 @@ static bool puppet_as_same(const char *now, const char *want) {
     return !strcmp(now, want) || (!strcmp(want, "Wait") && !strcmp(now, "CoopArmWaitT"));
 }
 
+// (NOSHIELD, 2026-12-10, GitHub #105 "drawing a weapon without a shield plays the with-shield draw"; probe_arm: the
+// one-handed sword's draw / sheathe clip also takes the left hand over the shoulder for the shield. On a Link without a
+// shield the game keeps that arm in his idle; the avatar's upper body played the whole clip, left hand up to 19 cm off in
+// a draw, 33 cm in a sheathe.) While the partner has no shield, the avatar's 1.0 plays the overlay's CoopEquipOnNS / OffNS:
+// the same tree with the left arm in the idle (build_overlay.py noshield_draw_files). An overlay without them: the plain
+// one, as before. SAVAGEWIND_COOP_NOSHIELD=0: off.
+static bool astree_noshield;  // (decided when a draw / sheathe starts, astree_frame)
+static const char *avatar_as_layer_alias(const char *n, int s) {
+    if (s == 1 && astree_noshield && starts(n, "WeaponEquipO"))
+        return !strcmp(n, "WeaponEquipOn") ? "CoopEquipOnNS" : !strcmp(n, "WeaponEquipOff") ? "CoopEquipOffNS" : n;
+    return avatar_as_alias(n);
+}
+
 static volatile int equipon_dev = -1;  // (`coop equipon 0|1`, dev: the EQUIPON promotion live, astree_frame)
 static bool astree_face_quiet;  // (RETURNFACE, astree_frame) faces start without their voice (a re-entry, not a new face)
 static void astree_play_all(Cpu *c, const char *name, int s, int l) {
@@ -673,7 +760,14 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
         if (!astree_face_quiet) lookvoice_play_as(c, name);  // (2026-12-01, coop/voices.inc)
         if (lookvoice_link_partner()) return;  // (#30: the figure's own Voice AS would speak with our mod's voice)
     }
-    if (name) name = avatar_as_alias(name);
+    const char *plain = name ? avatar_as_alias(name) : NULL;
+    if (name) name = avatar_as_layer_alias(name, s);
+    if (name && astree_noshield && strcmp(name, plain) && astree.targets[0]) {  // (NOSHIELD: does this overlay have it?)
+        play_anim_l(c, astree.targets[0], name, s, l);
+        if (strcmp(as_layer_name(as_layer_rec(astree.targets[0], s, l)), name)) astree_noshield = false, name = plain;
+        static unsigned said;
+        if (said++ < 10) LOG("[coop] tree: %s: the partner has no shield: %s (NOSHIELD)\n", plain, astree_noshield ? "the left arm stays down" : "not in this overlay");
+    }
     for (int k = 0; k < ASTREE_TARGETS; k++)
         if (astree.targets[k]) {
             if (name) play_anim_l(c, astree.targets[k], name, s, l);
@@ -970,7 +1064,18 @@ static void astree_upper_weight(void) {
         if (!r0 || !r1) continue;
         const char *n1 = as_layer_name(r1);
         // (guard sync: the shield guard / lock-on of *AttentionUpper shows only with 1.0 at weight 0, as on the player)
-        bool action = n1[0] && (!astree_upper_loop(n1) || (astree_guardsync_on() && astree_attn_upper(n1))) && as_layer_name(r0)[0];
+        // (HOLDUPPER, 2026-12-09, GitHub #105 "the hands are no longer positioned correctly in the idle stance with a spear /
+        // two-handed weapon / drawn bow"; probe_weap105 shots: the real Link holds the drawn spear raised over the
+        // shoulder, the avatar let it hang at its side.) The weapon-holding pose is WaitUpper / MoveUpper's weapon variant
+        // in 1.1, covered by 1.0 (plain Wait / Move) at weight 1 on the avatar. While the partner has a weapon or bow in
+        // a hand (gear_frame: upper_hold_in_hand), those loops count as actions too (1.0 weight 0, as on the player).
+        // Unarmed idle / walk unchanged. SAVAGEWIND_COOP_HOLDUPPER=0: off.
+        static int hold_up = -1;
+        if (hold_up < 0) hold_up = look_on("SAVAGEWIND_COOP_HOLDUPPER");
+        bool hold_loop = hold_up && upper_hold_in_hand && n1[0] && astree_upper_loop(n1) &&
+                         (starts(n1, "Wait") || starts(n1, "Move")) && !astree_attn_upper(n1);
+        bool action = n1[0] && (!astree_upper_loop(n1) || hold_loop || (astree_guardsync_on() && astree_attn_upper(n1))) &&
+                      as_layer_name(r0)[0];
         float w;
         memcpy(&w, (void *)(uintptr_t)(r0 + AS_REC_WEIGHT), 4);
         if (action && w != 0.0f) {
@@ -1115,6 +1220,8 @@ static bool astree_frame(Cpu *c, bool resync) {
             LOG("%s\n", s);
         }
     }
+    const uint16_t eqc_raw = t.as[2 * COOP_AS_LAYERS];  // (EQUIPCARRY, below: the arm's AS as sent)
+    const uint8_t eqc_rawseq = t.seq[2 * COOP_AS_LAYERS];
     // (2026-11-30, issue #16) Unarmed draw-weapon (WeaponEquipNG): on the player it plays in 0.0 (legs) + 2.0
     // (Clavicle_R only) while 1.0 stays Wait/Move, so on the avatar the torso and head stayed frozen in Wait/Move
     // instead of turning toward the empty hand (shot1.png). Promote 2.0 WeaponEquipNG into 1.0 (when 0.0 is also
@@ -1159,6 +1266,17 @@ static bool astree_frame(Cpu *c, bool resync) {
         static bool eq_ok;
         if (equiplate < 0) equiplate = look_on("SAVAGEWIND_COOP_EQUIPLATE");
         bool eq_cand = t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] == t.as[arm];
+        // (EQUIPIDLE, 2026-12-09, GitHub #105 "draw / sheathe animations broken"; probe_weap105 EQUIPTRACE: EVERY sheathe
+        // starts with the sender's 1.1 still in its idle loop WaitUpper / MoveUpper for 4-9 frames, so EQUIPLATE never
+        // promoted a sheathe: the avatar's torso and head stayed in Wait, only Clavicle_R moved.) An idle upper loop in
+        // 1.1 does not count as busy: the draw / sheathe is promoted from its first frame and that loop is dropped while
+        // it plays. SAVAGEWIND_COOP_EQUIPIDLE=0: off.
+        static int equipidle = -1;
+        if (equipidle < 0) equipidle = look_on("SAVAGEWIND_COOP_EQUIPIDLE");
+        bool up_idle = equipidle && t.as[up] && t.as[up] < COOP_AS_NAME_COUNT &&
+                       astree_upper_loop(coop_as_names[t.as[up]]) && !starts(coop_as_names[t.as[up]], "WaitAttention") &&
+                       !starts(coop_as_names[t.as[up]], "MoveAttention");
+        if (eq_cand && up_idle && equipon_on) t.as[up] = 0, t.seq[up] = 0;
         if (eq_cand && (t.as[arm] != eq_as || t.seq[arm] != eq_seq)) {
             eq_as = t.as[arm], eq_seq = t.seq[arm], eq_ok = !t.as[up];
             if (equiplate && !eq_ok && coop_look_log())
@@ -1168,6 +1286,22 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
         if (equipon_on && eq_cand && !t.as[up] && (eq_ok || !equiplate))
             t.as[main] = t.as[arm], t.seq[main] = t.seq[arm], t.as[arm] = 0;
+    }
+    // (EQUIPHOLD, 2026-12-09, GitHub #105 "sometimes puts the spear / two-handed weapon away as if it were a shield or a
+    // bow"; probe_weap105 EQUIPTRACE: the sender's Weapon input (kind 44) goes "" a third of the way into every
+    // sheathe, when the weapon reaches its back; the sender's AS chose its variant at the start, the avatar's copy
+    // reads the input again.) While 0.0 plays one WeaponEquipOn / WeaponEquipOff, an empty Weapon input keeps the last
+    // weapon it had in it. SAVAGEWIND_COOP_EQUIPHOLD=0: off.
+    {
+        static int eh_on = -1;
+        static uint16_t eh_as;
+        static uint8_t eh_seq, eh_w;
+        if (eh_on < 0) eh_on = look_on("SAVAGEWIND_COOP_EQUIPHOLD");
+        bool eq0 = eh_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
+        if (!eq0) eh_as = 0;
+        else if (t.as[0] != eh_as || t.seq[0] != eh_seq) eh_as = t.as[0], eh_seq = t.seq[0], eh_w = t.str[0];
+        else if (t.str[0]) eh_w = t.str[0];
+        else if (eh_w) t.str[0] = eh_w;
     }
     astree_map(&t);
     if (nodepos_av_on < 0) {
@@ -1247,6 +1381,41 @@ static bool astree_frame(Cpu *c, bool resync) {
             retface_on ? "on" : "off");
     }
     astree_face_quiet = retface_on && (enter || resync);
+    // (EQUIPCARRY, 2026-12-10, GitHub #105 "Y without a weapon sometimes repeats the animation"; probe_draw2: the
+    // player's arm (2.0) plays one WeaponEquipNG / On / Off from start to end, but 0.0 leaves it when it starts to walk and
+    // joins it again part-way when it stops; each time the avatar's copy moved to another layer (1.0 / 1.1 / 2.0) and began
+    // again at frame 0.) While the arm still plays the same press, a layer that takes the AS over goes on from the frame the
+    // avatar is at. SAVAGEWIND_COOP_EQUIPCARRY=0: off.
+    {
+        static int ns_on = -1;
+        if (ns_on < 0) ns_on = look_on("SAVAGEWIND_COOP_NOSHIELD");
+        const int u0 = 1 * COOP_AS_LAYERS;
+        bool eq1 = t.as[u0] && t.as[u0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[u0]], "WeaponEquipO");
+        if (!eq1 || !ns_on) astree_noshield = false;
+        else if (start[u0]) {
+            CoopState rs;
+            double rs_age;
+            astree_noshield = coop_net_get_remote(&rs, &rs_age) && !rs.gear[COOP_GEAR_SHIELD].name[0];
+        }
+    }
+    static int eqc_on = -1;
+    static uint16_t eqc_as;
+    static uint8_t eqc_seq;
+    if (eqc_on < 0) eqc_on = look_on("SAVAGEWIND_COOP_EQUIPCARRY");
+    bool eqc_is = eqc_on && eqc_raw && eqc_raw < COOP_AS_NAME_COUNT && starts(coop_as_names[eqc_raw], "WeaponEquip");
+    const int eqc_li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
+    float eqc_frame = 0;
+    if (eqc_is && eqc_raw == eqc_as && eqc_rawseq == eqc_seq && !enter && !resync && astree.targets[0]) {
+        const char *en = avatar_as_alias(coop_as_names[eqc_raw]);
+        for (int j = 0; j < 4; j++) {
+            uint64_t rec = as_layer_rec(astree.targets[0], eqc_li[j] / COOP_AS_LAYERS, eqc_li[j] % COOP_AS_LAYERS);
+            if (strcmp(as_layer_name(rec), en) && !starts(as_layer_name(rec), "CoopEquipO")) continue;
+            uint64_t tm = as_layer_time(c, rec);
+            float fr = tm ? LDF32(tm + 4) : 0;
+            if (fr > eqc_frame && fr < 600) eqc_frame = fr;
+        }
+    }
+    eqc_as = eqc_is ? eqc_raw : 0, eqc_seq = eqc_rawseq;
     for (int i = 0; i < ASTREE_N; i++) {
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
         if (s == 3 && retface_on) {
@@ -1275,6 +1444,26 @@ static bool astree_frame(Cpu *c, bool resync) {
         astree.as[i] = t.as[i], astree.seq[i] = t.seq[i];
     }
     astree_face_quiet = false;
+    if (eqc_frame > 1) {
+        const char *en = avatar_as_alias(coop_as_names[eqc_raw]);
+        int carried = 0;
+        for (int j = 0; j < 4; j++) {
+            int i = eqc_li[j];
+            if (!start[i] || t.as[i] != eqc_raw) continue;
+            for (int k = 0; k < ASTREE_TARGETS; k++) {
+                uint64_t rec = astree.targets[k] ? as_layer_rec(astree.targets[k], i / COOP_AS_LAYERS, i % COOP_AS_LAYERS) : 0;
+                if (!rec || (strcmp(as_layer_name(rec), en) && !starts(as_layer_name(rec), "CoopEquipO"))) continue;
+                uint64_t tm = as_layer_time(c, rec);
+                if (!tm) continue;
+                memcpy((void *)(uintptr_t)(tm + 4), &eqc_frame, 4);
+                memcpy((void *)(uintptr_t)(tm + 8), &eqc_frame, 4);
+                carried++;
+            }
+        }
+        static unsigned csaid;
+        if (carried && csaid++ < 40)
+            LOG("[coop] tree: %s goes on at frame %.0f in another layer, not from the start (EQUIPCARRY)\n", en, eqc_frame);
+    }
     // (dev, 2026-12-05) SAVAGEWIND_COOP_THROWTRACE=1: while the partner's 0.0 is WeaponThrow*, each frame what the
     // avatar really plays in 0.0 / 1.0 / 1.1 and their frames (the throw showed no swing on the avatar)
     {
@@ -1315,7 +1504,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
         if (!l && s <= 1 && astree_end.idle && astree_end.as == astree.as[0] && astree_end.seq == astree.seq[0])
             continue;  // (the body holds its family's calm loop: astree_ended_guard)
-        const char *want = fid && !astree.idf.done && !l && s <= 1 ? fid : avatar_as_alias(coop_as_names[astree.as[i]]);
+        const char *want = fid && !astree.idf.done && !l && s <= 1 ? fid : avatar_as_layer_alias(coop_as_names[astree.as[i]], s);
         for (int k = 0; k < ASTREE_TARGETS; k++) {
             if (!astree.targets[k]) continue;
             const char *now = as_layer_name(as_layer_rec(astree.targets[k], s, l));

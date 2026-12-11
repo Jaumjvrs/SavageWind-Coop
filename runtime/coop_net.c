@@ -42,7 +42,7 @@ typedef int CoopSocket;
 #include "rt.h"
 
 #define COOP_MAGIC 0x4f435753u  // "SWCO"
-#define COOP_VERSION 123 // (123: BOLTWARN, state packet aim_flags bit COOP_AIM_BOLTWARN 8 (#31-a: a storm warns the sender's own gear; the partner shows the sparks); 122: PING (120, reliable event COOP_EV_PING 50, #87: a spot pointed at with the scope) merged with STORYSPOT; 121: STORYSPOT, reliable event COOP_EV_STORYREQ 51 (#91: a shared cutscene's start matrix, so the other game's camera matches); 119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
+#define COOP_VERSION 125 // (125: TREELIVE, reliable event COOP_EV_TREE_LIVE 52 (trees still cut / damaged within 150 m of the sender); FRUITONE, reliable event COOP_EV_FRUIT 54 (a tree's fallen fruit); TREEDROP, CoopDrop flags TREE 4 / LIVE 8 (PR 106 by Witredd, 124 there); 124: ENEMYRAG, an eleventh datagram kind "SWCD" CoopEnemyPosePacket 432 B (GitHub #104: a dying or knocked-down (flag COOP_EPOSE_DOWN) enemy's ragdoll pose from the game that runs it, up to 2 enemies); 123: BOLTWARN, state packet aim_flags bit COOP_AIM_BOLTWARN 8 (#31-a: a storm warns the sender's own gear; the partner shows the sparks); 122: PING (120, reliable event COOP_EV_PING 50, #87: a spot pointed at with the scope) merged with STORYSPOT; 121: STORYSPOT, reliable event COOP_EV_STORYREQ 51 (#91: a shared cutscene's start matrix, so the other game's camera matches); 119: SWORDBOLT, reliable event COOP_EV_DROPBOLT 49 (#31: the host's storm warns / strikes a shared dropped item; the copy in the other game gets the same); 118: HOSTSAVE, host option bit COOP_SHARE_OPT_HOSTSAVE 0x80 in the name packet ("Host saves for everyone") and reliable event COOP_EV_HOSTSAVE 48 (the host saved / loads: the guests save / load the matching save); 117: LIVEWORLD, host option bit COOP_HOST_OPT2_LIVEWORLD 0x40 in the name packet (#70: the host's "Live world in menus" for everyone); 116: ONEWORLD, reliable events COOP_EV_GONE 46 (a placed enemy / breakable's "gone" game flag) and COOP_EV_ENEMY_WEAPON 47 (an enemy's weapon in slot 0/1, WEAPONSYNC), enemy flag COOP_ENEMY_NOTICED bit 20 (NOTICE); 115: MTUCHUNK, "SWCK" 2-part chunks of datagrams over 1160 B when a peer gets no full-size packets (issue #28, PR 55); 114: PARTYHUD, reliable event COOP_EV_VITALS 45 (issue #42: partners' hearts and stamina panel); 113: BULLETTIME, reliable event COOP_EV_BULLET 44 (issue #43: slow motion shared with close partners); 112: road travellers + donkeys (ROADNPC; Npc_Road_ spawn names) and the fire event's blue-flame flag (#37, Hateno lanterns); 111: more host options + Coliseum Lynel level in the name packet; 110: RUPEEFIX + KOROKAPPEAR; 109: LOOKS, a player's look index (0 Link, 1..15 the overlay's look) in the name entry's tint high nibble; see the history below) // 4: session identity and reciprocal acknowledgement; 5: enemy positions; 6: enemy AS; 7: body pos+rot;
                         // 8: sword attack anims; 9: enemy ownership flags; 10: hour of day;
                         // 11: weapon name in the state packet; 12: run-time enemies (names), reliable events;
                         // 13: world events carry their area; 14: shared physics objects (branch coop) / the avatar's
@@ -215,6 +215,12 @@ typedef int CoopSocket;
                         //      spot, shown to the others in the same area for a while, or taken away); same datagram
                         //      sizes
                         // 122: PING (120) and STORYSPOT (121) merged: both events; same datagram sizes
+                        // 123: (BOLTWARN) see the version line
+                        // 125: (TREELIVE) reliable event COOP_EV_TREE_LIVE 52: the trees the sender still has cut down
+                        //      or damaged within 150 m of its Link (pages of 13, every 2 s); same datagram sizes
+                        //      (FRUITONE) reliable event COOP_EV_FRUIT 54: a tree's fallen fruit (where it rests,
+                        //      its fall, still lying there, picked up); (TREEDROP) CoopDrop flags TREE 4 / LIVE 8: an
+                        //      item a tree dropped, shared at any distance; same datagram sizes
 #define SEND_INTERVAL_MS 50
 
 typedef struct {
@@ -424,6 +430,23 @@ _Static_assert(sizeof(CoopPose) == 200 && sizeof(CoopPosePacket) == 32 + 200, "c
 _Static_assert(sizeof(CoopPosePacket) != sizeof(CoopObjPacket) && sizeof(CoopPosePacket) != sizeof(CoopEventPacket) &&
                sizeof(CoopPosePacket) != sizeof(CoopEnemyPacket) && sizeof(CoopPosePacket) != sizeof(CoopPacket) &&
                sizeof(CoopPosePacket) != sizeof(CoopAsTreePacket), "distinct sizes (protocol 48 pose packet)");
+// (protocol 124, ENEMYRAG) Dying enemies' ragdoll poses: world data from a world link, newest seq per link wins.
+#define COOP_EPOSE_MAGIC 0x44435753u  // "SWCD"
+typedef struct {
+    uint32_t magic;
+    uint8_t version, count, pad8;
+    uint8_t pad8b;
+    uint32_t seq;
+    uint32_t pad;
+    uint64_t session, echo;
+    CoopEnemyPose p[COOP_EPOSE_MAX];
+} CoopEnemyPosePacket;
+_Static_assert(sizeof(CoopEnemyPose) == 200 && sizeof(CoopEnemyPosePacket) == 32 + 200 * COOP_EPOSE_MAX,
+               "co-op enemy pose wire layout (124)");
+_Static_assert(sizeof(CoopEnemyPosePacket) != sizeof(CoopObjPacket) && sizeof(CoopEnemyPosePacket) != sizeof(CoopEventPacket) &&
+               sizeof(CoopEnemyPosePacket) != sizeof(CoopEnemyPacket) && sizeof(CoopEnemyPosePacket) != sizeof(CoopPacket) &&
+               sizeof(CoopEnemyPosePacket) != sizeof(CoopAsTreePacket) && sizeof(CoopEnemyPosePacket) != sizeof(CoopPosePacket),
+               "distinct sizes (protocol 124 enemy pose packet)");
 // (protocol 62) Player names and ping: a seventh datagram kind, same session rules (coop_net.h CoopLobbyEntry).
 #define COOP_NAME_MAGIC 0x4e435753u  // "SWCN"
 typedef struct {
@@ -494,6 +517,9 @@ _Static_assert(sizeof(CoopVoicePacket) != sizeof(CoopObjPacket) && sizeof(CoopVo
                sizeof(CoopVoicePacket) != sizeof(CoopNamePacket) && sizeof(CoopVoicePacket) != sizeof(CoopChallenge) &&
                sizeof(CoopVoicePacket) != sizeof(CoopFaunaPacket),
                "distinct sizes (protocol 105 voice packet)");
+_Static_assert(sizeof(CoopEnemyPosePacket) != sizeof(CoopNamePacket) && sizeof(CoopEnemyPosePacket) != sizeof(CoopChallenge) &&
+               sizeof(CoopEnemyPosePacket) != sizeof(CoopFaunaPacket) && sizeof(CoopEnemyPosePacket) != sizeof(CoopVoicePacket),
+               "distinct sizes (protocol 124 enemy pose packet, the later kinds)");
 static bool coop_voice_packet_ok(const CoopVoicePacket *v) {
     if (v->magic != COOP_VOICE_MAGIC || v->version != COOP_VERSION || v->origin >= COOP_MAX_PLAYERS ||
         (v->flags & ~COOP_VOICE_F_END) || v->pad || v->len > COOP_VOICE_MAX_BYTES || !v->session)
@@ -1655,6 +1681,49 @@ bool coop_pose_ok(const CoopPose *p) {
     }
     return true;
 }
+// ---- (protocol 124, ENEMYRAG) dying enemies' ragdoll poses
+static CoopEnemyPose local_eposes[COOP_EPOSE_MAX];
+static int local_epose_n;
+#define EPOSE_TABLE 8
+static struct { uint32_t hash; CoopEnemyPose p; uint64_t ns; } remote_eposes[EPOSE_TABLE];  // (any world link)
+static uint32_t epose_seq_in[COOP_MAX_PLAYERS];
+static uint64_t epose_rx_ns[COOP_MAX_PLAYERS];  // (a new session restarts seq: taken again after 1 s of silence)
+void coop_net_set_enemy_poses(const CoopEnemyPose *p, int n) {
+    pthread_mutex_lock(&lock);
+    local_epose_n = 0;
+    for (int i = 0; i < n && i < COOP_EPOSE_MAX; i++)
+        if (coop_enemy_pose_ok(&p[i])) local_eposes[local_epose_n++] = p[i];
+    pthread_mutex_unlock(&lock);
+}
+bool coop_net_remote_enemy_pose(uint32_t hash, CoopEnemyPose *out, double *age_s) {
+    bool ok = false;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < EPOSE_TABLE && !ok; i++)
+        if (remote_eposes[i].ns && remote_eposes[i].hash == hash) *out = remote_eposes[i].p, *age_s = age_of(remote_eposes[i].ns), ok = true;
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+static void take_remote_epose(const CoopEnemyPose *p, uint64_t now) {  // (lock held)
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < EPOSE_TABLE; i++) {
+        if (remote_eposes[i].ns && remote_eposes[i].hash == p->hash) { slot = i; break; }
+        if (!remote_eposes[i].ns || remote_eposes[i].ns < remote_eposes[oldest].ns) oldest = i;
+    }
+    if (slot < 0) slot = oldest;
+    remote_eposes[slot].hash = p->hash, remote_eposes[slot].p = *p, remote_eposes[slot].ns = now;
+}
+bool coop_enemy_pose_ok(const CoopEnemyPose *p) {
+    if (!p->hash || (p->flags & ~(COOP_POSE_ACTIVE | COOP_EPOSE_DOWN)) || p->count != COOP_POSE_BONES || p->pad || (p->mask >> COOP_POSE_BONES))
+        return false;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(p->root[i]) || fabsf(p->root[i]) > 100000) return false;
+    for (int b = 0; b < COOP_POSE_BONES; b++) {
+        float l = 0;
+        for (int k = 0; k < 4; k++) l += ((float)p->q[b][k] / 32767.0f) * ((float)p->q[b][k] / 32767.0f);
+        if (p->mask >> b & 1 ? l < 0.8f * 0.8f || l > 1.2f * 1.2f : l != 0) return false;
+    }
+    return true;
+}
 bool coop_beast_rot_ok(const CoopBeastRot *e) {
     return e->hash && e->area && isfinite(e->angle) && fabsf(e->angle) <= 6.3f;
 }
@@ -1676,6 +1745,41 @@ bool coop_tree_ok(const CoopTree *e) {
     for (int k = 0; k < 3; k++)
         if (!isfinite(e->dir[k]) || fabsf(e->dir[k]) > 1.01f) return false;
     return true;
+}
+_Static_assert(sizeof(CoopTreeLive) == 112 && sizeof(CoopTreeLive) <= COOP_EVENT_DATA, "co-op tree live layout (124)");
+bool coop_tree_live_ok(const CoopTreeLive *e) {
+    if (!e->area || !e->n || e->n > COOP_TREE_LIVE_N || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int i = 0; i < COOP_TREE_LIVE_N; i++) {
+        if (i >= e->n) {
+            if (e->e[i].hash || e->e[i].life) return false;
+        } else if (!e->e[i].hash || e->e[i].life < 0 || e->e[i].life > COOP_TREE_LIFE_MAX) {
+            return false;
+        }
+    }
+    return true;
+}
+_Static_assert(sizeof(CoopFruit) == 64 && sizeof(CoopFruit) <= COOP_EVENT_DATA, "co-op fruit layout (124)");
+bool coop_fruit_ok(const CoopFruit *e) {
+    if (!e->hash || !e->area || e->pad[0] || e->pad[1] || e->pad[2]) return false;
+    for (int k = 0; k < 3; k++) {
+        if (!isfinite(e->vel[k]) || !isfinite(e->ang[k])) return false;
+        if (e->kind != COOP_FRUIT_MOVE ? e->vel[k] || e->ang[k] : fabsf(e->vel[k]) > 60.0f || fabsf(e->ang[k]) > 200.0f)
+            return false;
+    }
+    if (e->kind == COOP_FRUIT_TAKEN) {
+        for (int k = 0; k < 4; k++)
+            if (e->rot[k] || (k < 3 && e->pos[k])) return false;
+        return true;
+    }
+    if (e->kind != COOP_FRUIT_REST && e->kind != COOP_FRUIT_MOVE && e->kind != COOP_FRUIT_LIVE) return false;
+    for (int k = 0; k < 3; k++)
+        if (!isfinite(e->pos[k]) || fabsf(e->pos[k]) > 100000.0f) return false;
+    float n = 0;
+    for (int k = 0; k < 4; k++) {
+        if (!isfinite(e->rot[k])) return false;
+        n += e->rot[k] * e->rot[k];
+    }
+    return n >= 0.9f && n <= 1.1f;
 }
 bool coop_tree_hit_ok(const CoopTreeHit *e) {
     return e->hash && e->area && e->life > 0 && e->life <= COOP_TREE_LIFE_MAX &&
@@ -2089,7 +2193,10 @@ bool coop_areafx_ok(const CoopAreaFx *e) {
 }
 bool coop_drop_ok(const CoopDrop *d) {
     if (!(d->id & COOP_DROP_ID) || d->life < -1 || d->life > 10000000 || d->pad2) return false;
-    if ((d->flags & ~(COOP_DROP_F_MOVING | COOP_DROP_F_UPDATE)) || d->pad[0] || d->pad[1] || d->pad[2]) return false;  // (34)
+    if ((d->flags & ~(COOP_DROP_F_MOVING | COOP_DROP_F_UPDATE | COOP_DROP_F_TREE | COOP_DROP_F_LIVE)) || d->pad[0] ||
+        d->pad[1] || d->pad[2])
+        return false;  // (34; 124: TREE, LIVE)
+    if ((d->flags & COOP_DROP_F_LIVE) && (!(d->flags & COOP_DROP_F_TREE) || (d->flags & COOP_DROP_F_MOVING))) return false;
     // (108, THROWPOSE) rot: all 0 (unknown) or a unit quaternion
     float qlen = 0;
     for (int i = 0; i < 4; i++) {
@@ -3496,7 +3603,7 @@ static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in
     // A co-op packet of another protocol version (the other PC runs an older or newer build): say so in the log,
     // every 10 s at most - otherwise nothing at all happens and the players cannot tell why.
     uint32_t magic;
-    if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC || magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC || magic == COOP_POSE_MAGIC || magic == COOP_NAME_MAGIC || magic == COOP_FAUNA_MAGIC || magic == COOP_VOICE_MAGIC || magic == COOP_FRAG_MAGIC) && wire[4] != COOP_VERSION) {
+    if (n >= 8 && (memcpy(&magic, wire, 4), magic == COOP_MAGIC || magic == COOP_ENEMY_MAGIC || magic == COOP_EVENT_MAGIC || magic == COOP_OBJ_MAGIC || magic == COOP_ASTREE_MAGIC || magic == COOP_POSE_MAGIC || magic == COOP_NAME_MAGIC || magic == COOP_FAUNA_MAGIC || magic == COOP_VOICE_MAGIC || magic == COOP_FRAG_MAGIC || magic == COOP_EPOSE_MAGIC) && wire[4] != COOP_VERSION) {
         static uint64_t said_ns;
         uint64_t now = plat_now_ns();
         if (!said_ns || now - said_ns > 10000000000ull) {
@@ -3605,6 +3712,25 @@ static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in
                     coop_sendto(sock, &q, (int)sizeof q, &conn[g].addr);
                 }
             }
+        }
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    if (n == (int)sizeof(CoopEnemyPosePacket)) {  // (protocol 124, ENEMYRAG) dying enemies' poses: from a world link
+        CoopEnemyPosePacket ep;
+        memcpy(&ep, wire, sizeof ep);
+        if (ep.magic != COOP_EPOSE_MAGIC || ep.version != COOP_VERSION || ep.count > COOP_EPOSE_MAX || ep.pad8 || ep.pad8b ||
+            ep.pad)
+            return;
+        for (int i = 0; i < ep.count; i++)
+            if (!coop_enemy_pose_ok(&ep.p[i])) return;
+        pthread_mutex_lock(&lock);
+        int L = world_link_from(&from, ep.session, ep.echo);
+        uint64_t now = plat_now_ns();
+        if (L >= 0 && L < COOP_MAX_PLAYERS && link_on(L) &&
+            (!epose_rx_ns[L] || (int32_t)(ep.seq - epose_seq_in[L]) > 0 || now - epose_rx_ns[L] > 1000000000ull)) {
+            epose_seq_in[L] = ep.seq, epose_rx_ns[L] = now;
+            for (int i = 0; i < ep.count; i++) take_remote_epose(&ep.p[i], now);
         }
         pthread_mutex_unlock(&lock);
         return;
@@ -3848,6 +3974,11 @@ static void send_local(uint32_t *seq) {
     rp.session = local_session; rp.echo = peer_session;
     rp.pose = local_pose;
     bool send_pose = local_pose_set && peer_session && coop_pose_ok(&rp.pose);
+    CoopEnemyPosePacket eq = {0};  // (124, ENEMYRAG) dying enemies we run: world data, to the partner and world guests
+    eq.magic = COOP_EPOSE_MAGIC; eq.version = COOP_VERSION; eq.seq = *seq;
+    eq.session = local_session; eq.echo = peer_session;
+    eq.count = (uint8_t)local_epose_n;
+    memcpy(eq.p, local_eposes, sizeof *eq.p * eq.count);
     ap.origin = rp.origin = p.origin;
     bool tree_ok = local_astree_set && coop_astree_ok(&ap.t), pose_ok = local_pose_set && coop_pose_ok(&rp.pose);
     CoopFaunaPacket fp = {0};  // (80) the host's small animals: to the partner, once per new set
@@ -3924,6 +4055,11 @@ static void send_local(uint32_t *seq) {
             qr.echo = extra[i].echo;
             coop_sendto(sock, &qr, (int)sizeof qr, &extra[i].to);
         }
+        if (eq.count && extra[i].world) {
+            CoopEnemyPosePacket qe = eq;
+            qe.echo = extra[i].echo;
+            coop_sendto(sock, &qe, (int)sizeof qe, &extra[i].to);
+        }
     }
     if (send && coop_sendto(sock, &p, (int)sizeof p, &to) == (int)sizeof p) {
         state_sent = true;
@@ -3944,6 +4080,7 @@ static void send_local(uint32_t *seq) {
         if (send && world && op[k].count) coop_sendto(sock, &op[k], (int)sizeof op[k], &to);
     if (send && send_astree) coop_sendto(sock, &ap, (int)sizeof ap, &to);
     if (send && send_pose) coop_sendto(sock, &rp, (int)sizeof rp, &to);
+    if (send && world && eq.count && peer_session) coop_sendto(sock, &eq, (int)sizeof eq, &to);
     if (send && world && send_fauna) coop_sendto(sock, &fp, (int)sizeof fp, &to);
 }
 

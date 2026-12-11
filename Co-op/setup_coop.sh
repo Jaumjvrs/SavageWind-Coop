@@ -423,7 +423,8 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
     [[ -n "$optstr" ]] && IFS='|' read -r -a opts <<< "$optstr"
     # (stamp 5, 2026-12-08: packed looks are converted again, --swmm-merged)
     # (stamp 6, 2026-12-08: the ticked options' logs/ too, for their deepmerge.aamp; an option with only logs counts)
-    stamp="$(stat -c '%s|%Y' "$arc")|6|$optstr"
+    # (stamp 9, 2026-12-10: a packed look keeps its own voice bank and gets its hair pack; VOICEPACKED, HAIRMERGED)
+    stamp="$(stat -c '%s|%Y' "$arc")|9|$optstr"
     romfs="$cache/01007EF00011E000/romfs"
     if [[ -f "$cache/.stamp" && "$(head -n 1 "$cache/.stamp")" == "$stamp" && -d "$romfs" ]]; then
         printf '%s\n' "$romfs"

@@ -224,6 +224,87 @@ static void korok_seen(Cpu *c, uint64_t a, const char *name, uint32_t hid, const
     LOG("[coop] korok: %s %u found here at %.1f %.1f %.1f: %s\n", name, hid, p[0], p[1], p[2], ok ? "told the others" : "not sent");
 }
 
+// ---- (2026-12-09 KOROKHIDE, GitHub #31: the partner does not see a found Korok) A hide-and-seek Korok
+// (IsInvisibleKorok placements: 46 in MainField) has no link chain: each game runs its own
+// invisible copy along its rail (probe_korokhide.sh: the guest's copy kept running after the host's find). RE
+// (12-09): AI root HiddenKorokRoot, vtable 0x7001c67af0: +0x08 actor, +0x70 the IsInvisibleKorok
+// param pointer, +0x80 found, +0x82 found-cutscene pending (Demo017_0, which gives the seed: never set here). Hidden =
+// bit 0x20 of actor+0x518. The cutscene's appear action moves it (actor vtable +0x2a8), clears that bit and turns its
+// physics back on. So on a partner's find, ours: marked found (no cutscene), its Check prompt off (no second seed by
+// pressing A here), XLink property 0x1a off (as at every find), moved to the finder's spot facing our Link, shown,
+// physics as the appear action, then AI child 振り向く (the found idle: stands, turns to the player) instead of the
+// rail run. SAVAGEWIND_COOP_KOROKHIDE=0: off (ours keeps running invisibly).
+#define KOR_ROOT_VT 0x7001c67af0ull
+#define KOR_CHECK_SET 0x70008f67d4ull     // f(root, bool on)
+#define KOR_XLINK_PROP 0x700159f2fcull    // f(actor, prop, value, 0)
+#define KOR_PHYS_A 0x70012a8f64ull        // f(ctrl)
+#define KOR_PHYS_B 0x70012ab8a8ull        // f(ctrl, 1, -1)
+#define KOR_PHYS_C 0x7000c39650ull        // f(actor)
+#define KOR_CHILD_FOUND 0x7001672985ull   // "振り向く"
+#define KOR_SHOW 0x7001534220ull          // f(actor, bool hide): 0x518 bit 0x20 + (actor+0x568)+0xcc bit 0x80000
+// (OFF by default, 12-09: moved, marked found, bit 0x20 clear and the show fn called, yet NOT visible in close
+// screenshots - its model may not be drawn/loaded while invisible. SAVAGEWIND_COOP_KOROKHIDE=1 to try it.)
+static bool korok_hide_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SAVAGEWIND_COOP_KOROKHIDE");
+        on = e && e[0] == '1';
+    }
+    return on;
+}
+static void kor_call(Cpu *c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    Cpu saved = *c;
+    c->x[0] = a0, c->x[1] = a1, c->x[2] = a2, c->x[3] = a3;
+    guest_call(c, fn);
+    *c = saved;
+}
+// 1: shown here, 2: ours is found already, 0: not a hide-and-seek Korok here (the link path then), -1: could not
+static int korok_hide_show(Cpu *c, uint64_t a, const float at[3]) {
+    if (!korok_hide_on() || !in_guest(a)) return 0;
+    uint64_t r = wp_find_ai(a, KOR_ROOT_VT);
+    if (!r) return 0;
+    uint64_t prm = LD64(r + 0x70);
+    if (!in_guest(prm) || !LD8(prm)) return 0;  // (not IsInvisibleKorok: a rock / puzzle Korok, links make it)
+    if (LD8(r + 0x80) || LD8(r + 0x82)) return 2;  // (found here already, or its cutscene pending: nothing to do)
+    if (!(LD8(a + 0x518) & 0x20)) return 0;        // (not hidden)
+    static const uint8_t child[] = {0xe6, 0x8c, 0xaf, 0xe3, 0x82, 0x8a, 0xe5, 0x90, 0x91, 0xe3, 0x81, 0x8f, 0};  // 振り向く
+    if (memcmp((const void *)(uintptr_t)KOR_CHILD_FOUND, child, sizeof child) || !wp_ensure_mem()) {
+        LOG("[coop] korok: hide-and-seek show: 1.9.0 check failed\n");
+        return -1;
+    }
+    ST8(r + 0x80, 1);
+    ST8(r + 0x82, 0);
+    kor_call(c, KOR_CHECK_SET, r, 0, 0, 0);
+    kor_call(c, KOR_XLINK_PROP, a, 0x1a, 0, 0);
+    // matrix: at the finder's spot, facing our Link (rows: X axis, Y up, Z toward our Link; translation in +3/+7/+11)
+    const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
+    float dx = me[0] - at[0], dz = me[2] - at[2], n = sqrtf(dx * dx + dz * dz);
+    if (n < 0.01f) dx = 0, dz = 1, n = 1;
+    dx /= n, dz /= n;
+    float m[12] = {dz, 0, dx, at[0], 0, 1, 0, at[1], -dx, 0, dz, at[2]};
+    memcpy((void *)(uintptr_t)wp_mem, m, sizeof m);
+    uint64_t setmtx = LD64(LD64(a) + 0x2a8);
+    if (in_guest(setmtx)) kor_call(c, setmtx, a, wp_mem, 0, 1);
+    // (12-09 probe: clearing only bit 0x20 left it unseen in close screenshots) the game's actor show/hide f(actor,
+    // hide): 0 clears that bit AND sets bit 0x80000 of (actor+0x568)+0xcc, which a hidden Korok has cleared
+    if (in_guest(LD64(a + 0x568))) kor_call(c, KOR_SHOW, a, 0, 0, 0);
+    else ST8(a + 0x518, (uint8_t)(LD8(a + 0x518) & ~0x20));
+    // (12-09 probe_korokdiff: the host's real found sequence, before -> after: +0x518/+0x51c bit 0x20 off, +0x520 bit
+    // 0x2000 on, +0x524 bits 0x100 and 0x10000000 on, (actor+0x568)+0x1c8 1 -> 0. Copied here (experiment).)
+    ST32(a + 0x51c, LD32(a + 0x51c) & ~0x20u);
+    ST32(a + 0x520, LD32(a + 0x520) | 0x2000u);
+    ST32(a + 0x524, LD32(a + 0x524) | 0x10000100u);
+    if (in_guest(LD64(a + 0x568))) ST32(LD64(a + 0x568) + 0x1c8, 0);
+    uint64_t pb = LD64(a + 0x578), ctrl = in_guest(pb) ? LD64(pb + 0x80) : 0;
+    if (in_guest(ctrl)) {
+        kor_call(c, KOR_PHYS_A, ctrl, 0, 0, 0);
+        kor_call(c, KOR_PHYS_B, ctrl, 1, (uint64_t)-1, 0);
+    }
+    kor_call(c, KOR_PHYS_C, a, 0, 0, 0);
+    wp_ai_change_child(c, r, KOR_CHILD_FOUND);
+    return 1;
+}
+
 // ---- receiver side
 static struct { CoopKorok k; uint64_t first_ns, next_ns; int tries; bool used; } kor_in[8];
 static void korok_ev(const uint8_t *data, int len, int origin) {
@@ -241,9 +322,52 @@ static void korok_ev(const uint8_t *data, int len, int origin) {
     kor_in[slot].first_ns = plat_now_ns(), kor_in[slot].next_ns = 0;
     LOG("[coop] korok: player %d found Korok %u at %.1f %.1f %.1f\n", origin, k.hashid, k.pos[0], k.pos[1], k.pos[2]);
 }
+// (2026-12-09 KOROKLATER, GitHub #31: the partner found a Korok, our seed counted, but the Korok was not
+// there when we went to see it) A find heard while we were farther than the share radius
+// (or in another area) was dropped: our seed counted, our Korok stayed hidden for good. Now it is kept for the session
+// (up to 32) and shown when our player comes within the share radius in that area. SAVAGEWIND_COOP_KOROKLATER=0: off.
+static struct { CoopKorok k; bool used; } kor_later[32];
+static bool korok_later_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_KOROKLATER", &on);
+}
+static bool korok_later_keep(const CoopKorok *k) {
+    if (!korok_later_on()) return false;
+    int slot = -1;
+    for (int i = 0; i < 32; i++) {
+        if (kor_later[i].used && kor_later[i].k.hashid == k->hashid) return true;
+        if (!kor_later[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return false;
+    kor_later[slot].k = *k, kor_later[slot].used = true;
+    return true;
+}
+static void korok_later_frame(uint64_t now) {
+    static uint64_t next_ns;
+    if (!korok_later_on() || now < next_ns) return;
+    next_ns = now + 1000000000ull;
+    char area[64];
+    uint32_t here = local_area(area, sizeof area);
+    const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
+    for (int i = 0; i < 32; i++) {
+        if (!kor_later[i].used) continue;
+        CoopKorok *k = &kor_later[i].k;
+        float dx = k->pos[0] - me[0], dy = k->pos[1] - me[1], dz = k->pos[2] - me[2];
+        if (k->area != here || dx * dx + dy * dy + dz * dz > share_radius() * share_radius()) continue;
+        int slot = -1;
+        for (int j = 0; j < 8 && slot < 0; j++)
+            if (!kor_in[j].used) slot = j;
+        if (slot < 0) return;
+        kor_in[slot].k = *k, kor_in[slot].used = true, kor_in[slot].tries = 0;
+        kor_in[slot].first_ns = now, kor_in[slot].next_ns = 0;
+        kor_later[i].used = false;
+        LOG("[coop] korok: Korok %u (found by a partner earlier): we are near it now, showing it (KOROKLATER)\n", k->hashid);
+    }
+}
 static void korok_frame(Cpu *c) {
     if (!korok_appear_on() || !local_in_world() || framepace_in_event()) return;
     uint64_t now = plat_now_ns();
+    korok_later_frame(now);
     for (int i = 0; i < 8; i++) {
         if (!kor_in[i].used || now < kor_in[i].next_ns) continue;
         CoopKorok *k = &kor_in[i].k;
@@ -252,8 +376,18 @@ static void korok_frame(Cpu *c) {
         const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
         float dx = k->pos[0] - me[0], dy = k->pos[1] - me[1], dz = k->pos[2] - me[2], d = sqrtf(dx * dx + dy * dy + dz * dz);
         if (k->area != local_area(area, sizeof area) || d > share_radius()) {
-            LOG("[coop] korok: Korok %u not shown here (%.0f m away%s)\n", k->hashid, d,
-                k->area != local_area(area, sizeof area) ? ", another area" : "");
+            bool kept = korok_later_keep(k);
+            LOG("[coop] korok: Korok %u not shown here yet (%.0f m away%s)%s\n", k->hashid, d,
+                k->area != local_area(area, sizeof area) ? ", another area" : "",
+                kept ? ": shown when we come near it" : "");
+            kor_in[i].used = false;
+            continue;
+        }
+        // (KOROKHIDE) a hide-and-seek Korok: ours shown at the finder's spot (no links to drive)
+        int hr = korok_hide_show(c, korok_actor_here(c, k->hashid), k->pos);
+        if (hr) {
+            LOG("[coop] korok: Korok %u (hide-and-seek) from player's find: %s\n", k->hashid,
+                hr == 1 ? "ours shown at the finder's spot (KOROKHIDE)" : hr == 2 ? "ours is found already" : "could not be shown");
             kor_in[i].used = false;
             continue;
         }
@@ -277,18 +411,36 @@ static struct { volatile int pending; int op; uint32_t hash; float pos[3]; } kor
 static void korok_dev_frame(Cpu *c) {
     if (!kor_dev.pending) return;
     kor_dev.pending = 0;
+    if (kor_dev.op == 4) {  // (dev, KOROKHIDE RE) "catch" a hide-and-seek Korok here: its root's cutscene-pending byte,
+                            // the game's own found sequence then runs (Demo017_0, the seed) as for a real catch
+        uint64_t a = korok_actor_here(c, kor_dev.hash), r = a ? wp_find_ai(a, KOR_ROOT_VT) : 0;
+        if (r) ST8(r + 0x82, 1);
+        LOG("[coop] korok dev: catch %u: actor %llx root %llx (found %d)\n", kor_dev.hash, (unsigned long long)a,
+            (unsigned long long)r, r ? LD8(r + 0x80) : -1);
+        return;
+    }
+    if (kor_dev.op == 3) {  // (dev, KOROKHIDE test: catching an invisible Korok by script is luck) as the finder's event
+        CoopKorok k = {0};
+        k.hashid = kor_dev.hash, k.kind = COOP_KOROK_APPEAR;
+        memcpy(k.pos, kor_dev.pos, sizeof k.pos);
+        char area[64];
+        k.area = local_area(area, sizeof area);
+        bool ok = coop_korok_ok(&k) && coop_net_send_event(COOP_EV_KOROK, &k, sizeof k);
+        LOG("[coop] korok dev: find of %u at %.1f %.1f %.1f sent: %s\n", k.hashid, k.pos[0], k.pos[1], k.pos[2], ok ? "yes" : "no");
+        return;
+    }
     int r = korok_make(c, kor_dev.hash, kor_dev.pos, kor_dev.op == 1);
     LOG("[coop] korok dev: %s %u -> %d (here now: %s)\n", kor_dev.op == 1 ? "links+make" : "make", kor_dev.hash, r,
         korok_actor_here(c, kor_dev.hash) ? "yes" : "no");
 }
 static void korok_cmd(int argc, char **argv, ControlReply *r) {
-    if (argc == 7 && (!strcmp(argv[2], "links") || !strcmp(argv[2], "make"))) {
-        kor_dev.op = !strcmp(argv[2], "links") ? 1 : 2;
+    if (argc == 7 && (!strcmp(argv[2], "links") || !strcmp(argv[2], "make") || !strcmp(argv[2], "found") || !strcmp(argv[2], "catch"))) {
+        kor_dev.op = !strcmp(argv[2], "links") ? 1 : !strcmp(argv[2], "make") ? 2 : !strcmp(argv[2], "found") ? 3 : 4;
         kor_dev.hash = (uint32_t)strtoul(argv[3], NULL, 10);
         for (int i = 0; i < 3; i++) kor_dev.pos[i] = strtof(argv[4 + i], NULL);
         kor_dev.pending = 1;
         control_field_int(r, "hash", (int64_t)kor_dev.hash);
         return;
     }
-    control_fail(r, "Usage: coop korok links|make <hash> <x> <y> <z>");
+    control_fail(r, "Usage: coop korok links|make|found|catch <hash> <x> <y> <z>");
 }

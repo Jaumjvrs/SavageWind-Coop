@@ -164,6 +164,7 @@ def find_anim_sets(layer_dir, game_gp_sarc, log=print, game_model_dir=None, extr
             return None
         gp_raw, gp, extra = built
     files = {}
+    enable_clips = False  # (FOREIGNSETS: another mod's sets left out, so the look's disabled clips come back)
     for a in extra:
         rel = f'Model/{a}.sbfres'
         p = os.path.join(layer_dir, 'Model', a + '.sbfres')
@@ -191,7 +192,58 @@ def find_anim_sets(layer_dir, game_gp_sarc, log=print, game_model_dir=None, extr
                     from_merged.append(a)
                     break
         if from_merged:
-            log(f'look animation sets: {", ".join(from_merged)} from SWMM\'s merged files')
+            log(f'look animation sets: {", ".join(from_merged)} from SWMM\'s merged files or another look\'s')
+        # (2026-12-09, FOREIGNSETS; user's split screen: stretched brown shapes on their own Linkle while sprinting)
+        # Those sets are another character mod's (Zelda's Ballad & More's Custom_Girly_*): SWMM's one merged AS list
+        # gave them to Linkle, and their clips pose bones her model uses otherwise. Without them she sprints cleanly
+        # (local/ns_sheet.png vs nu_sheet.png). So a set the look's own files do not have is left out of its AS list,
+        # and the AS files that differ from the game's go back to the game's (they are the other mod's, written for
+        # those sets); the look's own sets (Linkle_Extra_Animation: her talk clips) stay.
+        # SAVAGEWIND_COOP_FOREIGNSETS=0: kept, as on 2026-12-08.
+        if (from_merged and os.environ.get('SAVAGEWIND_COOP_FOREIGNSETS') != '0' and
+                os.environ.get('SAVAGEWIND_COOP_FOREIGNKEEPOWN') != '1'):
+            # (2026-12-09 tests, local/fs*_sheet.png) with only Linkle_Extra_Animation kept her glider still opened
+            # stretched while sprinting; with no extra set at all she sprints cleanly (ns_sheet.png). So such a look
+            # keeps none: the game's AS list (look_gp_patch keeps its cloth / physics). SAVAGEWIND_COOP_FOREIGNKEEPOWN=1:
+            # keep its own sets (the code below).
+            log(f'look animation sets: {", ".join(from_merged)} are another mod\'s (SWMM merged them into this '
+                f'look\'s list): no extra sets for this look, the game\'s AS list')
+            return None
+        if from_merged and os.environ.get('SAVAGEWIND_COOP_FOREIGNSETS') != '0':
+            enable_clips = True
+            al, _ = _addres_anims(gp)
+            objs = al.lists['AddReses'].objects
+            new = oead.aamp.ParameterObjectMap()
+            i = 0
+            for _k, o in list(objs.items()):
+                if 'Anim' in o.params and str(o.params['Anim'].v) in from_merged:
+                    continue
+                new[f'AddRes_{i}'] = o
+                i += 1
+            al.lists['AddReses'].objects = new
+            w = oead.SarcWriter.from_sarc(gp)
+            reverted = []
+            for f in gp.get_files():
+                if not f.name.startswith('Actor/AS/'):
+                    continue
+                gf = game_gp_sarc.get_file(f.name)
+                if gf is None:
+                    del w.files[f.name]
+                    reverted.append(f.name)
+                elif _unyaz(gf.data) != _unyaz(f.data):
+                    w.files[f.name] = bytes(gf.data)
+                    reverted.append(f.name)
+            w.files['Actor/ASList/Player.baslist'] = al.to_binary()
+            merged = bytes(w.write()[1])
+            gp = oead.Sarc(merged)
+            gp_raw = bytes(oead.yaz0.compress(merged)) if bytes(gp_raw[:4]) == b'Yaz0' else merged
+            for a in from_merged:
+                files.pop(a, None)
+            extra = [a for a in extra if a not in from_merged]
+            log(f'look animation sets: {", ".join(from_merged)} are another mod\'s: left out of this look\'s AS list '
+                f'({len(reverted)} AS file(s) back to the game\'s: {", ".join(n[9:-4] for n in reverted)})')
+            if not extra:
+                return None
     # (2026-12-08, discussion 15: Zelda's Ballad's "Replacement Animations" list the game's own female NPC set
     # UMii_Common_Body_W_Animation; the mod ships no copy) a set the game itself has is there for everyone: nothing to
     # serve. It counted as missing, so the partner's figure of her kept Link's animations.
@@ -208,7 +260,8 @@ def find_anim_sets(layer_dir, game_gp_sarc, log=print, game_model_dir=None, extr
     rstb = read_rstb(os.path.join(layer_dir, *RSTB_REL.split('/'))) or bnp_rstb(layer_dir)
     log(f'look animation sets: {len(extra)} extra set(s) kept ({", ".join(extra)}), the mod\'s GameROMPlayer in '
         f'{gp_pack}, {"its own size table" if rstb else "no size table in the mod: estimated sizes"}')
-    return {'gp': gp_raw, 'pack': gp_pack, 'names': extra, 'files': files, 'rstb': rstb, 'gp_sarc': gp}
+    return {'gp': gp_raw, 'pack': gp_pack, 'names': extra, 'files': files, 'rstb': rstb, 'gp_sarc': gp,
+            'enable_clips': enable_clips}
 
 
 def bnp_logs_dir(layer_dir):

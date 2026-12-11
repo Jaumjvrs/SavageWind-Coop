@@ -86,6 +86,10 @@ static const struct { uint64_t addr; uint32_t word; } expect[] = {
     {0x70014a0040ull, 0xb940b808},   // (A_CURRENT_AS) ldr w8, [x0, #0xb8]
     {0x700056b6d0ull, 0xa9bf7bfd},   // (A_ACTOR_TYPE) stp x29, x30, [sp, #-0x10]!
     {0x700128d5b8ull, 0xd10103ff},   // (A_BYML_GET_U32) sub sp, sp, #0x40
+    {0x70010a70dcull, 0xd100c3ff},   // (A_MO_NAME, trees.inc) sub sp, sp, #0x30
+    {0x70015417fcull, 0xa9be7bfd},   // (A_MO_INST_HIDE, trees.inc) stp x29, x30, [sp, #-0x20]!
+    {0x700154194cull, 0xa9be7bfd},   // (A_MO_INST_SHOW, trees.inc) stp x29, x30, [sp, #-0x20]!
+    {0x7001541844ull, 0xd100c3ff},   // (A_MO_LOD_SET, trees.inc) sub sp, sp, #0x30
 };
 
 enum { COOP_IDLE, COOP_QUEUED, COOP_DONE, COOP_FAILED };
@@ -376,10 +380,20 @@ static bool spawn_hold_demo_event(const char *nm) {
 static bool spawn_hold_tower_event(const char *nm) {
     return nm && (!strncmp(nm, "Demo025_", 8) || !strncmp(nm, "Demo004_", 8));
 }
+// (2026-12-10 RELOADHOLD, GitHub #31 logs) A load the host started closes our world only 3-4 s after it is asked for (the
+// fade), and the loading screen the hold waited for comes after that. The host was back first: its avatar was created
+// again in our dying world, and the actor jobs then called into a freed object ("no function at 746f6f52" = "Root").
+// So the hold starts with the request (reload.inc's guard). SAVAGEWIND_COOP_RELOADHOLD=0: off.
+static bool reload_guard(void);  // (coop/reload.inc)
+static bool reload_hold(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RELOADHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_RELOADHOLD"), "0"));
+    return on && reload_guard();
+}
 // Once per frame, before anything creates actors (rt_coop_game_frame).
 static void spawn_hold_frame(uint64_t now) {
     if (!spawn_hold_on()) return;
-    bool ev = framepace_in_event(), load = framepace_loading_ui();
+    bool ev = framepace_in_event(), load = framepace_loading_ui() || reload_hold();
     const char *nm = ev ? framepace_event_name() : "";
     bool th = towerhold_on();
     if (ev && (!shold.in_event || (nm[0] && strncmp(nm, shold.event, sizeof shold.event - 1)))) {
@@ -600,6 +614,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/aim.inc"  // (2026-11-14) the avatar's upper body follows the other player's aim
 #include "coop/cyclefx.inc"  // (2026-11-20) the partner's Master Cycle puppet: wheels roll, handlebar steers
 #include "coop/ragdoll.inc"  // (2026-11-15, protocol 48) the avatar takes the other player's ragdoll pose
+#include "coop/enemyrag.inc"  // (ENEMYRAG, #104) a dying enemy's ragdoll pose copied to the following copies
 #include "coop/grip.inc"  // (2026-11-21) the avatar's wrist turned so a held two-handed weapon sits in the hand
 
 #include "coop/world.inc"  // time of day; shared chests, items, progress and quest flags
@@ -779,6 +794,7 @@ void rt_coop_game_frame(void) {
             if (look_report) look_report = 0, look_log(&rs, have);
         }
         enemies_frame(gc);
+        erag_frame(gc);  // (ENEMYRAG, after enemies_frame: this frame's follow moves) dying enemies' ragdoll poses
         enemyloot_frame(gc);  // (after enemies_frame: this frame's roles and lives; before drops_frame)
         gone_frame(gc);       // (106) placed enemies killed / breakables broken: their game flag sent
         enemyweapon_frame(gc);  // (107) what each enemy holds, sent / given to the copies
@@ -817,7 +833,6 @@ void rt_coop_game_frame(void) {
         bullet_frame(gc);  // (113, BULLETTIME, issue #43)
         party_frame(gc);  // (114, PARTYHUD, issue #42)
         korok_dev_frame(gc);
-        bodyfind_frame();
         hostsave_frame(gc);  // (118, HOSTSAVE; also the `coop sv` dev probe)
         gyro_frame(gc);  // (before objects_frame: it asks gyro_partner_tilting)
         objects_frame(gc);
@@ -885,6 +900,10 @@ void rt_coop_game_frame(void) {
             }
         }
         memcpy(watch.prev, (void *)(uintptr_t)watch.addr, watch.len);
+    }
+    if (erag_skel_dev || erag_watch.actor) {  // (ENEMYRAG dev `coop skel` / `coop ragwatch`: also with co-op off)
+        Cpu *c = kernel_current_cpu();
+        if (c && code_matches()) erag_dev(c), bodyfind_frame();  // (bodyfind: also without co-op, ENEMYRAG RE)
     }
     if (as_dev_actor) {
         uint64_t a = as_dev_actor;

@@ -82,6 +82,24 @@ static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
     return ok;
 }
 
+// (PLATEAUKING, 2026-12-10, GitHub #82 / #107) The old man's next scenes wait for Dungeon_Clear_1 and Dungeon_Clear_4
+// (the LinkTags outside the plateau shrines that place Npc_King_Parasail004 / 005). Only a blessing scene sets them, and
+// only when ITS +1 makes the counter exactly 1 or 4. When the partner's shrine is the first or the fourth, our counter
+// is raised above without a scene, so the flag stayed off and the quest stopped for us. Once the counter is there, set
+// them too: the old man then waits outside the next plateau shrine we walk by. In order: the fourth only after his
+// first scene, and neither before the quest began. SAVAGEWIND_COOP_PLATEAUKING=0: off.
+static void shrine_king_flags(Cpu *c, int32_t count) {
+    static int on_c = -1;
+    if (count < 1 || !env_on("SAVAGEWIND_COOP_PLATEAUKING", &on_c) || gdt_get_bool("FindDungeon_Ready") != 1) return;
+    const char *flag = gdt_get_bool("Dungeon_Clear_1") == 0 ? "Dungeon_Clear_1"
+                     : count >= 4 && gdt_get_bool("FindDungeon_1stClear") == 1 && gdt_get_bool("Dungeon_Clear_4") == 0
+                         ? "Dungeon_Clear_4" : NULL;
+    if (!flag) return;
+    bool ok = gdt_set_bool(c, flag, true);
+    LOG("[coop] shrine count: %d shrines cleared but %s was off (a partner's shrine): set (%s)\n", count, flag,
+        ok ? "ok" : "failed");
+}
+
 // (#72, 2026-12-05) The old man on the plateau decides "how many shrines are done" by the saved s32
 // DungeonClearCounter (event flow Npc_King_Vagrant006: >= 1 / 2 / 3 branches), not by the Clear_DungeonNNN flags. Only
 // the monk's blessing scene (Demo033_0) adds 1 to it. A shrine shared by a partner (flag set, we were not inside)
@@ -117,7 +135,11 @@ static void shrine_count_frame(Cpu *c) {
             if (crcs[k] == crc) { cleared++; break; }
     }
     int32_t have = 0;
-    if (!gdt_get_s32("DungeonClearCounter", &have) || have >= cleared) return;
+    if (!gdt_get_s32("DungeonClearCounter", &have)) return;
+    if (have >= cleared) {
+        shrine_king_flags(c, have);
+        return;
+    }
     bool ok = gdt_set_s32(c, "DungeonClearCounter", cleared);  // (the store shows it from the next frame)
     LOG("[coop] shrine count: %d shrines cleared but the shrine counter was %d (a partner's shrine): set to %d (%s)\n",
         cleared, have, cleared, ok ? "ok" : "failed");

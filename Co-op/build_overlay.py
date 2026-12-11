@@ -52,7 +52,7 @@ def progress(pct, text=''):
 # (the portable Python in py\ has a ._pth file: the script's own folder is not on the path there, 2026-11-17)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from astree_tables import write_tables
-from look_clips import GP_REL, anim_set_sizes, apply_deepmerge_sarc, bnp_deepmerge, enable_disabled_clips, find_anim_sets
+from look_clips import GP_REL, anim_set_sizes, apply_deepmerge_sarc, bnp_deepmerge, enable_disabled_clips, find_anim_sets, _addres_anims
 
 GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-20) Each avatar / puppet actor's own heap (ActorInfo instSize) x HEAP_SCALE. With 3 players the second
@@ -61,7 +61,7 @@ GAME = r'C:\Savage Wind\extracted\romfs'
 # (2026-11-21) x2 still crashed the same way 3 times in the 11-20 evening play (avatar/armor/horse puppet created right
 # after a shrine load: AS node allocation from the actor's heap returned null): x3, and the horse puppets get it too.
 HEAP_SCALE = float(os.environ.get('COOP_HEAP_SCALE', '3'))
-OVERLAY_VERSION = '2026-12-09-fallbacksafe'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
+OVERLAY_VERSION = '2026-12-10-noshield'  # written to coop_overlay_version.txt; play_coop.ps1 expects the same text
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'overlay')
 
 
@@ -190,6 +190,60 @@ def eat_face_files():
             return {}
         k = int(root.objects['Children'].params[f'Child{i}'].v)
         els['Element0'] = oead.aamp.ParameterIO.from_binary(raw).lists['Elements'].lists[f'Element{k}']
+        out[name] = pio.to_binary()
+    return out
+
+
+def noshield_draw_files(src, files=None):
+    """(NOSHIELD, 2026-12-10, #105) {AS name: .bas bytes}: the player's draw / sheathe for an upper body without a shield.
+    The one-handed sword clips also move the left arm to the back for the shield; on a Link without one the game keeps
+    that arm in his idle (measured, probe_arm). Here every standing sword clip becomes a BoneBlender as the game's own
+    (Player_DemoWait): the sword clip, and the idle on the mask ArmL. files: the figure's own copies (figure_as_files)."""
+    def tree(fn):
+        return oead.aamp.ParameterIO.from_binary(files[fn][1]) if files and fn in files else aamp(src, f'Actor/AS/{fn}.bas')
+    def clip(e):
+        prm = e.objects['Parameters'].params
+        return str(prm['FileName'].v) if 'FileName' in prm else ''
+    def arm_l_blend():
+        for _, e in aamp(src, 'Actor/AS/Player_DemoWait.bas').lists['Elements'].lists.items():
+            if int(e.objects['Parameters'].params['TypeIndex'].v) != 5 or 'Extend' not in e.lists:
+                continue
+            for _, l in e.lists['Extend'].lists.items():
+                for _, o in l.objects.items():
+                    if any(isinstance(v.v, oead.FixedSafeString32) and str(v.v) == 'ArmL' for _, v in o.params.items()):
+                        return e
+        return None
+    out = {}
+    for name, fn, want in (('CoopEquipOnNS', 'Player_WeaponEquipOn', 'Equip_Sword_On_Natural'),
+                           ('CoopEquipOffNS', 'Player_WeaponEquipOff', 'Equip_Sword_Off_Natural')):
+        try:
+            pio = tree(fn)
+        except (AttributeError, RuntimeError):  # (a mod's partial pack)
+            return {}
+        els = pio.lists['Elements'].lists
+        keys = [str(k.hash) for k, _ in els.items()]
+        again = tree(fn)
+        leaves = {str(k.hash): e for k, e in again.lists['Elements'].lists.items()}
+        n = len(keys)
+        for k in keys:
+            if clip(leaves[k]) != want:
+                continue
+            try:
+                blend = arm_l_blend()
+            except (AttributeError, RuntimeError):
+                blend = None
+            if blend is None or src.get_file('Actor/AS/Player_SquatBowWait.bas') is None:
+                return {}
+            idle = aamp(src, 'Actor/AS/Player_SquatBowWait.bas').lists['Elements'].lists['Element0']
+            setp(idle.objects['Parameters'], 'FileName', 'Nml_Wait')
+            setp(blend.objects['Children'], 'Child0', n)
+            setp(blend.objects['Children'], 'Child1', n + 1)
+            els[f'Element{n}'] = leaves[k]  # (from a second copy: adding to els moves its own entries)
+            els[f'Element{n + 1}'] = idle
+            els[oead.aamp.Name(int(k))] = blend
+            n += 2
+        if n == len(keys):
+            return {}  # (a mod's draw without the game's clips: the runtime keeps the plain one)
         out[name] = pio.to_binary()
     return out
 
@@ -356,6 +410,11 @@ def make_pack(stole, player, name, link_model, player_as, profile=None, model_us
             if not slim:
                 w.files[f'Actor/AS/Player_{as_name}.bas'] = data
             rows.append((as_name, f'Player_{as_name}'))
+        for as_name, data in noshield_draw_files(as_src, own_as).items():  # (NOSHIELD, astree.inc)
+            fn = (f'Coop{as_tag}_' if own_as else 'Player_') + as_name
+            if not slim:
+                w.files[f'Actor/AS/{fn}.bas'] = data
+            rows.append((as_name, fn))
         if slim and ARM_WAIT:
             # (2026-11-18, guard-down: "the head comes off") Player_Wait.bas plays the transition
             # Nml_LockonBattleToWait after WaitAttention / CutS1 only when a bone test (Skl_Root,Z / Toe_R,Z) says so.
@@ -626,6 +685,93 @@ def figure_as_files(player, is_mod_look, look):
 HORSE_CLOTH = '--no-horse-cloth' not in sys.argv  # (off switch: puppets without swaying hair/reins)
 
 
+# (2026-12-10, HAIRMERGED, GitHub #104 bug 6: "the partner's hair comes loose from the head" when exhausted) A look
+# from SWMM's packed copy (zelda's Ballad in SWMM 0.2.x zips) loses its packed non-model files when the launcher converts
+# it (`.coop_swmm_packed.txt` lists them); later builds get only --swmm-merged-sets, and a look under another character
+# mod never takes merged files (TOPONLY). Its hair puppet then fell back to the GAME's hair cloth (Link's 11 strands on
+# Hair_A..J): Zelda's model has none of those bones, so her hair (Hair_1_C..5_C) stayed in its rest pose, sticking out
+# when she bent over. Now the hair actor's files the look packed are taken from SWMM's merged copy of the hair pack, file
+# by file: its ActorLink and the physics / cloth / support bones it names (Zelda: Npc_Zelda_Miko), or only the cloth
+# file it changed (Linkle: Armor_Default_Head.hkcl). A merged file is the top mod's: when two looks change the same hair
+# file, the lower look gets the higher one's (logged). SAVAGEWIND_COOP_HAIRMERGED=0: off.
+SWMM_MERGED_ANY = None
+
+
+def _hair_from_merged(real, game_raw):
+    """The look's packed hair-actor files out of SWMM's merged pack, laid over the game's pack (raw SARC), or None."""
+    if not SWMM_MERGED_ANY or not LOOK_SRC_DIRS:
+        return None
+    packed = set()
+    for d in LOOK_SRC_DIRS:
+        packed |= SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(d)), (set(),))[0]
+        try:
+            with open(os.path.join(d, SWMM_PACKED_LIST), encoding='utf-8') as fh:
+                packed |= {ln.strip() for ln in fh.read().splitlines()[1:] if ln.strip()}
+        except OSError:
+            pass
+    if not packed:
+        return None
+    mp = os.path.join(SWMM_MERGED_ANY, 'Actor', 'Pack', f'{real}.sbactorpack')
+    if not os.path.isfile(mp):
+        return None
+    try:
+        ms = oead.Sarc(unyaz(open(mp, 'rb').read()))
+        gs = oead.Sarc(unyaz(game_raw))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    inner = {f.name for f in ms.get_files()}
+    take = set()
+    link = f'Actor/ActorLink/{real}.bxml'
+    if (f'Actor/Pack/{real}.bactorpack' in packed or link in packed) and link in inner:
+        take.add(link)
+        try:
+            pu = str(oead.aamp.ParameterIO.from_binary(bytes(ms.get_file(link).data))
+                     .objects['LinkTarget'].params['PhysicsUser'].v)
+        except (KeyError, RuntimeError, ValueError):
+            pu = ''
+        if pu and pu != 'Dummy':
+            take |= {n for n in inner if n == f'Actor/Physics/{pu}.bphysics' or
+                     (n.startswith(('Physics/Cloth/', 'Physics/SupportBone/')) and f'/{pu}/' in n)}
+    for r in packed:  # (inner files packed on their own: Linkle's Physics/Cloth/Armor_Default/Armor_Default_Head.hkcl)
+        if r in inner and r.startswith(('Physics/Cloth/', 'Actor/Physics/', 'Physics/SupportBone/')):
+            take.add(r)
+    if not take:
+        return None
+    w = oead.SarcWriter.from_sarc(gs)
+    for n in sorted(take):
+        w.files[n] = bytes(ms.get_file(n).data)
+    print(f'look hair from SWMM\'s merged overlay ({real}): ' + ', '.join(sorted(take)))
+    return bytes(w.write()[1])
+
+
+def swmm_hair_to_looks(look_specs):
+    """(HAIRMERGED) The local player's own hair too: a normally installed look ships its Armor_Default_Head pack in its
+    look folder (coop_lookN/Actor/Pack), so its player's hair sways with the look's cloth; a SWMM-packed look under
+    another character mod never got it (in co-op her own hair was rigid, unlike solo). Its derived hair pack (the
+    game's, with the look's own hair files from SWMM's merged pack) goes into the look's folder like a top look's."""
+    global LOOK_SRC_DIRS
+    if not SWMM_MERGED_ANY or os.environ.get('SAVAGEWIND_COOP_HAIRMERGED') == '0':
+        return
+    real = HAIR_ACTOR[len('Dm_CoopA_'):]
+    keep = LOOK_SRC_DIRS
+    try:
+        for name, d, _s in look_specs:
+            dst = os.path.join(d, 'Actor', 'Pack', f'{real}.sbactorpack')
+            if not os.path.isdir(d) or os.path.isfile(dst):
+                continue
+            LOOK_SRC_DIRS = [d]
+            game_raw = open(os.path.join(GAME, 'Actor', 'Pack', f'{real}.sbactorpack'), 'rb').read()
+            raw = _hair_from_merged(real, game_raw)
+            if raw is None:
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, 'wb') as fh:
+                fh.write(bytes(oead.yaz0.compress(raw)))
+            print(f'mods: look {name}: its own hair actor ({real}) from SWMM\'s merged overlay, for its player too')
+    finally:
+        LOOK_SRC_DIRS = keep
+
+
 def look_hair_pack(real):
     """(2026-12-04, issue #30) The look's own hair actor pack (Armor_Default_Head) laid over the game's pack, plus any
     BNP deepmerge patches or loose Actor/Physics / Physics/Cloth overrides. Returns (oead.Sarc, is_custom)."""
@@ -655,6 +801,8 @@ def look_hair_pack(real):
                         pass
                 if mod_raw is not None:
                     break
+        if mod_raw is None and os.environ.get('SAVAGEWIND_COOP_HAIRMERGED') != '0':
+            mod_raw = _hair_from_merged(real, game_raw)
         if mod_raw is not None:
             try:
                 pack_raw = _merge_sarc(game_raw, mod_raw)
@@ -912,6 +1060,13 @@ def avatar_physics():
             for k in ('material', 'sub_material'):
                 if oead.aamp.Name(k) in shape.params:
                     setp(shape, oead.aamp.Name(k), 'Undefined')
+    # (2026-12-09, GitHub #104 bug 1: "walking close to a wall you hear a stone block scraping against it; also on
+    # slopes") The capsule still slid along walls and rising ground (it is moved, not pushed back), and a sliding
+    # contact plays the scrape. It only has to block the other Link: no_hit_ground / no_hit_water (RigidBodyParam)
+    # leave terrain and water out of its contacts. SAVAGEWIND_COOP_BODYGROUNDHIT=1 at build time: as before.
+    if os.environ.get('SAVAGEWIND_COOP_BODYGROUNDHIT') != '1':
+        setp(body, oead.aamp.Name(2477464947), True)  # no_hit_ground
+        setp(body, oead.aamp.Name(3245667251), True)  # no_hit_water
     return pio.to_binary()
 
 
@@ -1198,13 +1353,31 @@ def look_gp_patch(layer_dir, name):
             continue
         w = oead.SarcWriter.from_sarc(game_gp)
         files = {}
+        # (2026-12-09, GPNOSETS) this patch is only used when the look's animation sets were not kept (find_anim_sets
+        # returned None: a set nobody serves). Then the mod's AS list and AS files must not come along either: an AS
+        # list naming a missing set kept the game on the loading screen for ever (user, Linkle with Custom_Girly_*).
+        # Off: SAVAGEWIND_COOP_GPNOSETS=0.
+        no_as = False
+        if os.environ.get('SAVAGEWIND_COOP_GPNOSETS') != '0':
+            try:
+                game_sets = set(_addres_anims(game_gp)[1])
+                no_as = any(a not in game_sets for a in _addres_anims(mod_gp)[1])
+            except Exception:  # (an AS list oead can't read: leave the AS files out too)
+                no_as = mod_gp.get_file('Actor/ASList/Player.baslist') is not None
+        dropped = []
         for mf in mod_gp.get_files():
             gf = game_gp.get_file(mf.name)
             md = bytes(mf.data)
             if gf is not None and unyaz(gf.data) == unyaz(md):
                 continue
+            if no_as and (mf.name.startswith('Actor/AS/') or mf.name.startswith('Actor/ASList/')):
+                dropped.append(mf.name)
+                continue
             w.files[mf.name] = md
             files[mf.name] = (len(unyaz(md)), len(unyaz(gf.data)) if gf is not None else 0)
+        if dropped:
+            print(f'look {name}: {len(dropped)} AS file(s) of its GameROMPlayer left out (its animation sets were not '
+                  f'kept): {", ".join(sorted(dropped))}')
         if not files:
             return None
         merged = bytes(w.write()[1])
@@ -1351,6 +1524,21 @@ def swmm_convert_look_dir(d, option=False):
         if not model:
             others.add(rel)
         data = None
+        # (2026-12-10, VOICEPACKED, #93's family) the look's own voice bank (Sound/Resource/PlayerVoice.bars, a plain
+        # UKMM binary like a model) was removed with the other packed files: a look under another character mod (Zelda's
+        # Ballad under Linkle) got no voice from SWMM's merged overlay either (TOPONLY) and spoke with Link's voice.
+        # Decoded and kept in place now. SAVAGEWIND_COOP_VOICEPACKED=0: off.
+        if rel in LOOK_SOUNDS and os.environ.get('SAVAGEWIND_COOP_VOICEPACKED') != '0':
+            try:
+                vb = ukmm_binary(dec.decompress(open(p, 'rb').read(), max_output_size=256 << 20))
+            except Exception as e:
+                vb = None
+                print(f'mods: WARNING: {rel}: {e}')
+            if vb is not None and vb[:4] == b'BARS':
+                with open(p, 'wb') as fh:
+                    fh.write(vb)
+                print(f'mods: its own voice bank ({rel}, {len(vb)} bytes) read from its SWMM package')
+                continue
         if model:
             try:
                 data = ukmm_binary(dec.decompress(open(p, 'rb').read()))
@@ -1382,8 +1570,17 @@ def swmm_convert_look_dir(d, option=False):
                 rel = 'Model/' + os.path.relpath(os.path.join(root, f), os.path.join(d, 'Model')).replace('\\', '/')
                 if rel in inside:
                     moved.append((rel, os.path.join(root, f)))
+        # (VOICEPACKED) its decoded voice bank too: the game reads the player's voice from Pack/TitleBG.pack (the loose
+        # copy stays: the partner's voice player reads it)
+        kept = []
+        for rel in LOOK_SOUNDS:
+            vp = os.path.join(d, *rel.split('/'))
+            if moved and rel in inside and os.path.isfile(vp) and os.environ.get('SAVAGEWIND_COOP_VOICEPACKED') != '0':
+                kept.append((rel, vp))
         if moved:
             w = oead.SarcWriter.from_sarc(gs)
+            for rel, p in kept:
+                w.files[rel] = open(p, 'rb').read()
             for rel, p in moved:
                 w.files[rel] = open(p, 'rb').read()
                 os.remove(p)
@@ -1987,6 +2184,13 @@ def unlink_mods(out):
     return n
 
 
+def keep_disabled_clips():
+    """(FOREIGNSETS, 2026-12-09) a look whose own animation sets carry its '___'-disabled clips keeps them disabled; when
+    another mod's sets were left out (look_clips: 'enable_clips'), nothing carries them (her sprint clip was gone and
+    the glider opened while sprinting): they get their names back as for a look with no sets."""
+    return bool(ANIM_SETS) and not ANIM_SETS.get('enable_clips')
+
+
 def anim_copy(src, dst, new_name, keep_disabled=False):
     """Write a copy of Player_Animation.sbfres with its inner FRES name renamed (same length: PlayerVAnimation /
     PlayerMAnimation, 16 bytes) and all dictionaries rebuilt so vanilla and mod-look partner figures never collide."""
@@ -2296,6 +2500,7 @@ def _tex_names_from(src):
 
 MODS_MANIFEST = 'savagewind-mods.txt'  # (the game's list of the mods in an overlay; runtime/mods.c logs it)
 LAYER_EXCLUDE = {}  # (2026-12-04, #44) layer dir -> relative paths link_mods leaves out of that layer
+LAYER_EXCLUDE_LOW = {}  # (LOOKLEAK) layer dir -> the same for a packed character mod's files, in lower case
 # (#98, 2026-12-09, FALLBACKSAFE) with a character look, a --world-fallback layer (SWMM's merged overlay, or a packed
 # world mod's files taken from it) never brings the shared boot/title packs or player files: SWMM's merged copies of
 # those hold the character mods' changes too (Zelda's Ballad's Pack/Title.pack closed the plain-Link player's game on
@@ -2323,6 +2528,38 @@ def tree_rels(d):
     return rels
 
 
+def look_packed_rels(d):
+    """(LOOKLEAK, 2026-12-10, GitHub #104 "Zelda's tutorial voice is gone, also for the player who is Link") The game
+    files a SWMM-packed character mod changed, in lower case. Its package only holds packed names (and the converted
+    folder only its models), so the whole merged overlay, taken for another mod without a usable package (Better Link
+    House), still brought the character mod's cutscenes, voices and icons in, for every player. SWMM's manifest lists
+    the files; without one, the packed names. SAVAGEWIND_COOP_LOOKLEAK=0: off."""
+    rels = set()
+    if os.environ.get('SAVAGEWIND_COOP_LOOKLEAK') == '0':
+        return rels
+    for man in (os.path.join(os.path.dirname(d.rstrip('/\\')), 'swmm-manifest.yml'), os.path.join(d, 'manifest.yml')):
+        try:
+            with open(man, encoding='utf-8-sig', errors='replace') as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        pre = ''
+        for ln in lines:
+            t = ln.strip()
+            if t.startswith('- '):
+                r = t[2:].strip().strip('"\'').replace('\\', '/').lower()
+                rels.update((pre + r, 'aoc/0010/' + r) if pre else (r,))
+            elif t.endswith(':'):
+                pre = 'aoc/' if t == 'aoc:' else ''
+    for r in SWMM_PACKED_OTHERS.get(os.path.normcase(os.path.abspath(d)), (set(),))[0]:
+        r = re.sub(r'\.zst?$', '', r.lower())
+        stem, ext = os.path.splitext(r)
+        rels.update((r, stem + '.s' + ext[1:]))
+        if r.startswith('eventflow/'):
+            rels.add('event/' + os.path.basename(stem) + '.sbeventpack')
+    return rels
+
+
 def write_mods_manifest(out, names):
     """(2026-12-04, #44) savagewind-mods.txt in the overlay: one mod per line, highest priority first. Removed first so
     a hard link left by an older build (a mod's own copy) is never written through."""
@@ -2346,6 +2583,7 @@ def link_mods(layers, out):
     todo, kept, seen_rel = [], 0, set()
     for layer_dir, skip_top, _label in layers:
         excl = LAYER_EXCLUDE.get(layer_dir, ())
+        excl_low = LAYER_EXCLUDE_LOW.get(layer_dir, ())
         for root, dirs, files in os.walk(layer_dir):
             dirs[:] = [d for d in sorted(dirs) if not d.startswith('.')]
             at_top = (root == layer_dir)
@@ -2358,7 +2596,7 @@ def link_mods(layers, out):
                 rel = os.path.relpath(src, layer_dir).replace(os.sep, '/')
                 if rel.startswith('coop_') or rel == MOD_LIST or rel == MODS_MANIFEST:
                     continue
-                if rel in excl:
+                if rel in excl or rel.lower() in excl_low:
                     continue
                 exre = LAYER_EXCLUDE_RE.get(layer_dir)
                 if exre and exre[0].match(rel):
@@ -2501,7 +2739,7 @@ def link_mods(layers, out):
                     if f.name in KEEP_GAME_PACK_FILES:
                         continue  # (an older game's XLink2 tables: the game's own are what boots)
                     w.files[f.name] = (enable_disabled_clips(f.data) if f.name == 'Model/Player_Animation.sbfres'
-                                       and f'{LINK_DIR}/' in dst.replace(os.sep, '/') and not ANIM_SETS
+                                       and f'{LINK_DIR}/' in dst.replace(os.sep, '/') and not keep_disabled_clips()
                                        else bytes(f.data))
                 if ANIM_SETS and src[2] == ANIM_SETS['pack']:  # (za2) the look's own GameROMPlayer (extra sets)
                     if f'{LINK_DIR}/' in dst.replace(os.sep, '/'):
@@ -2544,7 +2782,7 @@ def link_mods(layers, out):
                 copied += 1
                 continue
             if src[0] == 'anim':  # ('anim', raw_bytes, new_name): per-look Player_Animation copy
-                if not anim_copy(src[1], dst, src[2], keep_disabled=bool(ANIM_SETS) and src[2] != 'PlayerVAnimation'):
+                if not anim_copy(src[1], dst, src[2], keep_disabled=keep_disabled_clips() and src[2] != 'PlayerVAnimation'):
                     print(f'warning: {rel}: inner animation name not renamed')
                 copied += 1
                 continue
@@ -2592,7 +2830,7 @@ def link_mods(layers, out):
         if rel == f'{LINK_DIR}/Model/Player_Animation.sbfres' and not isinstance(src, tuple):  # (a loose look animation)
             with open(dst, 'wb') as f:
                 raw = open(src, 'rb').read()
-                f.write(raw if ANIM_SETS else enable_disabled_clips(raw))
+                f.write(raw if keep_disabled_clips() else enable_disabled_clips(raw))
             copied += 1
             continue
         try:
@@ -3219,9 +3457,12 @@ def main():
     ap.add_argument('--mod-name', action='append', default=[], metavar='TEXT')
     # (2026-12-08) SWMM's merged overlay, read for a SWMM-packed character mod's voice / animation lists / armor packs
     ap.add_argument('--swmm-merged', default='', metavar='DIR')
+    ap.add_argument('--swmm-merged-sets', default='', metavar='DIR')  # (SETSMERGEDFIRST) only for look animation sets
     args = ap.parse_args()
     global LOOKS_ONLY, _MOD_SPAN, SWMM_MERGED
     SWMM_MERGED = args.swmm_merged or None
+    global SWMM_MERGED_ANY
+    SWMM_MERGED_ANY = args.swmm_merged or args.swmm_merged_sets or None
     # (2026-12-01) ANY mod layer is classified: a layer with a character look gives looks only (its UI/Voice/Event must
     # never enter the overlay: c0000005 at Pack/Bootup_Graphics.pack at boot), so no launcher path can skip it.
     split_mods = bool(args.look) or args.split_mods or bool(args.mods) or bool(args.mods_root) or bool(args.world_mod)
@@ -3271,6 +3512,7 @@ def main():
             print(f'mods: look {name}: {conv} model(s) read from its SWMM package, {removed} other SWMM-packed file(s) '
                   f'not used (a look uses only its look files)' + (f', {failed} model(s) could NOT be read' if failed else ''))
     swmm_looks_from_merged(look_specs, look_opts)  # (its voice / animation lists / armor packs, with its options')
+    swmm_hair_to_looks(look_specs)  # (HAIRMERGED: its own hair actor, also under another character mod)
     if look_opts and not mods_off:
         for n, d, _s in look_specs:
             if n in look_opts:
@@ -3296,15 +3538,21 @@ def main():
         for ds in look_opts.values():
             for d in ds:
                 look_rels |= tree_rels(d)
+        look_low = set()
+        for d in [d for _n, d, _s in look_specs] + [d for ds in look_opts.values() for d in ds]:
+            look_low |= look_packed_rels(d)
         for fdir in args.world_fallback:
             if os.path.isdir(fdir) and os.path.normcase(os.path.abspath(fdir)) not in seen_dirs:
                 seen_dirs.add(os.path.normcase(os.path.abspath(fdir)))
                 LAYER_EXCLUDE[fdir] = look_rels
+                if not os.path.basename(fdir.rstrip('/\\')).endswith('-merged'):  # (not a world mod's own files)
+                    LAYER_EXCLUDE_LOW[fdir] = look_low
                 if look_specs and os.environ.get('SAVAGEWIND_COOP_FALLBACKSAFE') != '0':
                     LAYER_EXCLUDE_RE[fdir] = (FALLBACK_SHARED, [])
                 MOD_LAYERS.append((fdir, True, 'SWMM merged (mods without a package)'))
                 print(f'mods: SWMM merged overlay {fdir} added last for the mods without a package '
-                      f'({len(look_rels)} files of the character looks left out of it)')
+                      f'({len(look_rels)} files of the character looks left out of it, and {len(look_low)} they change '
+                      f'in SWMM\'s packages)')
     if not look_specs:  # (no character look: the mods are world mods, applied in full unless --looks-only was asked)
         LOOKS_ONLY = args.looks_only or os.environ.get('SAVAGEWIND_COOP_LOOKSONLY') == '1'
     if os.path.isdir(OUT):
@@ -3334,9 +3582,18 @@ def main():
                 continue
             k = len(LOOK_PROFILES) + 1
             # (za2) the look's own extra animation sets (Zelda's Custom_Girly_Animations*), when it has some
+            # (2026-12-09, SETSFROMLOOKS) SWMM merges every mod's AS list into one GameROMPlayer, so Linkle's names
+            # Zelda's Ballad & More's Custom_Girly_Animations*. Those files sit in the other look's own folder; SWMM's
+            # merged overlay was only passed for a packed look, so with all three mods packaged they were found nowhere.
+            # Off: SAVAGEWIND_COOP_SETSFROMLOOKS=0.
+            # (SETSMERGEDFIRST) SWMM's merged copy first: the other mod's own copy differs (the user's Zelda's Ballad &
+            # More Custom_Girly_Animations_R: stretched spikes on Linkle running / holding the bow; SWMM's: fine)
+            set_dirs = [os.path.join(m, 'Model') for m in (SWMM_MERGED, args.swmm_merged_sets) if m]
+            if os.environ.get('SAVAGEWIND_COOP_SETSFROMLOOKS') != '0':
+                set_dirs += [os.path.join(od, 'Model') for _on, od, _os in look_specs if od != d]
             sets = find_anim_sets(d, game_player_pack(), log=lambda t, n=name: print(f'look {n}: {t}'),
                                    game_model_dir=os.path.join(GAME, 'Model'),
-                                   extra_model_dirs=[os.path.join(SWMM_MERGED, 'Model')] if SWMM_MERGED else None)
+                                   extra_model_dirs=set_dirs or None)
             if sets is not None and not any(pk == sets['pack'] for pk in PACK_LOOKS):
                 print(f'look {name}: its animation sets are in {sets["pack"]}, which holds no other look file; not kept')
                 sets = None
@@ -3553,6 +3810,20 @@ def main():
     # every item that can be held in the hands from the inventory (apples, materials, insects, fish...): runtime/coop/
     # avatar.inc shows the partner's held items on the avatar (Dm_CoopW_<actor name>).
     variants.append(('Dm_CoopW_Slate', ('Item_Conductor', 'Item_Conductor'), False, 'model', 'NPC', 'CoopW_Slate'))
+    # (QUIVER, 2026-12-09, GitHub #105: the partner's quiver was never shown) the quiver the game puts on Link's back
+    # with any bow (actor Weapon_Quiver_001): runtime/coop/avatar.inc shows it on the avatar while the partner has a bow.
+    qa = byname.get('Weapon_Quiver_001')
+    if qa is not None and str(qa.get('bfres', '')) and str(qa.get('mainModel', '')):
+        variants.append(('Dm_CoopW_Quiver_001', (str(qa['bfres']), str(qa['mainModel'])), False, 'model', 'NPC',
+                         'CoopW_Quiver_001'))
+    # (NOCK, 2026-12-09, GitHub #105 "the arrow is not visible in the hand of the player holding a bow") the nocked
+    # arrow: avatar.inc shows it in the avatar's right hand while the partner's bow is drawn (BowReload / BowCharge).
+    na = byname.get('NormalArrow')
+    if na is not None and str(na.get('bfres', '')) and str(na.get('mainModel', '')):
+        variants.append(('Dm_CoopW_NormalArrow', (str(na['bfres']), str(na['mainModel'])), False, 'model', 'NPC',
+                         'CoopW_NormalArrow'))
+    else:
+        print('arrow: no NormalArrow model in ActorInfo (NOCK puppet left out)')
     held_n = 0
     for an in sorted(byname):
         a = byname[an]

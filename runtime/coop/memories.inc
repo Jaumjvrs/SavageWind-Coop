@@ -16,7 +16,7 @@
 //   sent on their own: the outer flow runs in both games.
 // - The memory flags are shared progress (world.inc named_story via memories_named): a partner within the share
 //   radius of the spot gets IsPlayed_Demo<NNN>_0 / Demo<NNN>_0 even if it could not watch (busy in a talk); a partner
-//   far away gets nothing. memories_frame then lowers PictureMemory_Spot_Int to 12 - (photo memories found) and sets
+//   far away gets nothing (with Shared progression: the flag too, FARQUEST). memories_frame then lowers PictureMemory_Spot_Int to 12 - (photo memories found) and sets
 //   First1 / Find11 like the flow does (only lowers, only while no event runs, after two equal readings).
 // The Champions' scenes in and after the Divine Beasts (Demo110-125) are covered by beast.inc / the normal cutscene
 // sharing; Impa's scenes (Demo309_0) and Purah's photos (Demo032_0) by the normal cutscene sharing + quest flags.
@@ -91,11 +91,12 @@ static void memories_named(void) {
     if (!memories_on()) return;
     char s[48];
     for (int n = 126; n <= 138; n++) {
-        snprintf(s, sizeof s, "IsPlayed_Demo%d_0", n), named_add(s, 0, UINT64_MAX);
-        snprintf(s, sizeof s, "Demo%d_0", n), named_add(s, 0, UINT64_MAX);
+        snprintf(s, sizeof s, "IsPlayed_Demo%d_0", n), named_add(s, 0, UINT64_MAX), far_quest_add(s);
+        snprintf(s, sizeof s, "Demo%d_0", n), named_add(s, 0, UINT64_MAX), far_quest_add(s);
     }
     static const char *const more[] = {"IsPlayed_Demo309_0", "IsPlayed_Demo309_1", "IsRepair_MemoryPhoto_013"};
-    for (size_t i = 0; i < sizeof more / sizeof *more; i++) named_add(more[i], 0, UINT64_MAX);
+    for (size_t i = 0; i < sizeof more / sizeof *more; i++)
+        named_add(more[i], 0, UINT64_MAX), far_quest_add(more[i]);
 }
 // Once a second: the remaining-memories count follows the photo memories found (a flag taken from the partner),
 // and the memory flags' changes are logged (the play-test log shows what happened).

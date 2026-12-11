@@ -57,7 +57,7 @@
 ## Quick start
 
 **You need:** a Windows PC with [Savage Wind](https://github.com/Revivedx/SavageWindRecomp)
-**0.7.0-beta.1** that already starts and plays normally.
+**0.7.1-beta.1** that already starts and plays normally.
 
 1. Download **`SavageWind-Coop.zip`** from the [latest release](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest).
    Everyone playing together needs the same version.
