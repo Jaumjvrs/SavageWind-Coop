@@ -4,8 +4,8 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.1 in one line:** Koroks one player finds now show up for the others close by, for nearly every kind of Korok puzzle.
-It can play with 0.6.0 (same protocol), but everyone should update to get the fixes.
+**0.6.2 in one line:** with Shared progression one player can start a tower alone, and upgrades, orbs and enemy life no longer
+go wrong after a death. It can play with 0.6.0 and 0.6.1 (same protocol), but everyone should update to get the fixes.
 
 ## Quick start
 
@@ -121,6 +121,8 @@ Each player plays their own copy of the game; the mod keeps the important parts 
   menu is open), physics objects and puzzles in shrines and nearby in the open world, switches, doors, Divine Beast and
   shrine progress, map pins and stamps (Options > Co-op > Markers > Shared map markers: Off / Pins only / All), cooked dishes you
   hand over.
+- Sheikah Towers: with **Shared progression** on, one of you can start a tower alone; a far partner gets the map region
+  without the scene. The first tower (Great Plateau) waits for everyone, and so do all towers with it off.
 - Shrines and towers: when one of you opens a shrine, it opens for a partner nearby. Each rides the elevator alone,
   or both together when both stand on it.
 - **Optional Shared progression & Shared inventory** (Options > Co-op, host's choice, both **Off** by default; protocol

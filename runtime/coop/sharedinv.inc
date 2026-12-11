@@ -1479,6 +1479,32 @@ static bool sinv_reload_restore(Cpu *c) {
         LOG("[coop] sharedinv: back from a death's older save: rupees back to %d\n", sinv.prev_rupees);
         sinv_rupee_to(c, sinv.prev_rupees);
     }
+    // (PROGRELOAD, GitHub #110: "stamina upgrades disappear after deaths") With Shared progression the same goes for hearts
+    // and stamina: the older save has fewer, the partners keep theirs and only send them to a new session. They come
+    // back here. The spirit orbs too (Shared inventory off): the ones paid for an upgrade do not return, and the ones
+    // got since the save are not lost (their shrines stay cleared: RELOADSYNC). SAVAGEWIND_COOP_PROGRELOAD=0: off.
+    static int progreload_c = -1;
+    if (shared_prog_on() && sinv.prog_was_on && sinv.prev_life && sinv.prev_stam &&
+        env_on("SAVAGEWIND_COOP_PROGRELOAD", &progreload_c)) {
+        int32_t life = 0;
+        float stam = 0.0f;
+        if (gdt_get_s32("MaxHartValue", &life) && life < sinv.prev_life)
+            LOG("[coop] sharedinv: back from a death's older save: max hearts %d -> %d%s\n", life, sinv.prev_life,
+                sinv_apply_hearts(c, sinv.prev_life) ? "" : " (failed)");
+        if (sinv_gdt_get_f32("StaminaMax", &stam) && (int32_t)lroundf(stam) < sinv.prev_stam)
+            LOG("[coop] sharedinv: back from a death's older save: max stamina %d -> %d%s\n", (int)lroundf(stam),
+                sinv.prev_stam, sinv_apply_stamina(sinv.prev_stam) ? "" : " (failed)");
+        int32_t orbs = pouch_count_of("Obj_DungeonClearSeal");
+        if (!shared_inv_on() && reloadsync_on() && orbs >= 0 && sinv.prev_orbs >= 0 && orbs != sinv.prev_orbs) {
+            if (orbs > sinv.prev_orbs) sinv_pouch_remove(c, "Obj_DungeonClearSeal", orbs - sinv.prev_orbs);
+            else sinv_pouch_add(c, "Obj_DungeonClearSeal", sinv.prev_orbs - orbs);
+            int32_t has = pouch_count_of("Obj_DungeonClearSeal");
+            sinv_sync_other_baselines("Obj_DungeonClearSeal", has);
+            LOG("[coop] sharedinv: back from a death's older save: spirit orbs %d -> %d\n", orbs, has);
+            sinv.prev_orbs = has;
+        }
+        sinv.orb_drop = 0;
+    }
     uint64_t mgr = LD64(A_POUCH_MGR);
     if (shared_dish_on() && sinv.dish_base_have && in_guest(mgr)) {
         CoopDish cur[COOP_DISH_MAX];

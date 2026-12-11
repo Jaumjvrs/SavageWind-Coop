@@ -29,6 +29,16 @@ static bool gate_actor_name(const char *n) { return !strncmp(n, "DgnObj_Entrance
 // (2026-11-09) Sheikah Tower pedestals too: FldObj_DownloadTerminal_A_01 (the plateau tower's: one in the pit at
 // -560 177.6 1695 that starts the tower, one on top). Locked while the other player is out of range.
 static bool gate_tower_name(const char *n) { return !strcmp(n, "FldObj_DownloadTerminal_A_01"); }
+static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
+// (TOWERSOLO, 2026-12-11, user: GitHub #110) With Shared progression a tower starts with the partner far away: they
+// get MapTower_NN at any distance (the region and the travel point), without the scene. Not the Great Plateau's (both
+// pedestals at -560 1695): it raises all the towers, a story moment for both. SAVAGEWIND_COOP_TOWERSOLO=0: off.
+static bool tower_solo(const float p[3]) {
+    static int on = -1;
+    float dx = p[0] + 560.0f, dz = p[2] - 1695.0f;
+    return env_on("SAVAGEWIND_COOP_TOWERSOLO", &on) && shared_prog_on() && dx * dx + dz * dz > 60.0f * 60.0f;
+}
+static uint32_t tower_late;  // (a partner's towers that came while our world was loading: bit n = MapTower_<n>)
 // (2026-11-12) A Divine Beast's terminals (their bool is the terminal's progress; named_seen keeps them only in a beast)
 static bool beast_terminal_name(const char *n) { return !strcmp(n, "FldObj_Terminal_A_01"); }
 // (2026-11-20) Korok puzzles and seeds. Every hidden Korok (Npc_HiddenKorokGround / Npc_HiddenKorokFly, 900 in the
@@ -431,7 +441,15 @@ static void getdemo_frame(Cpu *c) {
     getdemo_watch_until_ns = plat_now_ns() + 8000000000ull;
     if (ok) getdemo_mine = flow, getdemo_pop();
 }
-static struct { int count; int32_t had; uint64_t until_ns; } orb_wait;  // (shared spirit orb held in a shrine)
+// (ORBOWN, GitHub #110: "another unexpected orb after a shrine") The partner's clear can arrive before our own game turns
+// the shrine's flag on, though our own closing scene already gave our orb: "had" was read then, with our orb in it, and
+// the shared one came on top (host log: 2 -> 3, twice). So the orbs we had when we entered this shrine are kept, and
+// any gain since then counts as our own orb for this shrine. Another shrine's orb that arrives meanwhile is not
+// mixed up with it (orb_wait.other: always given). SAVAGEWIND_COOP_ORBOWN=0: off.
+static struct { uint32_t area; int32_t had; char name[16]; } orb_enter;
+static char peer_clear_name[16];  // ("Dungeon047": the shrine of the last clear flag the partner sent)
+static int orbown_c = -1;
+static struct { int count, other; int32_t had; uint64_t until_ns; } orb_wait;  // (shared spirit orb held in a shrine)
 // (2026-11-29, GitHub #2, MENUSHARE) Shared items / Korok seeds arriving while the receiver has a pause / inventory
 // menu open (local_paused()) or during spawn_hold() are queued and granted once back in normal gameplay, so an open
 // PauseMenuDataMgr UI never drops or overwrites them. Distance is still checked when EV_WORLD arrives.
@@ -717,6 +735,17 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             sinv_loc_peer(w.flag);
             return;
         }
+        // (TOWERSOLO) a tower started while we were loading: kept, set once we are in the world (tower_late_frame)
+        if (!strncmp(w.flag, "MapTower_", 9) && shared_prog_on() && !local_in_world()) {
+            char name[16];
+            for (int t = 1; t <= 15; t++) {
+                snprintf(name, sizeof name, "MapTower_%02d", t);
+                if (!strcmp(w.flag, name)) tower_late |= 1u << t;
+            }
+            peer_world_taken = false;
+            LOG("[coop] share from the other player: %s - we are loading: kept for later\n", w.flag);
+            return;
+        }
         // (FARDEATH, enemies_frame.inc) an enemy that died in the partner's game: its flag here at any distance, so
         // it is not placed again until the blood moon. One loaded here right now is left to the enemy sync.
         if (!strncmp(w.flag, "MainField_Enemy_", 16)) {
@@ -886,6 +915,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         }
         peer_world_chest = w.hashid && strstr(w.flag, "_TBox_");
         peer_world_map = w.hashid != 0;
+        if (!strncmp(w.flag, "Clear_Dungeon", 13)) snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 6);
         gdt_set_bool(c, w.flag, true);
         session_flag_record(w.flag, w.hashid, w.area);
         applied[applied_next].crc = crc_of(w.flag), applied[applied_next].at_ns = plat_now_ns();
@@ -1009,7 +1039,14 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         char area[96];
         local_area(area, sizeof area);
         if (!strcmp(it.name, "Obj_DungeonClearSeal") && !strncmp(area, "CDungeon", 8) && look_on("SAVAGEWIND_COOP_ORBWAIT")) {
-            orb_wait.count += it.count, orb_wait.had = pouch_count_of(it.name), orb_wait.until_ns = plat_now_ns() + 180000000000ull;
+            orb_wait.until_ns = plat_now_ns() + 180000000000ull;
+            if (env_on("SAVAGEWIND_COOP_ORBOWN", &orbown_c) && orb_enter.area == crc_of(area) && orb_enter.had >= 0) {
+                orb_wait.had = orb_enter.had;
+                if (strcmp(peer_clear_name, orb_enter.name)) orb_wait.other += it.count;
+                else orb_wait.count += it.count;
+            } else {
+                orb_wait.count += it.count, orb_wait.had = pouch_count_of(it.name);
+            }
             LOG("[coop] share from the other player: spirit orb x%d waits until we leave the shrine (we have %d)\n",
                 it.count, orb_wait.had);
             return;
@@ -1407,17 +1444,18 @@ static void world_frame(Cpu *c) {
     chest_early_frame(c);
     chest_lid_frame(c);
     getdemo_frame(c);
-    if (orb_wait.count && local_in_world() && !(menushare_on() && (local_paused() || spawn_hold()))) {  // (a shared spirit orb held while we were in the shrine)
+    if ((orb_wait.count || orb_wait.other) && local_in_world() && !(menushare_on() && (local_paused() || spawn_hold()))) {  // (a shared spirit orb held while we were in the shrine)
         char area[96];
         local_area(area, sizeof area);
         if (strncmp(area, "CDungeon", 8) || plat_now_ns() > orb_wait.until_ns) {
             int32_t now_has = pouch_count_of("Obj_DungeonClearSeal");
             int got_own = now_has > orb_wait.had ? now_has - orb_wait.had : 0;
-            int give = orb_wait.count - got_own;
-            LOG("[coop] shared spirit orb x%d: our own scene gave %d meanwhile: %d given now\n", orb_wait.count, got_own,
+            int give = (orb_wait.count > got_own ? orb_wait.count - got_own : 0) + orb_wait.other;
+            LOG("[coop] shared spirit orb x%d: our own scene gave %d meanwhile: %d given now\n", orb_wait.count + orb_wait.other, got_own,
                 give > 0 ? give : 0);
             if (give > 0) give_shared_item(c, "Obj_DungeonClearSeal", give);
-            orb_wait.count = 0;
+            orb_wait.count = orb_wait.other = 0;
+            orb_enter.area = 0;  // (read again below)
         }
     }
     if (pouch_dump) {
@@ -1512,6 +1550,18 @@ static void world_frame(Cpu *c) {
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
     chest_mine_pouch(now, cur, cn);
+    if (cn >= 0 && local_in_world()) {  // (ORBOWN) the spirit orbs we came into this shrine with
+        char oa[96];
+        uint32_t here = local_area(oa, sizeof oa);
+        int32_t orbs = 0;
+        for (int i = 0; i < cn; i++)
+            if (!strcmp(cur[i].name, "Obj_DungeonClearSeal")) orbs = cur[i].count;
+        if (strncmp(oa, "CDungeon/", 9)) orb_enter.area = 0;
+        else if (orb_enter.area != here || orbs < orb_enter.had) {  // (fewer: an older save was loaded)
+            orb_enter.area = here, orb_enter.had = orbs;
+            snprintf(orb_enter.name, sizeof orb_enter.name, "%.15s", oa + 9);
+        }
+    }
     if (cn >= 0 && pouch_prev_n >= 0 && !acq.open && gainbuf) {
         for (int i = 0; i < cn; i++) {
             int32_t before = 0;
@@ -1980,8 +2030,24 @@ static void shrine_ride_try(Cpu *c, const CoopShrineRide *r, bool late) {
     }
 }
 
+static void tower_late_frame(Cpu *c) {
+    if (!tower_late || !local_in_world()) return;
+    for (int t = 1; t <= 15; t++) {
+        char flag[16];
+        if (!(tower_late & (1u << t))) continue;
+        snprintf(flag, sizeof flag, "MapTower_%02d", t);
+        if (gdt_get_bool(flag) == 1 || !shared_prog_on()) continue;
+        gdt_set_bool(c, flag, true);
+        session_flag_record(flag, 0, 0);
+        applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = plat_now_ns();
+        applied_next = (applied_next + 1) % 64;
+        LOG("[coop] share from the other player: %s (kept while we were loading) set\n", flag);
+    }
+    tower_late = 0;
+}
 static void gate_frame(Cpu *c, uint64_t now) {
     static uint64_t said_ns;
+    tower_late_frame(c);
     if (!gate_on()) return;
     CoopState rs = {0};
     double rage = 99;
@@ -2001,7 +2067,7 @@ static void gate_frame(Cpu *c, uint64_t now) {
         if (!g->tower) continue;
         float dx = rs.pos[0] - g->pos[0], dy = rs.pos[1] - g->pos[1], dz = rs.pos[2] - g->pos[2];
         int multi = gate_multi_open(g->pos, here_id);  // (58: more than two players)
-        bool open = multi >= 0 ? multi : !peer ||
+        bool open = tower_solo(g->pos) ? true : multi >= 0 ? multi : !peer ||
                                      (peer_here && dx * dx + dy * dy + dz * dz < GATE_RADIUS * GATE_RADIUS);
         // (never freeze it mid-ride: our own ride's event is running)
         if (!open && !g->frozen && !framepace_in_event()) {
@@ -2051,7 +2117,8 @@ static void gate_follow(Cpu *c, const EvRide *r) {
     char area[96];
     local_area(area, sizeof area);
     bool overworld = !strcmp(area, "MainField");
-    if (!local_in_world() || !overworld || d > GATE_RADIUS + 15.0f) {
+    // (TOWERSOLO: no longer locked until we are near, so one climbing up further down is not pulled into the scene)
+    if (!local_in_world() || !overworld || d > GATE_RADIUS + (tower_solo(r->pos) ? 0.0f : 15.0f)) {
         gate_pending.until_ns = 0;
         LOG("[coop] gate: the other player started a tower %.0f m away; not following%s\n",
             d, overworld ? "" : " (we are not in the overworld)");

@@ -1,5 +1,25 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.2 (2026-12-11)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol (125), so it can play with 0.6.0 and 0.6.1, but the fixes only work on
+the side that has 0.6.2: update everyone.
+
+#### Changed
+- **Sheikah Towers no longer need both players with Shared progression on (#110)**: one of you can start a tower while the
+  other is far away; the far player gets the map region and the tower without the scene. Close together (about 20 m) you
+  still see it together. The first tower, on the Great Plateau, still waits for everyone, and so do all towers with Shared
+  progression off.
+
+#### Fixed
+- **Extra Spirit Orb after a shrine (#110)**: finishing a shrine together could give one player a second orb.
+- **Stamina and heart upgrades lost after dying (#110)**: with Shared progression on, a death loads an older save; upgrades
+  got since that save now come back, and the orbs paid for them stay paid.
+- **Enemies with half their life after a reload (#110)**: with extra enemy life on, an enemy that loaded again (after a
+  death or a trip away) could have about half its life on one screen, and the partner's hits did nothing there.
+- **Enemies stuck in one move (#110)**: an enemy that stays frozen after it changes hands between the two games is now
+  freed. Not confirmed: we saw the freeze in a player's log but could not make it happen here.
+
 ## 0.6.1 (2026-12-11)
 
 For Savage Wind 0.7.1-beta.1, like 0.6.0. Same co-op protocol (125), so it can play with 0.6.0, but the fixes only work on

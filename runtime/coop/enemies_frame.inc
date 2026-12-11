@@ -1716,9 +1716,12 @@ static void enemies_frame(Cpu *c) {
                         e->tgt_partner = false, e->tgt_ns = now, e->peer_hit_ns = 0;
                     if (wake_on() || battle) e->wake_ns = now, e->wake_tries = 0, e->wake_battle = battle;
                 }
+                enemy_stuck_start(c, e, now);
             } else if (e->wake_ns && e->last > 0) {
                 enemy_wake_check(c, e, now);
             }
+            if (e->mine && !e->following) enemy_stuck_check(c, e, now);
+            else e->stuck_as[0] = 0;
             if (e->mine && !e->following && e->last > 0 && !e->animal) enemy_target_frame(c, e, now);  // (the partner as a target)
             else e->tgt_partner = false;
             if (e->last > 0 && !e->animal) enemy_look_diag(c, e, now);

@@ -173,6 +173,9 @@ static struct Enemy {
     float shown[3];        // guest: where we put it last frame (smoothed toward the host's position)
     char playing[32];      // guest: the host's AS we last told the copy to play
     char own_as[32];       // (2026-11-14, wake) the AS our own AI had chosen when the copy started following
+    char stuck_as[32];     // (STUCKWAKE) the mirrored AS it showed when this side took it over ("": not watched)
+    uint64_t stuck_ns;     // (STUCKWAKE) since when
+    int stuck_step;        // (STUCKWAKE) what was tried
     uint64_t wake_ns;      // (wake) when this side took it over with a replayed hit (0: no wake check pending)
     int wake_tries;        // (wake) extra hits injected because it still slept after the take-over
     bool wake_battle;      // (2026-11-14, softlock) taken over mid-fight: an idle AS counts as "asleep" in the check
@@ -888,7 +891,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     e->down_plus_ns = 0, e->down_end_ns = 0, e->peer_dead_ns = 0, e->react_ns = 0;  // (#95: per actor)
     // (2026-12-10, playtest log: a lookout killed 0.5 s after a mid-fight take-over still had its wake check pending; the
     // game loaded the dead one again, dormant, and the replayed hit set it up: it died a second time in both games)
-    e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false;
+    e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false, e->stuck_as[0] = 0;
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -2511,6 +2514,12 @@ static void enemy_hp_scale(struct Enemy *e, int32_t *life) {
     if (*life <= 0 || e->animal || stal_body_name(e->name)) return;
     uint32_t pct = enemy_hp_pct();
     if (e->hp_pct == pct) return;
+    // (HPSETUP, GitHub #110: after the host's death the Stalnox had 1000 of 2000 life there, so the guest's hits did
+    // nothing on that screen) An enemy loaded again starts in the game's first step (life 1) while its full life is known
+    // from before: the extra life went onto that 1 (1 + 13), then the game's set-up wrote its own life over it (13 of
+    // 26). It waits until the game has set it up. SAVAGEWIND_COOP_HPSETUP=0: off.
+    static int hpsetup_c = -1;
+    if (!e->hp_pct && *life == 1 && e->raw > 1 && env_on("SAVAGEWIND_COOP_HPSETUP", &hpsetup_c)) return;
     if (!e->hp_pct && *life > e->raw) e->raw = *life;
     if (e->raw <= 0) return;
     int64_t want = (int64_t)e->raw * pct / 100;
@@ -2601,6 +2610,56 @@ static void enemy_wake_check(Cpu *c, struct Enemy *e, uint64_t now) {
         e->wake_ns = now;
         LOG("[coop] enemy %s %u wake: still %s, hit replayed again (%d)\n", e->name, e->hash, cur, e->wake_tries);
     }
+}
+// (STUCKWAKE, GitHub #110: "the Stalnox froze when the host died") A copy taken over while it showed the other side's
+// one-shot move (HipDrop, AttackHandL, BattleTurn) stood in it for up to a minute, taking hits without a reaction: its AI's
+// frozen action waits for ITS OWN AS to end, which the mirror had replaced, and the wake check took the shown move for a
+// fight. Still in the same one-shot this long after the take-over: the AS its AI had asked for is given back, then
+// the slot is stopped (the action's AS counts as over), then a hit. SAVAGEWIND_COOP_STUCKWAKE=0: off.
+static int stuckwake_c = -1;
+static bool stuck_oneshot(const char *as) {
+    return strstr(as, "Attack") || strstr(as, "HipDrop") || strstr(as, "Turn") || strstr(as, "Throw") ||
+           strstr(as, "PullOut") || !strcmp(as, "Catch") || !strcmp(as, "SmallDamage");
+}
+static void enemy_stuck_start(Cpu *c, struct Enemy *e, uint64_t now) {
+    char cur[64];
+    e->stuck_as[0] = 0;
+    player_as_name(c, e->actor, cur, sizeof cur);
+    if (e->last <= 0 || e->animal || stal_body_name(e->name) || stal_head_name(e->name) || strcmp(cur, e->playing) ||
+        !stuck_oneshot(cur) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
+        return;
+    snprintf(e->stuck_as, sizeof e->stuck_as, "%.31s", cur);
+    e->stuck_ns = now, e->stuck_step = 0;
+}
+static void enemy_stuck_check(Cpu *c, struct Enemy *e, uint64_t now) {
+    if (!e->stuck_as[0]) return;
+    char cur[64];
+    player_as_name(c, e->actor, cur, sizeof cur);
+    if (strcmp(cur, e->stuck_as)) {
+        if (e->stuck_step)
+            LOG("[coop] enemy %s %u stuck: free again (AS %s) after step %d\n", e->name, e->hash, cur[0] ? cur : "-", e->stuck_step);
+        e->stuck_as[0] = 0;
+        return;
+    }
+    if (now - e->stuck_ns < (e->stuck_step ? 1000000000ull : strstr(cur, "HipDrop") ? 6000000000ull : 3000000000ull)) return;
+    e->stuck_ns = now, e->stuck_step++;
+    const char *did = "given up";
+    if (e->stuck_step == 1 && e->own_as[0] && strcmp(e->own_as, cur)) {
+        play_anim(c, e->actor, e->own_as, 0);
+        snprintf(e->stuck_as, sizeof e->stuck_as, "%.31s", e->own_as);
+        did = "its own AS given back";
+    } else if (e->stuck_step <= 2) {
+        e->stuck_step = 2;
+        stop_anim(c, e->actor, 0);
+        did = "the slot stopped";
+    } else if (e->stuck_step == 3) {
+        enemy_kick(e, now);
+        did = "hit";
+    } else {
+        e->stuck_as[0] = 0;
+    }
+    LOG("[coop] enemy %s %u stuck in %s since the take-over (own AS %s, flags %02x, life %d): %s\n", e->name, e->hash,
+        cur, e->own_as[0] ? e->own_as : "-", LD8(e->actor + ENEMY_FLAGS), (int32_t)LD32(e->actor + ENEMY_LIFE), did);
 }
 // ---- the partner as a target (2026-11-14, combat2). In the game that runs an enemy, the other player is only the
 // avatar (a puppet), so the enemy fought only the local Link. Found with Ghidra (not yet seen live):
