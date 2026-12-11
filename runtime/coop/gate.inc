@@ -178,6 +178,7 @@ static void session_flag_record(const char *flag, uint32_t hashid, uint32_t area
     session_world_flag_n++;
 }
 
+static void korok_found(const char *flag, uint32_t hid, const float me[3]);  // (korok.inc, KOROKSTAND)
 static void acq_send(void) {
     if (!acq.open) return;
     acq.open = false;
@@ -189,6 +190,7 @@ static void acq_send(void) {
         snprintf(list + strlen(list), sizeof list - strlen(list), " %s x%d", acq.items[i].name, acq.items[i].count);
     LOG("[coop] share: %s at %.1f %.1f %.1f, items:%s%s\n", acq.w.flag, acq.w.pos[0], acq.w.pos[1], acq.w.pos[2],
         acq.n ? list : " none", ok ? "" : " (NOT sent: no peer or queue full)");
+    korok_found(acq.w.flag, acq.w.hashid, acq.w.pos);
 }
 
 static void world_reset(void) {

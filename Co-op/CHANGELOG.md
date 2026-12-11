@@ -1,5 +1,17 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.1 (2026-12-11)
+
+For Savage Wind 0.7.1-beta.1, like 0.6.0. Same co-op protocol (125), so it can play with 0.6.0, but the fixes only work on
+the side that has 0.6.1: update everyone.
+
+#### Fixed
+- **Koroks come out for your partner more reliably**: after one of you solves a Korok puzzle, the others close by now see
+  the Korok for race goals, flower trails, targets, sparkles and rocks too. Before, it often stayed hidden (the
+  seed was shared all the same). Everyone still gets exactly one seed.
+- **Hide-and-seek Koroks show up for your partner too (#31)**: when one of you catches an invisible running Korok, the
+  others see a Korok pop up at that spot for a few seconds, also when they get there later.
+
 ## 0.6.0 (2026-12-10)
 
 **Needs Savage Wind 0.7.1-beta.1, and everyone in the room needs 0.6.0** (co-op protocol 125; it doesn't connect to
