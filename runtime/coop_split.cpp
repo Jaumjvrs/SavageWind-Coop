@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <atomic>  // (2026-12-17, macOS CI for #132: g_audio_gen below is built on every system, not only Windows / Linux)
+
 #ifdef _WIN32
 #include <windows.h>
 
