@@ -43,6 +43,8 @@
 #define BEAM_AIM_KEEP_NS 300000000ull
 #define BEAM_AIM_GAP_NS 150000000ull
 #define BEAM_AIM_TIMEOUT_NS 1200000000ull
+#define BEAM_AIM_GRACE_NS 1500000000ull  // hold GUARDLOCK across the pre-shot wind-up after the targeting laser ends
+#define BEAM_LASERS 6
 #define BEAM_BODY_UP 0.8f         // a player's body centre above the feet / position
 
 static int beams_c = -1, beamlaser_c = -1, beamsound_c = -1;
@@ -210,6 +212,28 @@ static struct BeamFlight {
     bool sent;
     int8_t kind;
 } bflight[BEAM_FLIGHTS];
+static struct { uint32_t hash; uint64_t until_ns; } aim_grace[BEAM_LASERS];
+static void beam_aim_grace_set(uint32_t hash, uint64_t now) {
+    if (!hash) return;
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < BEAM_LASERS; i++) {
+        if (aim_grace[i].hash == hash) { slot = i; break; }
+        if (slot < 0 && (!aim_grace[i].hash || now >= aim_grace[i].until_ns)) slot = i;
+        if (aim_grace[i].until_ns < aim_grace[oldest].until_ns) oldest = i;
+    }
+    if (slot < 0) slot = oldest;
+    aim_grace[slot].hash = hash, aim_grace[slot].until_ns = now + BEAM_AIM_GRACE_NS;
+}
+static void beam_aim_grace_clear(uint32_t hash) {
+    if (!hash) return;
+    for (int i = 0; i < BEAM_LASERS; i++)
+        if (aim_grace[i].hash == hash) aim_grace[i].hash = 0, aim_grace[i].until_ns = 0;
+}
+static bool beam_aim_grace_active(uint32_t hash, uint64_t now) {
+    for (int i = 0; i < BEAM_LASERS; i++)
+        if (aim_grace[i].hash == hash && now < aim_grace[i].until_ns) return true;
+    return false;
+}
 static struct { uint32_t hash; uint64_t ns; } beam_foe_sent[8];  // (a Guardian fires at most once a second)
 static int beam_kind(const char *nm) {
     for (int k = 0; k < COOP_BEAM_KINDS; k++)
@@ -280,6 +304,7 @@ static void beam_shot_send(const struct BeamFlight *f, uint32_t area, const char
     }
     if (beam_foe_sent[slot].hash == foe->hash && now - beam_foe_sent[slot].ns < 1000000000ull) return;
     beam_foe_sent[slot].hash = foe->hash, beam_foe_sent[slot].ns = now;
+    beam_aim_grace_clear(foe->hash);
     CoopBeam e = {foe->hash, area, COOP_BEAM_SHOT, (uint8_t)k, -1, 0, {p[0], p[1], p[2]}, {0}, BEAM_SPEED};
     // its target: the body whose centre the line passes nearest (ahead of it, within BEAM_HIT_R)
     struct BeamBody b[COOP_MAX_PLAYERS + 1];
@@ -319,7 +344,6 @@ static bool beam_foes_near(const float me[3]) {
 }
 
 // ======== owner: targeting lasers of Guardians we run
-#define BEAM_LASERS 6
 static struct BeamAimSrc {
     uint64_t actor, unit, action;  // the actor running GuardianAimBeam (cannon or body) and the action
     uint32_t id, hash;
@@ -393,6 +417,7 @@ static void beam_lasers_owner(uint32_t area, uint64_t now, bool scan) {
                 CoopBeam e = {s->hash, area, COOP_BEAM_AIM_END, s->kind, -1, 0, {0}, {0}, 0};
                 if (coop_beam_ok(&e)) coop_net_send_event(COOP_EV_BEAM, &e, sizeof e);
             }
+            beam_aim_grace_clear(s->hash);
             memset(s, 0, sizeof *s);
             continue;
         }
@@ -437,6 +462,7 @@ static void beam_lasers_owner(uint32_t area, uint64_t now, bool scan) {
         if (s->on) {
             float z[3] = {0};
             beam_aim_send(s, area, COOP_BEAM_AIM_END, z, z, now);
+            beam_aim_grace_set(s->hash, now);
             memset(&s->last, 0, sizeof s->last);
             s->on = false;
         }
@@ -597,8 +623,8 @@ static bool beamquiet_on(void) { return env_on("SAVAGEWIND_COOP_BEAMQUIET", &bea
 static struct { uint64_t actor, unit, action, next_find_ns; uint32_t id; bool is_cannon, ai_frozen; } copysrc[BEAM_LASERS];
 static uint64_t copysrc_scan_ns;
 static int beam_copy_kills, beam_copy_dels;
-// (issue #34) True while this Guardian has an active targeting laser (either owned here or streamed from its owner),
-// so enemy_owner() does not flip ownership mid-charge and abort the shot.
+// (issue #34) True while this Guardian has an active targeting laser (either owned here or streamed from its owner) or
+// is within its brief post-aim pre-shot wind-up, so enemy_owner() does not flip ownership mid-charge and abort the shot.
 static bool beam_guardian_aiming(uint32_t hash) {
     if (!hash) return false;
     uint64_t now = plat_now_ns();
@@ -606,7 +632,7 @@ static bool beam_guardian_aiming(uint32_t hash) {
         if (aimsrc[i].actor && aimsrc[i].hash == hash && aimsrc[i].on && aimsrc_ok(&aimsrc[i])) return true;
     for (int i = 0; i < BEAM_LASERS; i++)
         if (lview[i].hash == hash && lview[i].last_ns && now - lview[i].last_ns < BEAM_AIM_TIMEOUT_NS) return true;
-    return false;
+    return beam_aim_grace_active(hash, now);
 }
 static void copysrc_thaw(int i) {
     if (copysrc[i].ai_frozen && copysrc[i].actor && beam_live(copysrc[i].actor, copysrc[i].unit, copysrc[i].id))
@@ -625,12 +651,35 @@ static struct Enemy *beam_copy(const float p[3], float r) {
     }
     return best;
 }
-static void copysrc_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
-    (void)ctx;
-    if (!beam_guardian_name(nm) && strncmp(nm, "GuardianBeamCannon", 18)) return;
+// True when actor `a` belongs to a follower Guardian: exact body match for Guardian bodies, and nearest Guardian
+// within 12 m for separate GuardianBeamCannon turrets (so a nearby owned Guardian is never silenced or frozen).
+static bool beam_is_copy_src(uint64_t a, bool is_cannon) {
+    if (!is_cannon) {
+        for (int i = 0; i < enemy_count; i++) {
+            const struct Enemy *e = &enemies[i];
+            if (e->actor == a && e->following && beam_guardian_name(e->name)) return true;
+        }
+        return false;
+    }
     float p[3];
     beam_mpos(a, p);
-    if (!beam_copy(p, 12.0f)) return;
+    const struct Enemy *best = NULL;
+    float r = 12.0f;
+    for (int i = 0; i < enemy_count; i++) {
+        const struct Enemy *e = &enemies[i];
+        if (!e->actor || !beam_guardian_name(e->name)) continue;
+        float q[3];
+        beam_mpos(e->actor, q);
+        float d = dist3(p, q);
+        if (d < r) r = d, best = e;
+    }
+    return best && best->following;
+}
+static void copysrc_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
+    (void)ctx;
+    bool is_cannon = !strncmp(nm, "GuardianBeamCannon", 18);
+    if (!is_cannon && !beam_guardian_name(nm)) return;
+    if (!beam_is_copy_src(a, is_cannon)) return;
     uint32_t id = LD32(a + PROC_ID);
     int free_i = -1;
     for (int i = 0; i < BEAM_LASERS; i++) {
@@ -640,7 +689,7 @@ static void copysrc_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
     if (free_i < 0) return;
     memset(&copysrc[free_i], 0, sizeof copysrc[free_i]);
     copysrc[free_i].actor = a, copysrc[free_i].unit = u, copysrc[free_i].id = id;
-    copysrc[free_i].is_cannon = !strncmp(nm, "GuardianBeamCannon", 18);
+    copysrc[free_i].is_cannon = is_cannon;
 }
 struct BeamDel { Cpu *c; };
 static void beam_copy_shot_seen(uint64_t a, uint64_t u, const char *nm, void *ctx) {
@@ -681,25 +730,27 @@ static void beam_copies_quiet(Cpu *c, const float me[3], uint64_t now) {
         copysrc_scan_ns = now + 1000000000ull;
         beam_ring(copysrc_seen, NULL);
     }
+    static int turret_c = -1;  // (PR 57, TURRETFREEZE) SAVAGEWIND_COOP_TURRETFREEZE=0: off
+    bool turret_freeze = env_on("SAVAGEWIND_COOP_TURRETFREEZE", &turret_c);
     for (int i = 0; i < BEAM_LASERS; i++) {
         if (!copysrc[i].actor) continue;
         if (!beam_live(copysrc[i].actor, copysrc[i].unit, copysrc[i].id)) { memset(&copysrc[i], 0, sizeof copysrc[i]); continue; }
+        // Evict and thaw any entry (body or turret) as soon as its Guardian is no longer following, even when other
+        // follower Guardians remain within 150 m or TURRETFREEZE=0.
+        if (!beam_is_copy_src(copysrc[i].actor, copysrc[i].is_cannon)) {
+            copysrc_thaw(i);
+            memset(&copysrc[i], 0, sizeof copysrc[i]);
+            continue;
+        }
         // (issue #34) Freeze a follower Guardian's separate GuardianBeamCannon turret AI while its parent Guardian is
         // following so the eye/head does not track local Link while the owner's laser points at the partner; thaw
-        // immediately once no follower Guardian is nearby (take-over or despawn).
-        static int turret_c = -1;  // (PR 57, TURRETFREEZE) SAVAGEWIND_COOP_TURRETFREEZE=0: off
-        if (copysrc[i].is_cannon && env_on("SAVAGEWIND_COOP_TURRETFREEZE", &turret_c)) {
-            float cp[3];
-            beam_mpos(copysrc[i].actor, cp);
-            if (beam_copy(cp, 12.0f)) {
-                uint8_t fl = LD8(copysrc[i].actor + ENEMY_FLAGS);
-                if (!(fl & ENEMY_SKIP_AI)) ST8(copysrc[i].actor + ENEMY_FLAGS, (uint8_t)(fl | ENEMY_SKIP_AI));
-                copysrc[i].ai_frozen = true;
-            } else {
-                copysrc_thaw(i);
-                memset(&copysrc[i], 0, sizeof copysrc[i]);
-                continue;
-            }
+        // immediately once its parent stops following (take-over or despawn).
+        if (copysrc[i].is_cannon && turret_freeze) {
+            uint8_t fl = LD8(copysrc[i].actor + ENEMY_FLAGS);
+            if (!(fl & ENEMY_SKIP_AI)) ST8(copysrc[i].actor + ENEMY_FLAGS, (uint8_t)(fl | ENEMY_SKIP_AI));
+            copysrc[i].ai_frozen = true;
+        } else if (copysrc[i].ai_frozen) {
+            copysrc_thaw(i);
         }
         uint64_t act = copysrc[i].action;
         if (!act || LD64(act) != VT_GUARDIAN_AIM_BEAM || LD64(act + 8) != copysrc[i].actor) {
@@ -776,6 +827,7 @@ static void beam_ev(Cpu *c, const uint8_t *data, int len) {
     if (e.what == COOP_BEAM_SHOT) {
         struct BeamLaserView *v = lview_for(e.hash, false);
         if (v) lview_stop(c, v, true), v->last_ns = 0, v->hash = 0;
+        beam_aim_grace_clear(e.hash);
         if (!beam_mem()) return;
         float me[3];
         drop_me(me);
@@ -804,7 +856,10 @@ static void beam_ev(Cpu *c, const uint8_t *data, int len) {
     if (!beamlaser_on() || !beam_mem()) return;
     if (e.what == COOP_BEAM_AIM_END) {
         struct BeamLaserView *v = lview_for(e.hash, false);
-        if (v) lview_stop(c, v, true), v->last_ns = 0, v->hash = 0;
+        if (v) {
+            lview_stop(c, v, true), v->last_ns = 0, v->hash = 0;
+            beam_aim_grace_set(e.hash, plat_now_ns());
+        }
         return;
     }
     if (!foe || !foe->actor || !foe->following) return;  // (no copy here to draw it from)
@@ -828,12 +883,14 @@ static void beams_frame(Cpu *c) {
             }
             lview[i].on = false, lview[i].last_ns = 0, lview[i].hash = 0, lview[i].emitter = 0;
         }
+        for (int i = 0; i < BEAM_LASERS; i++) copysrc_thaw(i);
         memset(aimsrc, 0, sizeof aimsrc), memset(copysrc, 0, sizeof copysrc), memset(bflight, 0, sizeof bflight);
+        memset(aim_grace, 0, sizeof aim_grace);
         return;
     }
     float me[3];
     drop_me(me);
-    if (rav_n) beam_copies_quiet(c, me, now);
+    beam_copies_quiet(c, me, now);
     if (beamlaser_on()) beam_lasers_view(c, now);
     if (!rav_n) return;  // (nobody else here: nothing to send)
     char text[96];
@@ -851,4 +908,17 @@ static void beams_frame(Cpu *c) {
     }
     beam_ring(beam_shot_seen, &sc);
     if (beamlaser_on()) beam_lasers_owner(sc.area, now, true);
+}
+
+RT_ON_RESET(coop_beams_reset) {
+    beam_keys = 0;
+    aimsrc_scan_ns = copysrc_scan_ns = 0;
+    memset(aimsrc, 0, sizeof aimsrc);
+    memset(lview, 0, sizeof lview);
+    memset(copysrc, 0, sizeof copysrc);
+    memset(bflight, 0, sizeof bflight);
+    memset(aim_grace, 0, sizeof aim_grace);
+    memset(beam_foe_sent, 0, sizeof beam_foe_sent);
+    memset(beam_seen_ids, 0, sizeof beam_seen_ids);
+    beam_seen_n = 0;
 }

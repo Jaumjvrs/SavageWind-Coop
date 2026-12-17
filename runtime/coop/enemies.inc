@@ -3360,6 +3360,11 @@ static bool handfail_on(void) {
 static bool hand_failed(const struct Enemy *e, int g, uint64_t now) {
     return handfail_on() && g > 0 && e->fail_pid == g && now < e->fail_until;
 }
+static int guardlock_c = -1;
+static bool guardlock_active(const struct Enemy *e) {
+    return !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash) &&
+           env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c);
+}
 static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int best = -1, cur = e->guest_runs ? e->owner_pid : e->cand_pid;
     float bd = 1e30f, cd = 1e30f;
@@ -3382,8 +3387,9 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int want = cur;
     bool cur_ok = cur > 0 && cd < 1e29f;
     bool fighting = e->guest_runs && e->fight_ns && now - e->fight_ns < FIGHT_NS && cd < OWNER_FAR;
+    bool locked = e->guest_runs && guardlock_active(e);
     if (!cur_ok) want = best;
-    else if (best != cur && !fighting && now - e->cand_ns > OWNER_HOLD_NS && bd + OWNER_MARGIN < cd) want = best;
+    else if (best != cur && !fighting && !locked && now - e->cand_ns > OWNER_HOLD_NS && bd + OWNER_MARGIN < cd) want = best;
     if (want != cur) {
         e->cand_ns = now;
         if (e->guest_runs) {
@@ -3495,15 +3501,14 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             }
         }
         // (issue #34, PR 57 by ryanharbaoui24-svg, GUARDLOCK) Lock Guardian ownership while its targeting laser is
-        // charging so hand-over never aborts the shot. SAVAGEWIND_COOP_GUARDLOCK=0: off.
-        static int guardlock_c = -1;
-        if (!stal_lock && !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash) &&
-            env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c))
+        // charging (and through its brief pre-shot wind-up) so hand-over never aborts the shot.
+        // SAVAGEWIND_COOP_GUARDLOCK=0: off.
+        if (!stal_lock && guardlock_active(e))
             stal_lock = true;
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         // (NOTICE) the following side's copy noticed its Link while the running side's is not fighting: theirs now.
         // (want set: no distance / fight rule moves it back this frame; then BATTLE_HOLD keeps it while it fights)
-        if (notice_on() && body && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS &&
+        if (!stal_lock && notice_on() && body && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS &&
             (e->guest_runs ? enemy_noticed(e, now) : (flags & COOP_ENEMY_NOTICED) != 0)) {
             char oas[64] = "";
             float q[3], r[4];
@@ -3529,7 +3534,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             else if (h_recent) want = 0;
             if (want >= 0 && now - e->owner_ns > AGGRO_HOLD_NS && (bool)want != e->guest_runs && (!want || body))
                 e->guest_runs = want, e->aggro_handoff = want;
-        } else if (want < 0 && alertswap_on() && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS) {
+        } else if (!stal_lock && want < 0 && alertswap_on() && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS) {
             // (ALERTSWAP) the other player hit it just now, the runner's player not for AGGRO_NS: the other's now
             uint64_t run_hit = e->guest_runs ? e->peer_hit_ns : e->hurt_ns;
             uint64_t oth_hit = e->guest_runs ? e->hurt_ns : e->peer_hit_ns;
@@ -3646,8 +3651,8 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // 13:10: two camp lookouts dead in the host's save - dormant here, life 1, no body - changed hands ~30 times a
         // second for 4 s once the guest came: DORMANTHAND above gave them to the guest, this rule took them back in
         // the same frame. A copy with no body here cannot run anything, and a change made above this frame stands.)
-        if (want < 0 && !fighting && !alarmed && !e->alert_ns && !e->animal && campmates_on() && body && e->guest_runs == was &&
-            now - e->owner_ns > OWNER_HOLD_NS) {
+        if (!stal_lock && want < 0 && !fighting && !alarmed && !e->alert_ns && !e->animal && campmates_on() && body &&
+            e->guest_runs == was && now - e->owner_ns > OWNER_HOLD_NS) {
             const struct Enemy *l = camp_leader(e);
             if (l && l->guest_runs != e->guest_runs) {
                 e->guest_runs = l->guest_runs, e->aggro_handoff = false;

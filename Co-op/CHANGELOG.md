@@ -1,5 +1,23 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.8 (2026-12-17)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.7 (127): it connects to 0.6.7, but both players should
+update. The co-op files are not rebuilt.
+
+#### New
+- **macOS version (experimental, #132)**: `SavageWind-Coop-macos-arm64.zip` holds the **Savage Wind Co-op** app for
+  Apple Silicon Macs (macOS 15 or newer), with online co-op, voice chat and split screen (two players, each in their
+  own window, side by side). It needs normal Savage Wind 0.7.1-beta.1 for macOS set up first. **Not played on a real
+  Mac yet** (it builds and starts on GitHub's Mac machines): Mac players, please report how it goes. Guide:
+  docs/coop-macos.md.
+
+#### Fixed
+- **A Guardian or a Stal skeleton no longer changes hands in the middle of a fight (#133)**: when the player whose
+  game doesn't run it hit it, it could still pass to that player's game while it was locked (a Guardian aiming its
+  laser, a Stal body that fell apart), so the laser or the skeleton could reset or jump. Guardians also get a short
+  grace while aiming, and a Guardian turret left by a partner is released properly. Fix sent by kdsirius.
+
 ## 0.6.7 (2026-12-16)
 
 For Savage Wind 0.7.1-beta.1. **New co-op protocol (127): every player must update**; 0.6.7 doesn't connect to

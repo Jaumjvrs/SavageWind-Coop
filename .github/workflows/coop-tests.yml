@@ -26,3 +26,5 @@ jobs:
           install: mingw-w64-ucrt-x86_64-clang
       - run: clang -O1 -Iruntime tests/test_coop_net.c -lws2_32 -liphlpapi -o test_coop_net.exe
       - run: for m in "" guest sim events upnp; do ./test_coop_net.exe $m || exit 1; done
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian.exe
+      - run: ./test_coop_guardian.exe

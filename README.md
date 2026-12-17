@@ -8,7 +8,7 @@
 
 [![Download](https://img.shields.io/badge/download-latest%20release-2EA44F?style=for-the-badge)](https://github.com/Jaumjvrs/SavageWind-Coop/releases/latest)
 &nbsp;
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20(exp)-0078D6?style=for-the-badge)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(exp)-0078D6?style=for-the-badge)
 &nbsp;
 ![Players](https://img.shields.io/badge/players-2%E2%80%938-5DA130?style=for-the-badge)
 &nbsp;
@@ -77,7 +77,8 @@
 > - *"Allow this app on networks?"* (when hosting): click **Allow**, or your friends can't connect.
 
 The full player guide, with hosting help and fixes for common problems, is **[COOP-HOWTO.md](Co-op/COOP-HOWTO.md)**.
-On **Linux x86-64** (experimental), see **[docs/coop-linux.md](docs/coop-linux.md)**.
+On **Linux x86-64** (experimental), see **[docs/coop-linux.md](docs/coop-linux.md)**. On a **Mac with Apple Silicon**
+(experimental, not played on a real Mac yet), see **[docs/coop-macos.md](docs/coop-macos.md)**.
 
 ### Hosting online
 
@@ -154,7 +155,7 @@ can change shared things in your game (items, progress), so only play with peopl
   their game reloads the camp the way the plain game does and the weapon is back on its stand there.
 - Birds, fish and insects that appear at random are each player's own.
 - Some rare puzzles, cutscenes and boss fights haven't been tried in co-op yet. Tell us what breaks.
-- Windows, plus experimental Linux x86-64 support ([docs/coop-linux.md](docs/coop-linux.md); tested in containers, not yet on real Linux hardware or Steam Deck).
+- Windows, plus experimental Linux x86-64 support ([docs/coop-linux.md](docs/coop-linux.md); tested in containers, not yet on real Linux hardware or Steam Deck) and experimental macOS Apple Silicon support ([docs/coop-macos.md](docs/coop-macos.md); built and started on GitHub's Macs, not yet played on a real Mac).
 
 ## For developers
 
