@@ -1205,7 +1205,7 @@ bool split_audio_foreground() {
     return parent && GetForegroundWindow() == parent;
 }
 
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 #include "coop_split_linux.inc"  // (X11 / XWayland: the same design, see there)
 #else
 #include "split_audio.h"
@@ -1245,7 +1245,7 @@ void coop_split_shutdown() {}
 static std::atomic<int> g_audio_gen{0};
 int split_audio_generation() { return g_audio_gen.load(std::memory_order_relaxed); }
 
-#if defined(_WIN32) || defined(__linux__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
 namespace {
 bool audio_live_off() {
     const char *v = getenv("SAVAGEWIND_COOP_SPLITAUDIOLIVE");

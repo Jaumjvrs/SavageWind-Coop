@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Savage Wind co-op setup for Linux (once per PC): builds the co-op actor overlay (local/overlay next to this script)
+# Savage Wind co-op setup for Linux and macOS (once per PC): builds the co-op actor overlay (local/overlay next to this script)
 # from THIS PC's own game files using system python3 + oead from pip.
 #
 # Usage:
@@ -9,8 +9,40 @@ set -euo pipefail
 # pwd -P: the real path (atomic distros link /home to /var/home; the linked-path check below would refuse it, issue #130)
 COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 GAME_DIR="$(dirname "$COOP_DIR")"
-XDG_DEFAULT="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
+
+# (macOS, Apple Silicon: bash 3.2 and BSD tools, so no bash-4 syntax and no GNU-only options below)
+IS_MAC=0; [[ "$(uname -s)" == Darwin ]] && IS_MAC=1
+STAT_GNU=0; stat --version >/dev/null 2>&1 && STAT_GNU=1
+if (( IS_MAC )); then
+    # where the base game keeps extracted/, save/, savagewind.ini ... on a Mac
+    XDG_DEFAULT="$HOME/Library/Application Support/local.savagewind"
+    STEAM_LIB="libsteam_api.dylib"
+    STEAM_DEPTH=12  # (.app/Contents/... bundles sit deeper)
+else
+    XDG_DEFAULT="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
+    STEAM_LIB="libsteam_api.so"
+    STEAM_DEPTH=9
+fi
 XDG_SW="${SAVAGEWIND_DATA_ROOT:-$XDG_DEFAULT}"
+
+# portable helpers (GNU tools on Linux, BSD tools on macOS)
+file_size() { if (( STAT_GNU )); then stat -c %s "$1"; else stat -f %z "$1"; fi; }
+file_mtime() { if (( STAT_GNU )); then stat -c %Y "$1"; else stat -f %m "$1"; fi; }
+# canon_path <path>: the real path of an existing folder (realpath -m where there is one), else the path as given
+canon_path() {
+    local p="$1" r
+    if r="$(realpath -m "$p" 2>/dev/null)" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+    if [[ -d "$p" ]] && r="$(cd "$p" 2>/dev/null && pwd -P)" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+    printf '%s' "$p"
+}
+# force_borderless <ini>: rewrite an "fullscreen_mode = (auto|exclusive|nothing)" line (any case) to borderless
+force_borderless() {
+    local ini="$1" tmp
+    tmp="$(mktemp "${ini}.XXXXXX")"
+    awk '{ if (tolower($0) ~ /^[[:space:]]*fullscreen_mode[[:space:]]*=[[:space:]]*(auto|exclusive)?[[:space:]]*$/) print "fullscreen_mode = borderless"; else print }' "$ini" > "$tmp" \
+        && cat "$tmp" > "$ini"
+    rm -f "$tmp"
+}
 
 ROMFS="${SAVAGEWIND_ROMFS:-}"
 OUT_DIR="${COOP_OVERLAY_DIR:-$COOP_DIR/local/overlay}"
@@ -110,7 +142,7 @@ init_coop_ini() {
         return 0
     fi
     if grep -qE '^[[:space:]]*fullscreen_mode[[:space:]]*=' "$ini"; then
-        sed -i -E 's/^[[:space:]]*fullscreen_mode[[:space:]]*=[[:space:]]*(auto|exclusive)?[[:space:]]*$/fullscreen_mode = borderless/I' "$ini"
+        force_borderless "$ini"
     else
         printf '\nfullscreen_mode = borderless\n' >> "$ini"
     fi
@@ -123,12 +155,18 @@ find_or_create_python() {
             return 0
         fi
     else
-        echo "Error: python3 not found. Install Python 3.10-3.13 and python3-venv, then run setup_coop.sh again." >&2
+        if (( IS_MAC )); then
+            echo "Error: python3 not found. Run 'xcode-select --install' (or install Python 3.10-3.13 from python.org), then run setup_coop.sh again." >&2
+        else
+            echo "Error: python3 not found. Install Python 3.10-3.13 and python3-venv, then run setup_coop.sh again." >&2
+        fi
         exit 1
     fi
 
     local venv="$COOP_DIR/tools-ext/oead-venv"
-    if [[ -f "$venv/Scripts/python.exe" && ! -x "$venv/bin/python" ]]; then
+    if (( IS_MAC )); then
+        venv="$COOP_DIR/tools-ext/oead-venv-mac"
+    elif [[ -f "$venv/Scripts/python.exe" && ! -x "$venv/bin/python" ]]; then
         venv="$COOP_DIR/tools-ext/oead-venv-linux"
     fi
     local py="$venv/bin/python"
@@ -238,8 +276,8 @@ find_swmm_plus_dir() {
     if [[ "${SWMM_LAUNCHED:-}" == "1" && -n "${SAVAGEWIND_ROMFS_OVERLAY:-}" && -d "${SAVAGEWIND_ROMFS_OVERLAY}" ]]; then
         local inc="${SAVAGEWIND_ROMFS_OVERLAY%/}"
         local c_inc c_own
-        c_inc="$(realpath -m "$inc" 2>/dev/null || printf '%s' "$inc")"
-        c_own="$(realpath -m "$OUT_DIR" 2>/dev/null || printf '%s' "$OUT_DIR")"
+        c_inc="$(canon_path "$inc")"
+        c_own="$(canon_path "$OUT_DIR")"
         if [[ "$c_inc" != "$c_own" ]] && swmm_has_active_mods "$inc"; then
             printf '%s' "$inc"
             return 0
@@ -356,7 +394,7 @@ permod_zstd_tree() {
     local f
     while IFS= read -r -d '' f; do
         [[ "$(head -c 4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')" == 28b52ffd ]] && return 0
-    done < <(find "$1" -type f -print0 2>/dev/null | head -z -n 300)
+    done < <(find "$1" -type f -print0 2>/dev/null | tr '\0' '\n' | head -n 300 | tr '\n' '\0')
     return 1
 }
 permod_model_counts() {  # <dir>: "<models> <player models>" (Get-CoopModelCounts)
@@ -425,11 +463,11 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
     # (stamp 5, 2026-12-08: packed looks are converted again, --swmm-merged)
     # (stamp 6, 2026-12-08: the ticked options' logs/ too, for their deepmerge.aamp; an option with only logs counts)
     # (stamp 9, 2026-12-10: a packed look keeps its own voice bank and gets its hair pack; VOICEPACKED, HAIRMERGED)
-    stamp="$(stat -c '%s|%Y' "$arc")|9|$optstr"
+    stamp="$(file_size "$arc")|$(file_mtime "$arc")|9|$optstr"
     romfs="$cache/01007EF00011E000/romfs"
     if [[ -f "$cache/.stamp" && "$(head -n 1 "$cache/.stamp")" == "$stamp" && -d "$romfs" ]]; then
         printf '%s\n' "$romfs"
-        for o in "${opts[@]}"; do [[ -d "$cache/options/$o" ]] && printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; done
+        for o in ${opts[@]+"${opts[@]}"}; do [[ -d "$cache/options/$o" ]] && printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; done
         return 0
     fi
     # (2026-12-04, #44) every tool in turn until one unpacks it (.zip "swmm-slim" packages: also unzip; 7zr reads no zip)
@@ -443,21 +481,21 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
         if [[ "$tool" == bsdtar ]]; then
             bsdtar -xf "$arc" -C "$tmp" '01007EF00011E000/romfs' >/dev/null 2>&1 || true
             bsdtar -xf "$arc" -C "$tmp" 'logs' >/dev/null 2>&1 || true  # (stamp 3: the BNP logs, e.g. logs/aslist.aamp)
-            for o in "${opts[@]}"; do
+            for o in ${opts[@]+"${opts[@]}"}; do
                 bsdtar -xf "$arc" -C "$tmp" "options/$o/01007EF00011E000/romfs" >/dev/null 2>&1 || true
                 bsdtar -xf "$arc" -C "$tmp" "options/$o/logs" >/dev/null 2>&1 || true
             done
         elif [[ "$tool" == unzip ]]; then
             local pats=('01007EF00011E000/romfs/*' 'logs/*')
-            for o in "${opts[@]}"; do pats+=("options/$o/01007EF00011E000/romfs/*" "options/$o/logs/*"); done
+            for o in ${opts[@]+"${opts[@]}"}; do pats+=("options/$o/01007EF00011E000/romfs/*" "options/$o/logs/*"); done
             unzip -qo "$arc" "${pats[@]}" -d "$tmp" >/dev/null 2>&1 || true
         else
             local incl=('-ir!01007EF00011E000/romfs/*' '-i!logs/*')
-            for o in "${opts[@]}"; do incl+=("-ir!options/$o/01007EF00011E000/romfs/*" "-ir!options/$o/logs/*"); done
+            for o in ${opts[@]+"${opts[@]}"}; do incl+=("-ir!options/$o/01007EF00011E000/romfs/*" "-ir!options/$o/logs/*"); done
             "$tool" x -y -bd "-o$tmp" "$arc" "${incl[@]}" >/dev/null 2>&1 || true
         fi
         [[ -d "$tmp/01007EF00011E000/romfs" ]] && { ok=1; break; }
-        permod_slim "$arc" "$tmp" "$tool" "${opts[@]}" && { ok=1; break; }
+        permod_slim "$arc" "$tmp" "$tool" ${opts[@]+"${opts[@]}"} && { ok=1; break; }
         permod_log "$tool could not unpack $(basename "$arc")"
     done
     if (( ! ok )); then rm -rf "$tmp"; return 1; fi
@@ -465,7 +503,7 @@ permod_unpack() {  # <archive> <cache dir> [<opt|opt..>] -> prints the unpacked 
     printf '%s\n' "$stamp" > "$cache/.stamp"
     printf '%s\n' "$romfs"
     local miss=0
-    for o in "${opts[@]}"; do
+    for o in ${opts[@]+"${opts[@]}"}; do
         if [[ -d "$cache/options/$o" ]]; then printf '%s\n' "$cache/options/$o/01007EF00011E000/romfs"; else miss=$((miss + 1)); fi
     done
     (( miss )) && permod_log "$miss ticked SWMM option(s) not found in $(basename "$arc")" >&2
@@ -541,7 +579,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     permod_log "SWMM storage $storage, ${#ids[@]} enabled mod(s): $(IFS=';'; echo "${names[*]:-}")"
     (( ${#ids[@]} )) || return 1
     # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
-    local -A pkg_of=() pkg_size=() pkg_len=()
+    local pkg_of=() pkg_size=() pkg_len=()  # (indexed by the mod's number; plain arrays: macOS has bash 3.2, no local -A)
     local pk base stem i k best bestlen sz nn pkgs=()
     for pk in "$storage"/tmp/*.bnp "$storage"/tmp/*.7z "$storage"/tmp/*.zip; do  # (#44: SWMM+ "swmm-slim" packages are .zip)
         [[ -f "$pk" ]] || continue
@@ -556,7 +594,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             (( k > bestlen )) && { best=$i; bestlen=$k; }
         done
         (( best >= 0 )) || continue
-        sz="$(stat -c %s "$pk")"
+        sz="$(file_size "$pk")"
         # (two packages of one mod: the better name match wins (#79: a mod's BCML and UKMM variants both in tmp); the
         # same match, a standalone and an all-in-one: the bigger one)
         if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_len[$best]} < bestlen )) ||
@@ -566,7 +604,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     # (#69, 2026-12-06) SWMM 0.2.6 can leave tmp without a mod's package: the original zip it installed stays in its
     # mods folder (mods/<file> or mods/<folder>/<file>). Used for a mod with no package in tmp (tmp's wins); a package
     # there is also matched by the folder it is in.
-    local -A from_mods=()
+    local from_mods=()
     local cand from_log=()
     if [[ -d "$storage/mods" ]]; then
         while IFS= read -r -d '' pk; do
@@ -584,17 +622,17 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             done
             (( best >= 0 )) || continue
             [[ -n "${pkg_of[$best]:-}" && -z "${from_mods[$best]:-}" ]] && continue
-            sz="$(stat -c %s "$pk")"
+            sz="$(file_size "$pk")"
             if [[ -z "${pkg_of[$best]:-}" ]] || (( ${pkg_len[$best]} < bestlen )) ||
                (( ${pkg_len[$best]} == bestlen && ${pkg_size[$best]} < sz )); then
                 pkg_of[$best]="$pk"; pkg_size[$best]=$sz; pkg_len[$best]=$bestlen; from_mods[$best]=1
             fi
         done < <(find "$storage/mods" -maxdepth 4 -type f \( -iname '*.bnp' -o -iname '*.7z' -o -iname '*.zip' \) -print0 2>/dev/null)
-        for i in "${!from_mods[@]}"; do from_log+=("${names[$i]} <- $(basename "${pkg_of[$i]}")"); done
+        for i in ${from_mods[@]+"${!from_mods[@]}"}; do from_log+=("${names[$i]} <- $(basename "${pkg_of[$i]}")"); done
         (( ${#from_log[@]} )) && permod_log "packages from SWMM's mods folder (none in tmp): $(IFS=';'; echo "${from_log[*]}")"
     fi
     local cache="$COOP_DIR/$PROFILE/looks-cache" looks=() worlds=() targets=() tl dir slug nm lbase n j fam dirs=() od
-    local -A used=()
+    local used=$'\n'  # (newline-delimited set of the look names used, lowercase)
     local skipped=() looknames=() worldnames=()
     for i in "${!ids[@]}"; do
         name="${names[$i]}"
@@ -610,11 +648,11 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         pk="${pkg_of[$i]}"
         slug="${norms[$i]}"; [[ -n "$slug" ]] || slug="${ids[$i]}"
         dirs=()
-        mapfile -t dirs < <(permod_unpack "$pk" "$cache/$slug" "${optsof[$i]:-}" && echo OK)
-        if (( ${#dirs[@]} < 2 )) || [[ "${dirs[-1]}" != OK ]]; then
+        while IFS= read -r line; do dirs+=("$line"); done < <(permod_unpack "$pk" "$cache/$slug" "${optsof[$i]:-}" && echo OK)
+        if (( ${#dirs[@]} < 2 )) || [[ "${dirs[${#dirs[@]}-1]}" != OK ]]; then
             permod_log "could not unpack $(basename "$pk") for '$name' (install p7zip); taken from SWMM's merged overlay"; skipped+=("$name"); continue
         fi
-        unset 'dirs[-1]'; dir="${dirs[0]}"
+        unset "dirs[$(( ${#dirs[@]} - 1 ))]"; dir="${dirs[0]}"
         islook=0; permod_is_look_dir "$dir" && islook=1
         # (#88) a texture pack has Link/armor models too: a world mod when it has 200+ models and under a third of
         # them are player models (Armor_*, Link*, Player_*), as on Windows (Get-CoopModelCounts)
@@ -654,12 +692,12 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
             nm="${nm:0:24}"; nm="$(printf '%s' "$nm" | sed -E 's/[[:space:]]+$//')"
             [[ -n "$nm" ]] || nm="Mod look"
             lbase="$nm"; n=2
-            while [[ -n "${used[${nm,,}]:-}" ]]; do nm="$lbase $n"; n=$((n + 1)); done
-            used[${nm,,}]=1
+            while [[ "$used" == *$'\n'"$(printf '%s' "$nm" | tr '[:upper:]' '[:lower:]')"$'\n'* ]]; do nm="$lbase $n"; n=$((n + 1)); done
+            used+="$(printf '%s' "$nm" | tr '[:upper:]' '[:lower:]')"$'\n'
             permod_log "'$name' <- $(basename "$pk"): character look '$nm'"
             looks+=(--look "$nm=$dir")
             looknames+=("$name")
-            for od in "${dirs[@]:1}"; do looks+=(--look-option "$nm=$od"); done
+            for od in ${dirs[@]+"${dirs[@]:1}"}; do looks+=(--look-option "$nm=$od"); done
             if (( ${#dirs[@]} > 1 )); then permod_log "'$nm' with its ticked SWMM option(s): ${optsof[$i]//|/; }"; fi
         else
             permod_log "'$name' <- $(basename "$pk"): world mod"
@@ -673,7 +711,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     (( ${#looks[@]} == 0 )) && permod_log "no character look among the SWMM mods; ${#worldnames[@]} world mod(s) applied"
     # (2026-12-04, #44) never drop a mod silently: SWMM's merged overlay comes last as a world layer (build_overlay.py
     # leaves out every file the character-look mods ship); the names go to savagewind-mods.txt
-    local fall=() names_out=("${looknames[@]}" "${worldnames[@]}")
+    local fall=() names_out=(${looknames[@]+"${looknames[@]}"} ${worldnames[@]+"${worldnames[@]}"})
     if (( ${#skipped[@]} )); then
         if [[ -d "$1" ]]; then
             fall=(--world-fallback "$1"); names_out+=("${skipped[@]}")
@@ -683,10 +721,10 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
         fi
     fi
     local nameargs=()
-    local -A seen_name=()  # (#78: a packed look is both a look and a merged-overlay mod)
-    for n in "${names_out[@]}"; do [[ -n "${seen_name[$n]:-}" ]] && continue; seen_name[$n]=1; nameargs+=(--mod-name "$n"); done
+    local seen_name=$'\n'  # (#78: a packed look is both a look and a merged-overlay mod; newline-delimited set)
+    for n in ${names_out[@]+"${names_out[@]}"}; do [[ "$seen_name" == *$'\n'"$n"$'\n'* ]] && continue; seen_name+="$n"$'\n'; nameargs+=(--mod-name "$n"); done
     (( packedlook )) && nameargs+=(--swmm-merged "$permod_merged")
-    PERMOD_ARGS=("${looks[@]}" "${worlds[@]}" "${targets[@]}" "${fall[@]}" "${nameargs[@]}")
+    PERMOD_ARGS=(${looks[@]+"${looks[@]}"} ${worlds[@]+"${worlds[@]}"} ${targets[@]+"${targets[@]}"} ${fall[@]+"${fall[@]}"} ${nameargs[@]+"${nameargs[@]}"})
 }
 
 if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
@@ -697,8 +735,8 @@ if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
         swmm_en=1; swmm_ov=""
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%$'\r'}"
-            if [[ "$line" =~ ^[[:space:]]*([^=]+?)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
-                k="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$line" =~ ^[[:space:]]*([^=]+)=[[:space:]]*(.*)[[:space:]]*$ ]]; then  # (no lazy "+?": BSD regex on macOS)
+                k="$(printf '%s' "${BASH_REMATCH[1]}" | sed -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
                 v="$(printf '%s' "${BASH_REMATCH[2]}" | sed -e 's/[[:space:]]*$//')"
                 if [[ "$k" == "enabled" ]]; then
                     vl="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
@@ -718,7 +756,7 @@ if [[ "$EXPLICIT_MODS" -eq 0 && "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
         seen_roots=()
         for cand in "$COOP_DIR/$PROFILE" "$GAME_DIR" "$XDG_SW" "$XDG_DEFAULT" "$romfs_root"; do
             [[ -n "$cand" && -f "$cand/mods.txt" ]] || continue
-            canon="$(realpath -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+            canon="$(canon_path "$cand")"
             dup=0
             for s in "${seen_roots[@]:-}"; do [[ "$s" == "$canon" ]] && dup=1 && break; done
             (( dup )) && continue
@@ -735,7 +773,7 @@ if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]] && (( ${#MOD_ARGS[@]} )); then
         if [[ "${MOD_ARGS[$ai]}" == "--mods" ]] && (( ai + 1 < ${#MOD_ARGS[@]} )); then
             ai=$((ai + 1))
             if permod_args "${MOD_ARGS[$ai]}"; then
-                new_args+=("${PERMOD_ARGS[@]}")
+                new_args+=(${PERMOD_ARGS[@]+"${PERMOD_ARGS[@]}"})
             else
                 new_args+=(--mods "${MOD_ARGS[$ai]}")
             fi
@@ -743,21 +781,22 @@ if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]] && (( ${#MOD_ARGS[@]} )); then
             new_args+=("${MOD_ARGS[$ai]}")
         fi
     done
-    MOD_ARGS=("${new_args[@]}")
+    MOD_ARGS=(${new_args[@]+"${new_args[@]}"})
 fi
 if [[ "${SAVAGEWIND_COOP_SETUP_DRYRUN:-}" == "1" ]]; then printf 'builder args:'; printf ' [%s]' "${MOD_ARGS[@]:-}"; echo; exit 0; fi
 
-# (coop-steam, GitHub #29) Optional Steam connection mode: copy the 64-bit libsteam_api.so from a Steam game the player
+# (coop-steam, GitHub #29) Optional Steam connection mode: copy the 64-bit libsteam_api.so (macOS: libsteam_api.dylib) from a Steam game the player
 # already owns into this folder (the mod never ships Valve's library). Picks the newest copy (file time) that has the
 # networking API the mod needs. Never fails the setup: without it Steam mode is just unavailable.
 copy_steam_api() {
-    local dest="$COOP_DIR/libsteam_api.so" root vdf lib best="" best_t=0 f t
+    local dest="$COOP_DIR/$STEAM_LIB" root vdf lib best="" best_t=0 f t
     local -a roots=() libs=()
     for root in "$HOME/.steam/steam" "$HOME/.steam/root" "$HOME/.local/share/Steam" \
-                "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" "$HOME/snap/steam/common/.local/share/Steam"; do
+                "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" "$HOME/snap/steam/common/.local/share/Steam" \
+                "$HOME/Library/Application Support/Steam"; do
         [[ -d $root ]] && roots+=("$(cd "$root" && pwd -P)")
     done
-    for root in "${roots[@]}"; do
+    for root in ${roots[@]+"${roots[@]}"}; do
         libs+=("$root")
         vdf="$root/steamapps/libraryfolders.vdf"
         [[ -f $vdf ]] && while IFS= read -r lib; do libs+=("$lib"); done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$vdf")
@@ -765,22 +804,31 @@ copy_steam_api() {
     while IFS= read -r lib; do
         [[ -n $lib && -d $lib/steamapps/common ]] || continue
         while IFS= read -r -d '' f; do
-            # 64-bit ELF (EI_CLASS 2) with the flat networking API
-            [[ $(head -c 5 "$f" | tail -c 1 | od -An -tu1 | tr -d ' ') == 2 ]] || continue
+            if (( IS_MAC )); then
+                # Apple Silicon: an arm64 (or universal) Mach-O with the flat networking API
+                if command -v lipo >/dev/null 2>&1; then
+                    lipo -archs "$f" 2>/dev/null | grep -qw arm64 || continue
+                else
+                    [[ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" == cffaedfe || "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" == cafebabe ]] || continue
+                fi
+            else
+                # 64-bit ELF (EI_CLASS 2) with the flat networking API
+                [[ $(head -c 5 "$f" | tail -c 1 | od -An -tu1 | tr -d ' ') == 2 ]] || continue
+            fi
             grep -q 'SteamAPI_SteamNetworkingMessages_SteamAPI_v002' "$f" || continue
-            t=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+            t=$(file_mtime "$f" 2>/dev/null || echo 0)
             if (( t > best_t )); then best=$f; best_t=$t; fi
-        done < <(find "$lib/steamapps/common" -maxdepth 9 -name libsteam_api.so -type f -print0 2>/dev/null)
-    done < <(printf '%s\n' "${libs[@]}" | sort -u)
+        done < <(find "$lib/steamapps/common" -maxdepth "$STEAM_DEPTH" -name "$STEAM_LIB" -type f -print0 2>/dev/null)
+    done < <(printf '%s\n' ${libs[@]+"${libs[@]}"} | sort -u)
     if [[ -z $best ]]; then
-        if [[ -f $dest ]]; then echo "Steam mode: keeping the libsteam_api.so already in this folder."
-        else echo "Steam mode unavailable: no Steam game with libsteam_api.so found (Direct still works)."; fi
+        if [[ -f $dest ]]; then echo "Steam mode: keeping the $STEAM_LIB already in this folder."
+        else echo "Steam mode unavailable: no Steam game with $STEAM_LIB found (Direct still works)."; fi
         return 0
     fi
-    if [[ -f $dest ]] && cmp -s "$best" "$dest"; then echo "Steam mode: libsteam_api.so is ready."; return 0; fi
+    if [[ -f $dest ]] && cmp -s "$best" "$dest"; then echo "Steam mode: $STEAM_LIB is ready."; return 0; fi
     if cp -f -- "$best" "$dest" 2>/dev/null; then
-        echo "Steam mode: copied libsteam_api.so from your Steam game '$(printf '%s' "${best#*/steamapps/common/}" | cut -d/ -f1)'."
-    else echo "Steam mode unavailable: could not copy libsteam_api.so (Direct still works)."; fi
+        echo "Steam mode: copied $STEAM_LIB from your Steam game '$(printf '%s' "${best#*/steamapps/common/}" | cut -d/ -f1)'."
+    else echo "Steam mode unavailable: could not copy $STEAM_LIB (Direct still works)."; fi
     return 0
 }
 

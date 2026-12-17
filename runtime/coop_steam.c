@@ -250,7 +250,11 @@ static void set_app_env(void) {
     _putenv("SteamGameId=" STEAM_APP_ID);
 }
 #else
+#ifdef __APPLE__
+#define STEAM_LIB_NAME "libsteam_api.dylib"  // (macOS: play_coop.sh sets SAVAGEWIND_STEAM_DLL; /proc below just fails)
+#else
 #define STEAM_LIB_NAME "libsteam_api.so"
+#endif
 static void *load_library(const char **where) {
     const char *env = getenv("SAVAGEWIND_STEAM_DLL");
     if (env && *env) {

@@ -1,23 +1,71 @@
 #!/usr/bin/env bash
-# Savage Wind co-op (experimental) - start the game on Linux for playing together online.
+# Savage Wind co-op (experimental) - start the game on Linux or macOS (Apple Silicon) for playing together online.
 #
 #   Host:  ./play_coop.sh --code <join code>
 #   Join:  ./play_coop.sh --join 1.2.3.4 --code <join code>
 #   Menu:  ./play_coop.sh --menu
 #          co-op set up in the game (title screen > Co-op, or Options > Co-op); --join/--port/--code are ignored.
 #
-# Uses the co-op Linux build (savagewind + swgame.so) and the co-op actor overlay (local/overlay next to this
+# Uses the co-op build (savagewind + swgame.so on Linux, swgame.dylib on macOS) and the co-op actor overlay (local/overlay next to this
 # script), with its own data folder "play" next to it: settings, shader cache and a CO-OP COPY of the save (copied
 # from the normal game the first time; the normal save is never written).
 # Split screen (players 2-4 on this PC, one window): ./play_coop.sh --split, then Co-op > Split screen > Add player 2.
-# It needs X11: on a Wayland desktop (and the Steam Deck) the game runs through XWayland (SDL_VIDEO_DRIVER=x11, the
-# default here; --wayland keeps native Wayland, without split screen).
+# Linux: split screen needs X11: on a Wayland desktop (and the Steam Deck) the game runs through XWayland
+# (SDL_VIDEO_DRIVER=x11, the default here; --wayland keeps native Wayland, without split screen).
+# macOS: split screen needs no X11 (every player gets a window of their own); --wayland does nothing there.
 set -euo pipefail
 
 # pwd -P: the real path (atomic distros link /home to /var/home; the linked-path check below would refuse it, issue #130)
 COOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 GAME_DIR="$(dirname "$COOP_DIR")"
-XDG_SW="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
+
+# (macOS, Apple Silicon: bash 3.2 and BSD tools, so no bash-4 syntax and no GNU-only options below)
+IS_MAC=0; [[ "$(uname -s)" == Darwin ]] && IS_MAC=1
+STAT_GNU=0; stat --version >/dev/null 2>&1 && STAT_GNU=1
+if (( IS_MAC )); then
+    PLATFORM_NAME="macOS"
+    # where the base game keeps extracted/, save/, savagewind.ini ... on a Mac
+    XDG_SW="$HOME/Library/Application Support/local.savagewind"
+    LIB_EXT="dylib"
+    STEAM_LIB="libsteam_api.dylib"
+else
+    PLATFORM_NAME="Linux"
+    XDG_SW="${XDG_DATA_HOME:-$HOME/.local/share}/savagewind"
+    LIB_EXT="so"
+    STEAM_LIB="libsteam_api.so"
+fi
+# portable helpers (GNU tools on Linux, BSD tools on macOS)
+sha256_of() {  # <file>: only the hash
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+sha256_stdin() {  # the hash of stdin
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'; else shasum -a 256 | awk '{print $1}'; fi
+}
+# canon_path <path>: the real path of an existing folder (realpath -m where there is one), else the path as given
+canon_path() {
+    local p="$1" r
+    if r="$(realpath -m "$p" 2>/dev/null)" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+    if [[ -d "$p" ]] && r="$(cd "$p" 2>/dev/null && pwd -P)" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+    printf '%s' "$p"
+}
+# mod_manifest <dir>: "relative path<TAB>size<TAB>mtime" per file (hidden paths left out), unsorted; only a fingerprint
+if find /dev/null -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    mod_manifest() { find "$1" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null; }
+else
+    mod_manifest() {
+        local sflag=-f fmt=$'%N\t%z\t%m'
+        if (( STAT_GNU )); then sflag=-c; fmt=$'%n\t%s\t%Y'; fi
+        (cd "$1" 2>/dev/null && find . -type f ! -path '*/.*' -exec stat "$sflag" "$fmt" {} + 2>/dev/null) | sed -e 's|^\./||'
+    }
+fi
+# force_borderless <ini>: rewrite an "fullscreen_mode = (auto|exclusive|nothing)" line (any case) to borderless
+force_borderless() {
+    local ini="$1" tmp
+    tmp="$(mktemp "${ini}.XXXXXX")"
+    awk '{ if (tolower($0) ~ /^[[:space:]]*fullscreen_mode[[:space:]]*=[[:space:]]*(auto|exclusive)?[[:space:]]*$/) print "fullscreen_mode = borderless"; else print }' "$ini" > "$tmp" \
+        && cat "$tmp" > "$ini"
+    rm -f "$tmp"
+}
 
 JOIN=""
 ASK_JOIN=0
@@ -33,10 +81,10 @@ EXCLUSIVE=0
 WAYLAND=0
 
 usage() {
-    cat <<'EOF'
+    cat <<EOF
 Usage: ./play_coop.sh [options]
 
-Start Savage Wind co-op on Linux (Host, Join, or in-game Co-op menu).
+Start Savage Wind co-op on $PLATFORM_NAME (Host, Join, or in-game Co-op menu).
 
 Options:
   --join <ip[:port]>     Join the host at IPv4 address (or ip:port); omit to host
@@ -51,12 +99,24 @@ Options:
   --exclusive            Do not force fullscreen_mode = borderless in play/savagewind.ini
   --foreground           Wait for the game process in the foreground instead of backgrounding
   --split                Split screen on this PC: like --menu; add players in Co-op > Split screen
+EOF
+    if (( IS_MAC )); then
+        cat <<'EOF'
+  --wayland              (no effect on macOS)
+  -h, --help             Show this help message
+
+Split screen on macOS: every player gets a window of their own (no X11 needed).
+Each extra player has a data folder play/split-playerN (a copy of player 1's save, made once).
+EOF
+    else
+        cat <<'EOF'
   --wayland              Native Wayland instead of XWayland (no split screen then)
   -h, --help             Show this help message
 
 Split screen needs X11 (on Wayland desktops and the Steam Deck: XWayland, used by default).
 Each extra player has a data folder play/split-playerN (a copy of player 1's save, made once).
 EOF
+    fi
 }
 
 FOREGROUND=0
@@ -206,7 +266,7 @@ if [[ -z "$EXTRACTED" || ! -d "$EXTRACTED/romfs" ]]; then
     exit 1
 fi
 
-# Locate the Linux co-op executable (savagewind) and game library (swgame.so).
+# Locate the co-op executable (savagewind) and game library (swgame.so on Linux, swgame.dylib on macOS).
 EXE="${SAVAGEWIND_COOP_EXE:-}"
 LIBRARY="${SAVAGEWIND_GAME_LIB:-}"
 SOURCE_BUILD=0
@@ -228,20 +288,20 @@ if [[ -z "$EXE" ]]; then
     done
 fi
 if [[ -z "$EXE" || ! -x "$EXE" ]]; then
-    echo "Error: Co-op Linux executable (savagewind) not found. Build it first or set SAVAGEWIND_COOP_EXE." >&2
+    echo "Error: Co-op $PLATFORM_NAME executable (savagewind) not found. Build it first or set SAVAGEWIND_COOP_EXE." >&2
     exit 1
 fi
 
 if [[ -z "$LIBRARY" ]]; then
     exe_dir="$(dirname "$EXE")"
-    if [[ -f "$exe_dir/swgame.so" ]]; then
-        LIBRARY="$exe_dir/swgame.so"
-    elif [[ -f "$EXTRACTED/swgame.so" ]]; then
-        LIBRARY="$EXTRACTED/swgame.so"
+    if [[ -f "$exe_dir/swgame.$LIB_EXT" ]]; then
+        LIBRARY="$exe_dir/swgame.$LIB_EXT"
+    elif [[ -f "$EXTRACTED/swgame.$LIB_EXT" ]]; then
+        LIBRARY="$EXTRACTED/swgame.$LIB_EXT"
     fi
 fi
 if [[ -z "$LIBRARY" || ! -f "$LIBRARY" ]]; then
-    echo "Error: Missing swgame.so - the Linux game library is not built or set up on this PC." >&2
+    echo "Error: Missing swgame.$LIB_EXT - the $PLATFORM_NAME game library is not built or set up on this PC." >&2
     exit 1
 fi
 
@@ -357,8 +417,8 @@ find_swmm_plus_dir() {
     if [[ "${SWMM_LAUNCHED:-}" == "1" && -n "${SAVAGEWIND_ROMFS_OVERLAY:-}" && -d "${SAVAGEWIND_ROMFS_OVERLAY}" ]]; then
         local inc="${SAVAGEWIND_ROMFS_OVERLAY%/}"
         local c_inc c_own
-        c_inc="$(realpath -m "$inc" 2>/dev/null || printf '%s' "$inc")"
-        c_own="$(realpath -m "$OVERLAY" 2>/dev/null || printf '%s' "$OVERLAY")"
+        c_inc="$(canon_path "$inc")"
+        c_own="$(canon_path "$OVERLAY")"
         if [[ "$c_inc" != "$c_own" ]] && swmm_has_active_mods "$inc"; then
             printf '%s' "$inc"
             return 0
@@ -408,8 +468,8 @@ if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
         swmm_en=1; swmm_ov=""
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%$'\r'}"
-            if [[ "$line" =~ ^[[:space:]]*([^=]+?)[[:space:]]*=[[:space:]]*(.*)[[:space:]]*$ ]]; then
-                k="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')"
+            if [[ "$line" =~ ^[[:space:]]*([^=]+)=[[:space:]]*(.*)[[:space:]]*$ ]]; then  # (no lazy "+?": BSD regex on macOS)
+                k="$(printf '%s' "${BASH_REMATCH[1]}" | sed -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
                 v="$(printf '%s' "${BASH_REMATCH[2]}" | sed -e 's/[[:space:]]*$//')"
                 if [[ "$k" == "enabled" ]]; then
                     vl="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
@@ -430,7 +490,7 @@ if [[ "${SAVAGEWIND_COOP_MODS:-}" != "0" ]]; then
         seen_roots=()
         for cand in "$DATA_DIR" "$GAME_DIR" "$XDG_SW" "$ext_root"; do
             [[ -n "$cand" && -f "$cand/mods.txt" ]] || continue
-            canon="$(realpath -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+            canon="$(canon_path "$cand")"
             dup=0
             for s in "${seen_roots[@]:-}"; do [[ "$s" == "$canon" ]] && dup=1 && break; done
             (( dup )) && continue
@@ -472,9 +532,9 @@ compute_mods_fp() {
     if [[ -n "$MOD_SWMM_DIR" ]]; then
         layers=$((layers + 1))
         manifest+="SWMM|$MOD_SWMM_DIR"$'\n'
-        manifest+="$(find "$MOD_SWMM_DIR" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)"$'\n'
+        manifest+="$(mod_manifest "$MOD_SWMM_DIR" | LC_ALL=C sort)"$'\n'
         if [[ -f "$MOD_SWMM_DIR/savagewind-mods.txt" ]]; then
-            manifest+="SWMMLIST|$(sha256sum "$MOD_SWMM_DIR/savagewind-mods.txt" | awk '{print $1}')"$'\n'
+            manifest+="SWMMLIST|$(sha256_of "$MOD_SWMM_DIR/savagewind-mods.txt")"$'\n'
         fi
     fi
     local root line first_line state id mod_dir romfs_sub rel top
@@ -504,14 +564,14 @@ compute_mods_fp() {
                 romfs_sub="$(modstab_find_romfs "$mod_dir")"
                 manifest+="MODSTAB|$root|$id|${romfs_sub:+romfs}"$'\n'
                 if [[ -n "$romfs_sub" ]]; then
-                    manifest+="$(find "$romfs_sub" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)"$'\n'
+                    manifest+="$(mod_manifest "$romfs_sub" | LC_ALL=C sort)"$'\n'
                 else
                     while IFS= read -r rel; do
                         [[ -z "$rel" ]] && continue
                         top="${rel%%$'\t'*}"
                         if [[ "$top" != */* ]] && modstab_is_ignored_top "$top"; then continue; fi
                         manifest+="$rel"$'\n'
-                    done < <(find "$mod_dir" -type f ! -path '*/.*' -printf '%P\t%s\t%T@\n' 2>/dev/null | LC_ALL=C sort)
+                    done < <(mod_manifest "$mod_dir" | LC_ALL=C sort)
                 fi
             fi
         done < "$root/mods.txt"
@@ -519,7 +579,7 @@ compute_mods_fp() {
     if (( layers == 0 )); then
         printf 'none'
     else
-        printf '%s' "$manifest" | sha256sum | awk '{print $1}'
+        printf '%s' "$manifest" | sha256_stdin
     fi
 }
 
@@ -592,7 +652,7 @@ if [[ "$EXCLUSIVE" -eq 0 && "${SAVAGEWIND_COOP_EXCLUSIVE:-}" != "1" ]]; then
     if [[ ! -f "$INI" ]]; then
         printf 'settings_version = 4\nfullscreen_mode = borderless\n' > "$INI"
     elif grep -qE '^[[:space:]]*fullscreen_mode[[:space:]]*=' "$INI"; then
-        sed -i -E 's/^[[:space:]]*fullscreen_mode[[:space:]]*=[[:space:]]*(auto|exclusive)?[[:space:]]*$/fullscreen_mode = borderless/I' "$INI"
+        force_borderless "$INI"
     else
         printf '\nfullscreen_mode = borderless\n' >> "$INI"
     fi
@@ -651,17 +711,26 @@ export SAVAGEWIND_GAME_LIB="$LIBRARY"
 export SAVAGEWIND_NO_LAUNCHER="1"
 export SAVAGEWIND_ROMFS_OVERLAY="$OVERLAY"
 export SAVAGEWIND_DLL_DIR="${SAVAGEWIND_DLL_DIR:-$COOP_DIR}"
-# (coop-steam) the optional Steam connection mode loads the libsteam_api.so that setup copied from the player's own Steam game
-[[ -f "$COOP_DIR/libsteam_api.so" && -z "${SAVAGEWIND_STEAM_DLL:-}" ]] && export SAVAGEWIND_STEAM_DLL="$COOP_DIR/libsteam_api.so"
+# (coop-steam) the optional Steam connection mode loads the libsteam_api.so (macOS: .dylib) that setup copied from the player's own Steam game
+[[ -f "$COOP_DIR/$STEAM_LIB" && -z "${SAVAGEWIND_STEAM_DLL:-}" ]] && export SAVAGEWIND_STEAM_DLL="$COOP_DIR/$STEAM_LIB"
 export SWMM_MODS="0"
 
-# Split screen puts every player's window into one X11 window: SDL on its x11 driver (XWayland on a Wayland desktop)
-if [[ "$WAYLAND" -eq 1 ]]; then
-    unset SDL_VIDEO_DRIVER
-elif [[ -n "${DISPLAY:-}" ]]; then
-    export SDL_VIDEO_DRIVER=x11
-elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    echo "Note: no X display (XWayland) found: split screen is unavailable." >&2
+if (( IS_MAC )); then
+    # macOS: split screen needs no X11 (a window per player), so SDL's video driver is left alone. The Vulkan driver
+    # (MoltenVK) ships in the package: point the Vulkan loader at its manifest unless the player set one.
+    if [[ -f "$COOP_DIR/vulkan/icd.d/MoltenVK_icd.json" && -z "${VK_DRIVER_FILES:-}" && -z "${VK_ICD_FILENAMES:-}" ]]; then
+        export VK_DRIVER_FILES="$COOP_DIR/vulkan/icd.d/MoltenVK_icd.json"
+        export VK_ICD_FILENAMES="$COOP_DIR/vulkan/icd.d/MoltenVK_icd.json"
+    fi
+else
+    # Split screen puts every player's window into one X11 window: SDL on its x11 driver (XWayland on a Wayland desktop)
+    if [[ "$WAYLAND" -eq 1 ]]; then
+        unset SDL_VIDEO_DRIVER
+    elif [[ -n "${DISPLAY:-}" ]]; then
+        export SDL_VIDEO_DRIVER=x11
+    elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        echo "Note: no X display (XWayland) found: split screen is unavailable." >&2
+    fi
 fi
 
 unset SAVAGEWIND_CONTROL SAVAGEWIND_HIDDEN SAVAGEWIND_TEST_WARP SAVAGEWIND_INPUT SAVAGEWIND_LOG_FILES \
