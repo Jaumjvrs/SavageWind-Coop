@@ -28,6 +28,7 @@ out="$C/Resources/Co-op"
 name=SavageWind-Coop-macos-arm64.zip
 PY=${PYTHON:-python3.12}
 
+chmod +x tools/*.sh  # (the public repository keeps no executable bits on upstream's tool scripts)
 echo "== 1/5 libraries"
 make deps
 

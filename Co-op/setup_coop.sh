@@ -579,7 +579,7 @@ permod_args() {  # <merged SWMM overlay>: fills PERMOD_ARGS, returns 1 when the 
     permod_log "SWMM storage $storage, ${#ids[@]} enabled mod(s): $(IFS=';'; echo "${names[*]:-}")"
     (( ${#ids[@]} )) || return 1
     # package -> the enabled mod whose name starts the same way (longest common start, at least 8 letters)
-    local pkg_of=() pkg_size=() pkg_len=()  # (indexed by the mod's number; plain arrays: macOS has bash 3.2, no local -A)
+    local pkg_of=() pkg_size=() pkg_len=()  # (indexed by the mod's number; plain arrays: macOS has bash 3.2, no associative arrays)
     local pk base stem i k best bestlen sz nn pkgs=()
     for pk in "$storage"/tmp/*.bnp "$storage"/tmp/*.7z "$storage"/tmp/*.zip; do  # (#44: SWMM+ "swmm-slim" packages are .zip)
         [[ -f "$pk" ]] || continue
