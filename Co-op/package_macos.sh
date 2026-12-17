@@ -31,6 +31,18 @@ PY=${PYTHON:-python3.12}
 chmod +x tools/*.sh  # (the public repository keeps no executable bits on upstream's tool scripts)
 echo "== 1/5 libraries"
 make deps
+# Opus (the co-op voice chat), static, as tools/linux/build_deps.sh builds it for the Linux package
+if [ ! -f build/deps/lib/libopus.a ]; then
+    S=build/deps/src; mkdir -p "$S"
+    [ -f "$S/opus-1.5.2.tar.gz" ] || curl -fsSL -o "$S/opus-1.5.2.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+    echo "65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1  $S/opus-1.5.2.tar.gz" | shasum -a 256 -c --quiet
+    rm -rf "$S/opus" && mkdir -p "$S/opus" && tar -xf "$S/opus-1.5.2.tar.gz" -C "$S/opus" --strip-components 1
+    MACOSX_DEPLOYMENT_TARGET=$MIN cmake -S "$S/opus" -B "$S/opus/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$root/build/deps" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_DEPLOYMENT_TARGET=$MIN \
+        -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF
+    cmake --build "$S/opus/build" -j"$(sysctl -n hw.ncpu)" && cmake --install "$S/opus/build"
+    mkdir -p build/deps/share/licenses/opus && cp "$S/opus/COPYING" build/deps/share/licenses/opus/COPYING
+fi
 
 echo "== 2/5 the game program"
 make -j"$(sysctl -n hw.ncpu)" RENDERER=vulkan B=$B MACOS_MIN=$MIN DEPS=build/deps $B/savagewind
@@ -72,6 +84,7 @@ cp third_party/fonts/NotoSansThai/OFL.txt "$out/licenses/NotoSansThai-OFL.txt"
 cp third_party/fonts/NotoSansHebrew/OFL.txt "$out/licenses/NotoSansHebrew-OFL.txt"
 cp third_party/fonts/FontAwesome/LICENSE.txt "$out/licenses/FontAwesome-LICENSE.txt"
 cp third_party/FidelityFX/LICENSE.txt "$out/licenses/FidelityFX-LICENSE.txt"
+[ -f build/deps/share/licenses/opus/COPYING ] && cp build/deps/share/licenses/opus/COPYING "$out/licenses/Opus-LICENSE.txt"
 
 # libraries: every non-system dylib the program loads (recursively), into lib/, references rewritten to @rpath (as
 # tools/bundle_macos.sh does for Savage Wind's own .app)
