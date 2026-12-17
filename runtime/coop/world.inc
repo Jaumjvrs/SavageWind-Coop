@@ -88,6 +88,7 @@ static struct {
     bool early;  // (gate.inc chest_mine: our chest's items, sent as soon as they reached the pouch)
     int32_t rupees;    // (FOUNDRUPEES, GitHub #131) what our wallet gained with it (a chest's rupee, a quest's pay)
     bool rupee_seen;   // (FOUNDRUPEES) its first wallet look done
+    int32_t keys;      // (SMALLKEY, GitHub #31) small keys our shrine / Divine Beast count gained with it (a chest's key)
 } acq;
 // (FOUNDRUPEES) Rupees go to the wallet (game flag CurrentRupee), not the pouch: the pouch diff never saw a chest's
 // rupee or a quest's pay, the partner got "items: none" and their copy of the chest stayed locked open. The wallet is
@@ -97,6 +98,12 @@ static struct {
 static int32_t rupee_prev = -1;          // our wallet at the last look (-1: no baseline)
 static int32_t rupee_buf_base = -1;      // (a gain just before a flag: the wallet before it)
 static uint64_t rupee_buf_ns;
+// (SMALLKEY, GitHub #31, Buzzina-dev 2026-12-17: "the partner took the key and the door opened only for him") A chest's
+// small key goes to the map's key count (shrine: game data SmallKey[NNN], Divine Beast: Remains*_SmallKeyNum), not the
+// pouch: the partner got "items: none" and had no key for the KeyLockedShutter. Diffed like the wallet and sent as an
+// EV_ITEM with this name; the receiver, in the same shrine / beast, gets them through the game's own key counter.
+#define FOUND_KEY_NAME "SmallKey"
+static int32_t keys_prev = -1;  // our map's small keys at the last look (-1: no baseline)
 // (gate.inc chest_mine) the chest flag whose items went out at the pick-up: its own turning on later sends nothing
 static uint32_t chest_early_sent_crc;
 static uint64_t chest_early_sent_ns;

@@ -1,5 +1,29 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9 (2026-12-17)
+
+For Savage Wind 0.7.1-beta.1. **New co-op protocol (128): every player must update**; 0.6.9 doesn't connect to
+0.6.8 or older. The co-op files are not rebuilt.
+
+#### New
+- **Shrine keys are shared (#31)**: a small key from a chest in a shrine or a Divine Beast now also goes to a partner
+  in the same shrine, so both can open the locked door. Reported by Buzzina-dev.
+- **Your partner splashes in shallow water (#31)**: when they jump and land while standing in a lake or stream, their
+  figure now makes the same splash and ring on the water as your own Link. Reported by Buzzina-dev.
+
+#### Fixed
+- **Guest crash when a disguised Yiga traveller reveals itself (#135, #136)**: if co-op removed the Yiga (or a death
+  reload cleared the area) right as the traveller turned into it, the game crashed. Now the traveller just stays a
+  traveller in that case. Reported by kdsirius.
+- **Downed and revive (#134, #137)**: a downed player no longer slides away, the downed figure can't be walked through,
+  reviving reaches a bit farther and retries, and with "Shared fate" a death sent right away is no longer ignored.
+  Fixes sent by kdsirius.
+- **An item from a cutscene each player plays on their own could be lost**: when your partner finished such a scene
+  first (like the old man's talk on the Great Plateau that gives the trousers), the item it gave them didn't reach
+  you. Now a close partner gets it.
+- **Every Guardian in big Guardian areas is synced (#138)**: Akkala Citadel, Hyrule Castle and the Forgotten Temple
+  have more than 6 Guardians shooting at once; the co-op now follows up to 32 lasers. Fix sent by kdsirius.
+
 ## 0.6.8 (2026-12-17)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.7 (127): it connects to 0.6.7, but both players should

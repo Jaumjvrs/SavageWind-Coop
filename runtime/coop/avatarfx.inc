@@ -783,6 +783,89 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     }
 }
 
+// (WADESPLASH, 2026-12-17, GitHub #31 Buzzina-dev's photos: the partner jumping in a shallow lake made no splash; your
+// own Link does.) Take-off: the player's effect set starts "Jump" and "FallLand" by action trigger; both are containers on
+// 水マテリアル (water material) that pick a water splash (浅い水 -> Water_Splash02_Slant) over water, dust otherwise. The
+// figure plays the AS, but has no water contact of its own, so it never got them. While the partner wades (WADE: sent
+// depth > 0.02 m), its sent vertical speed (垂直速度) tells a take-off (rising past +0.05) and a landing (back to about 0
+// after falling faster than -0.08): the figure fires that key itself, with the sender's material, and the effect is
+// placed at its feet as the dive-in splash (SPLASHPOS). SAVAGEWIND_COOP_WADESPLASH=0: off.
+static uint64_t fx_place_live(Cpu *c, uint64_t a, uint64_t h, float up) {  // (up: from the feet to the water surface)
+    uint64_t live = elink_live_effect(h);
+    if (!live) return 0;
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+    float pos[3] = {m[3], m[7] + up, m[11]}, one = 1.0f;
+    if (!(isfinite(pos[0]) && isfinite(pos[1]) && isfinite(pos[2]))) return live;
+    memcpy((void *)(uintptr_t)(live + 0xa8), pos, 12);
+    for (int k = 0; k < 3; k++) memcpy((void *)(uintptr_t)(live + 0xb4 + 4 * k), &one, 4);
+    ST32(live + 0x180, LD32(live + 0x180) | 4);
+    uint64_t vt = LD64(live);
+    if (in_guest(vt) && LD64(vt + 0x30) == 0x7000f3b104ull) {
+        Cpu saved = *c;
+        c->x[0] = live;
+        guest_call(c, 0x7000f3b104ull);
+        *c = saved;
+    }
+    return live;
+}
+static void wadesplash_frame(Cpu *c, uint64_t a, bool swim) {
+    static int on_c = -1;
+    if (!env_on("SAVAGEWIND_COOP_WADESPLASH", &on_c) || !a || !fx_user(a)) return;
+    const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
+    if (!astree.active || !(astree.rx.flags & COOP_ASTREE_FX) || !(astree.rx.fx_mask >> VS & 1)) return;
+    float v;
+    memcpy(&v, &astree.rx.fx[VS], 4);
+    if (!isfinite(v)) return;
+    uint64_t now_ms = plat_now_ns() / 1000000ull;
+    if (v < avl.af_w.vmin || now_ms - avl.af_w.vmin_t > 600) avl.af_w.vmin = v, avl.af_w.vmin_t = now_ms;
+    const char *key = NULL;
+    // (the sent depth is 0 in the air: a hop leaves the water for a moment. A take-off counts while the partner waded in
+    // the last 0.4 s; a landing waits up to 0.4 s for the depth to come back, so a landing on dry ground stays dust.)
+    // (swim: the partner really swims; the dive-in splash covers that)
+    uint64_t wade_ms = avl.fx_wade_ns / 1000000ull;
+    bool wading = !swim && (avl.fx_wade || now_ms - wade_ms < 400);
+    if (wading && v > 0.05f && avl.af_w.vprev <= 0.05f && now_ms - avl.af_w.jump_t > 500)
+        key = "Jump", avl.af_w.jump_t = now_ms;
+    else if (v > -0.03f && avl.af_w.vprev <= -0.03f && avl.af_w.vmin < -0.08f && now_ms - avl.af_w.vmin_t <= 600 &&
+             now_ms - avl.af_w.land_t > 500)
+        avl.af_w.land_t = now_ms, avl.af_w.land_v = avl.af_w.vmin, avl.af_w.vmin = 0,
+        avl.af_w.land_pend = true;  // (landed: water or not, below)
+    if (!key && avl.af_w.land_pend) {
+        if (now_ms - avl.af_w.land_t > 400 || swim) avl.af_w.land_pend = false;
+        else if (avl.fx_wade) key = "ReactionWater_In", avl.af_w.land_pend = false;
+    }
+    avl.af_w.vprev = v;
+    if (!key) return;
+    static uint64_t hs[4];
+    static unsigned hi;
+    uint64_t h = hs[hi++ & 3];
+    if (!h) h = hs[(hi - 1) & 3] = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!h) return;
+    memset((void *)(uintptr_t)h, 0, 0x20);
+    // (the user's play test 2026-12-17 15:55, video: our own Link landing back in the water makes a second splash with a
+    // white ring; the figure's FallLand made nothing ("effect none": FallLand is for real falls). That landing is the
+    // player code's water entry, ReactionWater_In, which picks its splash by 垂直速度 (<= -0.08 medium, <= -0.3 big):
+    // the fall speed from just before the landing goes there, held a few frames as SPLASHVS does.)
+    bool landing = strcmp(key, "Jump") != 0;
+    if (landing && fx_map(a, &fx_avatar_map, "avatar effect") && fx_avatar_map.idx[VS] >= 0) {
+        float lv = avl.af_w.land_v < -0.08f ? avl.af_w.land_v : -0.1f;
+        memcpy(&avl.af_s.vbits, &lv, 4), avl.af_s.vhold = 4;
+        uint64_t ui = fx_avatar_map.ui;
+        int k = fx_avatar_map.idx[VS];
+        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+        ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
+    }
+    bool ok = xl_event_h(c, a, key, XL_EV_ELINK, h);
+    // (the play test video 16:08: the landing ring was missing on the figure - its feet are on the stream bed, 0.2-0.5 m
+    // under the surface, and the ring was drawn there, under the water. Placed at the surface: feet + the sent depth.)
+    float up = avl.fx_wade_last > 0.02f && avl.fx_wade_last < 3.0f ? avl.fx_wade_last : 0.0f;
+    uint64_t live = ok ? fx_place_live(c, a, h, up) : 0;
+    if (avl.af_w.n++ < 60 || coop_look_log())
+        LOG("[coop] fx: wadesplash: the partner %s in the water: %s %s (fall speed %.3f), effect %s\n",
+            landing ? "lands" : "jumps", key, ok ? "fired" : "failed", landing ? avl.af_w.land_v : 0.0f,
+            live ? "made, placed" : "none");
+}
+
 // Each frame from avatar_frame (game thread), once the avatar exists.
 static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     if (waterobj_dev) waterobj_dev = 0, waterobj_scan();
@@ -888,5 +971,6 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
         ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
         ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
     }
+    wadesplash_frame(c, a, swim);
     avl.af_s.swim = swim;
 }

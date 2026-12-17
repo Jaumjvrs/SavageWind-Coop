@@ -21,6 +21,7 @@ jobs:
       - run: clang -std=gnu11 -O0 -Wall -Iruntime tests/test_coop_net.c -o test_coop_net -lpthread -lm
       - run: for m in "" guest sim events; do ./test_coop_net $m || exit 1; done
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian && ./test_coop_guardian
+      - run: for t in test_coop_downed test_coop_downed_die; do clang -O1 -Wall -Wno-unused-function -Iruntime tests/$t.c -o $t && ./$t || exit 1; done
 
   scripts:
     runs-on: macos-15

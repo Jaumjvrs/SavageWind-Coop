@@ -28,3 +28,5 @@ jobs:
       - run: for m in "" guest sim events upnp; do ./test_coop_net.exe $m || exit 1; done
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian.exe
       - run: ./test_coop_guardian.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed.c -o test_coop_downed.exe && ./test_coop_downed.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed_die.c -o test_coop_downed_die.exe && ./test_coop_downed_die.exe

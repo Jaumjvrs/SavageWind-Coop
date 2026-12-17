@@ -1297,6 +1297,124 @@ static void lightning_hooks_init(void);  // weather.inc
 static void elemarrow_hooks_init(void);  // elemarrow.inc
 static void treelink_hooks_init(void);  // trees.inc (TREELINK, #117)
 
+// YIGAREPLACE (GitHub #135 / #136, kdsirius 2026-12-17: two guest crashes on 0.6.7, same object; also #117 / #118)
+// A disguised Yiga traveller (Npc_Assassin_*) reveals itself with the AI action CreateAndReplaceAssassin (vtable
+// 0x7001bdf8d8). Its enter creates an Enemy_Assassin_Junior and keeps a plain pointer to it at +0x28; its calc (slot
+// +0xf8) places that Yiga and sets +0x30, and its finalize (slot +0x98) deletes the Yiga if calc never ran. When the
+// Yiga is deleted before that (co-op's duplicate-spawn rule, a death reload's teardown), the pointer dangles: calc
+// writes through it (#136) or finalize deletes it twice (#135). The three are vtable-called, so they are wrapped: enter
+// records the Yiga's address, class table and proc id; before calc / finalize a pointer that no longer matches is
+// cleared, and the game takes its own "no Yiga" path (the traveller stays a traveller) instead of crashing.
+// SAVAGEWIND_COOP_YIGAREPLACE=0: as before. (dev) SAVAGEWIND_COOP_YIGAREPLACE_BREAK=1: the first created Yiga is
+// deleted right after enter, as the bug does (with the guard off this must crash).
+#define A_YIGAREPLACE_ENTER 0x700061eeb0ull
+#define A_YIGAREPLACE_CALC 0x700061f0a0ull
+#define A_YIGAREPLACE_FINAL 0x700061f268ull
+#define YIGAREPLACE_N 16
+static GuestFn yigarep_enter_orig, yigarep_calc_orig, yigarep_final_orig;
+static int yigarep_c = -1, yigarep_break = -1;
+// (dev) `coop yigainject <hex>`: a Yiga we spawned; the next reveal enter that made none gets it at +0x28 (a dev-spawned
+// traveller's own create returns NULL), so calc / finalize / the break run on the same path as a real reveal.
+static volatile uint64_t yigarep_inject;
+static volatile uint64_t yigarep_npc;  // (dev, BREAK=3) the traveller to delete later: `coop yigakill`
+static volatile int yigarep_kill;
+static struct { uint64_t action, p, vt; uint32_t id; } yigarep[YIGAREPLACE_N];
+static int yigarep_w;
+static volatile long yigarep_lock;
+static void yigarep_take(void) { while (__sync_lock_test_and_set(&yigarep_lock, 1)) { } }
+static void yigarep_give(void) { __sync_lock_release(&yigarep_lock); }
+static void yigarep_enter_hook(Cpu *c) {
+    uint64_t action = c->x[0];
+    yigarep_enter_orig(c);
+    uint64_t p = in_guest(action + 0x38) ? LD64(action + 0x28) : 0;
+    if (!p && yigarep_inject && in_guest(action + 0x38)) {
+        p = yigarep_inject, yigarep_inject = 0;
+        ST64(action + 0x28, p);
+        LOG("[coop] yigareplace: (dev) the reveal made no Yiga: given %llx\n", (unsigned long long)p);
+    }
+    if (yigarep_break >= 0 && getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE"))
+        LOG("[coop] yigareplace: (trace) enter action %llx -> +0x28 %llx\n", (unsigned long long)action, (unsigned long long)p);
+    if (!p || !in_guest(p + PROC_ID + 4)) return;
+    yigarep_take();
+    int k = -1;
+    for (int i = 0; i < YIGAREPLACE_N && k < 0; i++) if (yigarep[i].action == action) k = i;
+    if (k < 0) k = yigarep_w++ % YIGAREPLACE_N;  // (ring: a record whose finalize never came is overwritten)
+    yigarep[k].action = action, yigarep[k].p = p, yigarep[k].vt = LD64(p), yigarep[k].id = LD32(p + PROC_ID);
+    yigarep_give();
+    LOG("[coop] yigareplace: a traveller reveals itself: Yiga %llx made (id %u)\n", (unsigned long long)p,
+        LD32(p + PROC_ID));
+    if (yigarep_break == 3) yigarep_npc = in_guest(action + 0x10) ? LD64(action + 8) : 0;  // (#135: Yiga now, traveller later)
+    if (yigarep_break == 1 || yigarep_break == 2 || yigarep_break == 3) {
+        int mode = yigarep_break;
+        yigarep_break = 0;
+        Cpu saved = *c;
+        despawn_now(c, p, ACTOR_DELETE_REASON);
+        *c = saved;
+        LOG("[coop] yigareplace: (dev) the new Yiga deleted before the reveal places it\n");
+        // (2 = the #135 path: the traveller goes too, so the action is finalized on delete without calc running)
+        uint64_t npc = in_guest(action + 0x10) ? LD64(action + 8) : 0;
+        if (mode == 2 && in_guest(npc + PROC_ID + 4)) {
+            despawn_now(c, npc, ACTOR_DELETE_REASON);
+            *c = saved;
+            LOG("[coop] yigareplace: (dev) the traveller %llx deleted too (finalize path)\n", (unsigned long long)npc);
+        }
+    }
+}
+// Clears +0x28 when it no longer holds the Yiga enter made. `drop`: forget the record (finalize).
+static void yigarep_check(uint64_t action, const char *step, bool drop) {
+    if (!in_guest(action + 0x38)) return;
+    uint64_t p = LD64(action + 0x28);
+    yigarep_take();
+    int k = -1;
+    for (int i = 0; i < YIGAREPLACE_N && k < 0; i++) if (yigarep[i].action == action) k = i;
+    const char *why = NULL;
+    if (p) {
+        if (k < 0) why = "not recorded";
+        else if (yigarep[k].p != p) why = "another pointer";
+        else if (!in_guest(p + PROC_ID + 4)) why = "not in memory";
+        else if (LD64(p) != yigarep[k].vt) why = "class table changed";
+        else if (LD32(p + PROC_ID) != yigarep[k].id) why = "another actor there now";
+    }
+    if (k >= 0 && (drop || why)) yigarep[k].action = 0;
+    yigarep_give();
+    if (!why) return;
+    ST64(action + 0x28, 0);
+    LOG("[coop] yigareplace: the Yiga this traveller made is gone (%s) at %s: link dropped, no crash\n", why, step);
+}
+static void yigarep_calc_hook(Cpu *c) {
+    static int n;
+    if (getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE") && n++ < 20)
+        LOG("[coop] yigareplace: (trace) calc action %llx +0x28 %llx\n", (unsigned long long)c->x[0],
+            (unsigned long long)(in_guest(c->x[0] + 0x38) ? LD64(c->x[0] + 0x28) : 0));
+    yigarep_check(c->x[0], "calc", false);
+    yigarep_calc_orig(c);
+}
+static void yigarep_final_hook(Cpu *c) {
+    if (getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE"))
+        LOG("[coop] yigareplace: (trace) finalize action %llx +0x28 %llx\n", (unsigned long long)c->x[0],
+            (unsigned long long)(in_guest(c->x[0] + 0x38) ? LD64(c->x[0] + 0x28) : 0));
+    yigarep_check(c->x[0], "finalize", true);
+    yigarep_final_orig(c);
+}
+static bool yigarep_on(void) {
+    return env_on("SAVAGEWIND_COOP_YIGAREPLACE", &yigarep_c);
+}
+static void yigarep_hooks_init(void) {
+    const char *br = getenv("SAVAGEWIND_COOP_YIGAREPLACE_BREAK");
+    yigarep_break = br ? atoi(br) : 0;
+    bool guard = yigarep_on();
+    if (!guard && !yigarep_break) return;
+    if ((yigarep_enter_orig = dispatch_lookup(A_YIGAREPLACE_ENTER)))
+        hle_override(A_YIGAREPLACE_ENTER, yigarep_enter_hook, "coop Yiga reveal enter (record)");
+    if (guard && (yigarep_calc_orig = dispatch_lookup(A_YIGAREPLACE_CALC)))
+        hle_override(A_YIGAREPLACE_CALC, yigarep_calc_hook, "coop Yiga reveal calc (dangling Yiga guard)");
+    if (guard && (yigarep_final_orig = dispatch_lookup(A_YIGAREPLACE_FINAL)))
+        hle_override(A_YIGAREPLACE_FINAL, yigarep_final_hook, "coop Yiga reveal finalize (dangling Yiga guard)");
+    LOG("[coop] yigareplace: guard %s, hooks enter %s calc %s finalize %s%s\n", guard ? "on" : "off",
+        yigarep_enter_orig ? "on" : "not found", yigarep_calc_orig ? "on" : "-", yigarep_final_orig ? "on" : "-",
+        yigarep_break ? " ((dev) break armed)" : "");
+}
+
 // Before the game runs (runtime/main.c): overrides are only seen by calls not yet cached. Co-op only.
 void coop_hooks_init(void) {
     static const HostFn wraps[THAW_JOBS] = {thaw_job0, thaw_job1, thaw_job2, thaw_job3, thaw_job4, thaw_job5};
@@ -1310,6 +1428,7 @@ void coop_hooks_init(void) {
     lightning_hooks_init();
     elemarrow_hooks_init();
     treelink_hooks_init();
+    yigarep_hooks_init();
     if (hpgauge_on()) {  // (HPGAUGE)
         if ((enemy_maxlife_orig = dispatch_lookup(A_ENEMY_MAXLIFE)))
             hle_override(A_ENEMY_MAXLIFE, enemy_maxlife_hook, "coop enemy max life (health bar)");

@@ -85,6 +85,17 @@ static float evdump_x;  // (dev: `coop evdump <actor hex> <x>` also lists floats
 static bool text_at(uint64_t p, char *out, size_t cap);
 static struct { volatile int pending; char pat[48]; } evscan_dev;  // `coop evscan <text>` (dev, RE)
 static void event_dev_frame(Cpu *c) {
+    if (yigarep_kill) {  // (dev, YIGAREPLACE BREAK=3: the traveller torn down seconds after its Yiga, as in #135)
+        yigarep_kill = 0;
+        uint64_t npc = yigarep_npc;
+        yigarep_npc = 0;
+        if (npc && in_guest(npc + PROC_ID + 4)) {
+            Cpu saved = *c;
+            despawn_now(c, npc, ACTOR_DELETE_REASON);
+            *c = saved;
+        }
+        LOG("[coop] yigareplace: (dev) traveller %llx deleted later\n", (unsigned long long)npc);
+    }
     if (event_dev.pending) {
         event_dev.pending = 0;
         uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;

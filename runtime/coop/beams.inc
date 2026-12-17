@@ -44,7 +44,10 @@
 #define BEAM_AIM_GAP_NS 150000000ull
 #define BEAM_AIM_TIMEOUT_NS 1200000000ull
 #define BEAM_AIM_GRACE_NS 1500000000ull  // hold GUARDLOCK across the pre-shot wind-up after the targeting laser ends
-#define BEAM_LASERS 6
+// Every Stalker / Skywatcher / Turret / Decayed Guardian registers both its body and its separate GuardianBeamCannon
+// (2 slots per Guardian in aimsrc[] and copysrc[]), so 32 slots cover up to 16 loaded Guardians (e.g. Akkala Citadel,
+// Hyrule Castle, Forgotten Temple).
+#define BEAM_LASERS 32
 #define BEAM_BODY_UP 0.8f         // a player's body centre above the feet / position
 
 static int beams_c = -1, beamlaser_c = -1, beamsound_c = -1;

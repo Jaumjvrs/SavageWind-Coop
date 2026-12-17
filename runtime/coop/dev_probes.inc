@@ -190,7 +190,19 @@ static void arrowtrace_frame(void) {
 
 // `coop setflag <name> 0|1` (dev): set on the game thread with the game's setBool helper.
 static struct { volatile int pending; bool value; char name[96]; } setflag_dev;
+// `coop smallkey [delta]` (dev, SMALLKEY test): the current map's small keys, plus delta, to the log.
+static struct { volatile int pending; int delta; } smallkey_dev;
+static void smallkey_dev_frame(Cpu *c) {
+    if (!smallkey_dev.pending) return;
+    smallkey_dev.pending = 0;
+    int32_t before = -1, after = -1;
+    bool ok = smallkey_get(c, &before);
+    if (ok && smallkey_dev.delta) smallkey_add(c, smallkey_dev.delta);
+    smallkey_get(c, &after);
+    LOG("[coop] smallkey: %s, keys %d -> %d\n", ok ? "this map" : "not in a shrine / beast", (int)before, (int)after);
+}
 static void setflag_frame(Cpu *c) {
+    smallkey_dev_frame(c);
     if (!setflag_dev.pending) return;
     setflag_dev.pending = 0;
     bool ok = gdt_set_bool(c, setflag_dev.name, setflag_dev.value);

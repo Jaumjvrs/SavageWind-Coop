@@ -1659,6 +1659,10 @@ static void collide_frame(Cpu *c) {
     if (!why && ice_mine_near(pos)) why = "on our ice block";
     // (2026-11-18, DEMOCALM: coop/evcalm.inc) an event walks our Link along its marks: nobody pushes or is pushed
     if (!why && evcalm_held()) why = "an event holds our Link";
+    // While either our Link or this partner is downed (or standing back up), disable the solid capsule so rescuers
+    // do not shove a downed Link away and a partner held in DamageLStand (COOP_ANIM_DAMAGE) does not block revival.
+    if (!why && downed_active()) why = "our Link is downed";
+    if (!why && downed_partner_down_ns(multi_in_pid(), NULL)) why = "partner is downed";
     if (!why && (snd_mute_dev & 1)) why = "dev mute";
     double dt = col.last_ns && now > col.last_ns ? (double)(now - col.last_ns) / 1e9 : 0;
     if (!why) {

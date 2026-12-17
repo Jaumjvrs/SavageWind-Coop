@@ -17,6 +17,7 @@
 // SAVAGEWIND_COOP_AIM=0: off. Dev: `coop aimdev <pitch|999>` forces an avatar aim, `coop bones <player|avatar>`.
 static volatile float aim_dev_pitch = 999;
 static volatile int bones_dev;  // 1 = player, 2 = avatar
+static volatile int headtrace_dev;  // (dev) frames left of `coop headtrace N`
 
 static float AIMF(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
 
@@ -315,6 +316,42 @@ static bool aim_link(Cpu *c) {
 
 static void aim_frame(Cpu *c) {
     bool live = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    // (dev, 2026-12-17 HEADFLIP probe: the user's video showed the partner's head turning to the camera and back every
+    // 1-2 frames) `coop headtrace N`: N frames of the figure's head direction and its look-at object state, one line each.
+    if (headtrace_dev > 0 && live) {
+        headtrace_dev--;
+        float hd[12], s2[12], ch[3], fw[3], rt[3];
+        uint64_t o = look_obj(avatar.actor);
+        if (bone_matrix(c, avatar.actor, "Head", hd) && bone_matrix(c, avatar.actor, "Spine_2", s2) &&
+            aim_frame_of(c, avatar.actor, ch, fw, rt)) {
+            // (the head's own forward axis: try each column, the one most horizontal-forward is reported as yaw)
+            float best = -2, yaw = 0, col = -1;
+            for (int k = 0; k < 3; k++) {
+                float ax[3] = {hd[k], hd[4 + k], hd[8 + k]};
+                float f = ax[0] * fw[0] + ax[2] * fw[2], r = ax[0] * rt[0] + ax[2] * rt[2];
+                if (fabsf(f) + fabsf(r) > best) best = fabsf(f) + fabsf(r), yaw = atan2f(r, f) * 57.29578f, col = k;
+            }
+            uint64_t arr = o ? LD64(o + 0x30) : 0;
+            int cnt = o ? (int)LD32(o + 0x28) : 0;
+            char nodes[200] = "";
+            for (int k = 0; in_guest(arr) && k < cnt && k < 4; k++)
+                snprintf(nodes + strlen(nodes), sizeof nodes - strlen(nodes), " n%d y%.2f p%.2f", k,
+                         AIMF(arr + (uint64_t)k * 0x180 + 0x134), AIMF(arr + (uint64_t)k * 0x180 + 0x138));
+            // (the head's turn against the neck and against Spine_2, degrees: a one-frame pop shows here)
+            float nk[12], hn = -1, hs = -1, d1 = 0, d2 = 0;
+            if (bone_matrix(c, avatar.actor, "Neck", nk)) {
+                for (int k = 0; k < 3; k++) d1 += hd[4 * k + 1] * nk[4 * k + 1], d2 += hd[4 * k + 2] * nk[4 * k + 2];
+                hn = acosf(fminf(1, fmaxf(-1, (d1 + d2) * 0.5f))) * 57.29578f;
+            }
+            d1 = d2 = 0;
+            for (int k = 0; k < 3; k++) d1 += hd[4 * k + 1] * s2[4 * k + 1], d2 += hd[4 * k + 2] * s2[4 * k + 2];
+            hs = acosf(fminf(1, fmaxf(-1, (d1 + d2) * 0.5f))) * 57.29578f;
+            LOG("[coop] headtrace f%u: vsneck %.1f vsspine %.1f head yaw %.1f (col %d) rel %.3f %.3f %.3f | look %s flags %x mode %x target %.1f %.1f %.1f%s\n",
+                avatar.frames, hn, hs, yaw, (int)col, hd[3] - s2[3], hd[7] - s2[7], hd[11] - s2[11], o ? "yes" : "none",
+                o ? LD32(o + 0xe4) : 0, o ? LD16(o + 0x9c) : 0, o ? AIMF(o + 0x18) : 0, o ? AIMF(o + 0x1c) : 0,
+                o ? AIMF(o + 0x20) : 0, nodes);
+        }
+    }
     if (bones_dev) {
         int w = bones_dev;
         bones_dev = 0;

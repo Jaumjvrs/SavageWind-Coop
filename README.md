@@ -184,6 +184,18 @@ Found a way to crash or take over a co-op player's game over the network? Please
 
 Thanks to my friends who play-tested co-op online with me.
 
+Code contributed through pull requests (thank you!):
+
+- [@ryanharbaoui24-svg](https://github.com/ryanharbaoui24-svg): Stalnox guards, Blue Flame lanterns and torches,
+  shrine respawn, look-mod voices, install guide, small-packet networking, enemies fighting both players, a Lynel
+  freeze, overworld bosses, arrows and melee trails, Korok unlocks, item pickups, Live World (PRs #46-#48, #50, #52,
+  #55-#61, #64).
+- [@Witredd](https://github.com/Witredd): enemies notice and fight both players, map unloads not sent as play, the
+  experimental One World, shared cut trees (PRs #66-#68, #106).
+- [@h4ji](https://github.com/h4ji): Simplified and Traditional Chinese menus (PR #127).
+- [@kdsirius](https://github.com/kdsirius): Guardian ownership and lasers, downed and revive fixes (PRs #133, #134,
+  #137, #138).
+
 Built on [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) by Revivedx and contributors. MIT license (see
 [LICENSE](LICENSE)). *The Legend of Zelda: Breath of the Wild* is © Nintendo. This project is not affiliated with or
 endorsed by Nintendo.

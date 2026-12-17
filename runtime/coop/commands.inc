@@ -572,6 +572,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "look", "logged");
         return;
     }
+    if (argc == 2 && !strcmp(argv[1], "yigakill")) {  // coop yigakill (dev, YIGAREPLACE BREAK=3)
+        yigarep_kill = 1;
+        control_field_str(r, "state", "queued");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "yigainject")) {  // coop yigainject <actor hex> (dev, YIGAREPLACE test)
+        yigarep_inject = strtoull(argv[2], NULL, 16);
+        control_field_str(r, "state", "armed");
+        return;
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "event")) {  // coop event <flow> <entry> [actor hex] (dev)
         snprintf(event_dev.flow, sizeof event_dev.flow, "%s", argv[2]);
         snprintf(event_dev.entry, sizeof event_dev.entry, "%s", argv[3]);
@@ -670,6 +680,11 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         double s = strtod(argv[2], NULL);
         rag_dev_until_ns = s > 0 && s < 600 ? plat_now_ns() + (uint64_t)(s * 1e9) : 0;
         control_field_str(r, "state", rag_dev_until_ns ? "ragdev on" : "ragdev off");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "headtrace")) {  // coop headtrace <frames> (dev, HEADFLIP): the figure's head per frame
+        headtrace_dev = atoi(argv[2]);
+        control_field_str(r, "state", "queued (see the log: [coop] headtrace ...)");
         return;
     }
     if (argc == 3 && !strcmp(argv[1], "bones")) {  // coop bones <player|avatar> (dev): a few bones, to the log
@@ -1154,6 +1169,12 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 3 && !strcmp(argv[1], "bodies")) {  // coop bodies <actor hex>: paths to rigid bodies (dev, RE)
         bodies_report(strtoull(argv[2], NULL, 16));
         control_field_str(r, "state", "see the log: [coop] bodies ...");
+        return;
+    }
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "smallkey")) {  // coop smallkey [delta] (dev, SMALLKEY)
+        smallkey_dev.delta = argc == 3 ? atoi(argv[2]) : 0;
+        smallkey_dev.pending = 1;
+        control_field_str(r, "state", "queued (see the log: [coop] smallkey ...)");
         return;
     }
     if (argc == 3 && !strcmp(argv[1], "flag")) {  // coop flag <name>: a bool game flag's value, to the log (dev)

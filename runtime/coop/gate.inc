@@ -205,6 +205,11 @@ static void acq_send(void) {
         }
         snprintf(list + strlen(list), sizeof list - strlen(list), " rupees x%d", (int)acq.rupees);
     }
+    if (acq.keys > 0 && ok) {  // (SMALLKEY)
+        EvItem k = {acq.keys > 9 ? 9 : acq.keys, FOUND_KEY_NAME};
+        ok = coop_net_send_event(EV_ITEM, &k, sizeof k);
+        snprintf(list + strlen(list), sizeof list - strlen(list), " small keys x%d", (int)acq.keys);
+    }
     LOG("[coop] share: %s at %.1f %.1f %.1f, items:%s%s\n", acq.w.flag, acq.w.pos[0], acq.w.pos[1], acq.w.pos[2],
         list[0] ? list : " none", ok ? "" : " (NOT sent: no peer or queue full)");
     korok_found(acq.w.flag, acq.w.hashid, acq.w.pos);
@@ -212,7 +217,7 @@ static void acq_send(void) {
 
 static void world_reset(void) {
     flag_n = 0, pouch_prev_n = -1, acq.open = false;
-    rupee_prev = -1, rupee_buf_ns = 0;
+    rupee_prev = -1, rupee_buf_ns = 0, keys_prev = -1;
 }
 
 static void gate_follow_ev(Cpu *c, const uint8_t *data, int len);
@@ -291,6 +296,48 @@ static bool shared_rupees_on(void);
 static bool foundrupees_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_FOUNDRUPEES", &c) && !shared_rupees_on();
+}
+// (SMALLKEY) the game's own key counter of the current map (0x70012082f8: its name; 0x7000d39620 get(name, 0); 0x7000d39960
+// add(name, delta, 0): +1 when a key is picked up, -1 when a KeyLockedShutter takes one). Only in a shrine or a beast.
+// SAVAGEWIND_COOP_SMALLKEY=0: off.
+#define A_MAP_NAME_NOW 0x70012082f8ull
+#define A_SMALLKEY_GET 0x7000d39620ull
+#define A_SMALLKEY_ADD 0x7000d39960ull
+static bool smallkey_on(void) {
+    static int c = -1;
+    return env_on("SAVAGEWIND_COOP_SMALLKEY", &c);
+}
+static bool smallkey_area(void) {
+    char area[96];
+    local_area(area, sizeof area);
+    return !strncmp(area, "CDungeon/", 9) || !strncmp(area, "MainFieldDungeon/Remains", 24);
+}
+static bool smallkey_get(Cpu *c, int32_t *out) {
+    if (!smallkey_on() || !smallkey_area()) return false;
+    Cpu saved = *c;
+    guest_call(c, A_MAP_NAME_NOW);
+    uint64_t name = c->x[0];
+    bool ok = in_guest(name + 16) && in_guest(LD64(name + 8));
+    if (ok) {
+        c->x[0] = name, c->x[1] = 0;
+        guest_call(c, A_SMALLKEY_GET);
+        *out = (int32_t)c->x[0];
+    }
+    *c = saved;
+    return ok && *out >= 0 && *out < 1000;
+}
+static bool smallkey_add(Cpu *c, int32_t delta) {
+    if (!smallkey_on() || !smallkey_area()) return false;
+    Cpu saved = *c;
+    guest_call(c, A_MAP_NAME_NOW);
+    uint64_t name = c->x[0];
+    bool ok = in_guest(name + 16) && in_guest(LD64(name + 8));
+    if (ok) {
+        c->x[0] = name, c->x[1] = (uint64_t)(uint32_t)delta, c->x[2] = 0;
+        guest_call(c, A_SMALLKEY_ADD);
+    }
+    *c = saved;
+    return ok;
 }
 static bool enemyloot_on(void);  // (enemyloot.inc: SAVAGEWIND_COOP_ONEWORLD)
 static bool fruitzone_on(void);  // (trees.inc: SAVAGEWIND_COOP_FRUITZONE)
@@ -757,7 +804,16 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             return;
         }
         if (!w.hashid && ownplayed_hold(w.flag)) {  // (OWNPLAYED: the partner's played flag of a scene each plays)
-            peer_world_taken = false;
+            // (OWNPLAYEDITEMS, 2026-12-17, test_all fast: the old man's trousers (Demo318_0) never reached the host) The
+            // flag is held, but what the partner's scene gave still comes with it (the items right behind this event):
+            // dropped here with taken = false. It only arrived before because another share landed in between. A close
+            // partner (same area, the normal radius) gets them, as for any story flag. SAVAGEWIND_COOP_OWNPLAYEDITEMS=0:
+            // dropped, as before.
+            static int opi_c = -1;
+            char oa[96];
+            float ox = w.pos[0] - me[0], oz = w.pos[2] - me[2];
+            peer_world_taken = env_on("SAVAGEWIND_COOP_OWNPLAYEDITEMS", &opi_c) && local_in_world() &&
+                               w.area == local_area(oa, sizeof oa) && sqrtf(ox * ox + oz * oz) < share_radius();
             return;
         }
         // (SHARELOC, sharedinv.inc) a shrine / tower the partner found: its map marker (an s32 counter, not a bool)
@@ -1204,6 +1260,20 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
 
 // An item shared by the other player into our pouch (the game's pouch add), kept out of our own pouch diff.
 static void give_shared_item(Cpu *c, const char *name, int count) {
+    if (!strcmp(name, FOUND_KEY_NAME)) {  // (SMALLKEY) the map's key count, through the game's own counter
+        int32_t before = -1, after = -1;
+        if (count <= 0 || count > 9 || !smallkey_get(c, &before)) {
+            LOG("[coop] share from the other player: small key x%d: we are not in a shrine / beast (or SMALLKEY off): "
+                "not added\n", count);
+            return;
+        }
+        smallkey_add(c, count);
+        smallkey_get(c, &after);
+        if (keys_prev >= 0 && after > before) keys_prev += after - before;  // (not ours to send back)
+        LOG("[coop] share from the other player: got small key x%d (this map's keys %d -> %d)\n", count, (int)before,
+            (int)after);
+        return;
+    }
     if (!strcmp(name, FOUND_RUPEE_NAME)) {  // (FOUNDRUPEES) into the wallet, not the pouch
         int32_t before = 0, after = -1;
         if (count <= 0 || !sinv_rupee_now(&before)) {
@@ -1729,6 +1799,18 @@ static void world_frame(Cpu *c) {
         memcpy(pouch_prev, cur, sizeof *cur * (size_t)cn), pouch_prev_n = cn;
     if (!wallet_ok) rupee_prev = -1;
     else if (acq.open || !scene_recent || rupee_prev < 0 || wallet < rupee_prev) rupee_prev = wallet;  // (less: spent)
+    {  // (SMALLKEY) our map's key count, diffed like the wallet (a chest's key comes in its opening scene)
+        int32_t keys = -1;
+        bool keys_ok = smallkey_get(c, &keys);
+        if (keys_ok && keys_prev >= 0 && acq.open && keys > keys_prev && keys - keys_prev <= 9) {
+            acq.keys += keys - keys_prev;
+            acq.last_item_ns = now;
+            LOG("[coop] share: %s: our small keys +%d (%d -> %d): shared with it\n", acq.w.flag, (int)(keys - keys_prev),
+                (int)keys_prev, (int)keys);
+        }
+        if (!keys_ok) keys_prev = -1;
+        else if (acq.open || !scene_recent || keys_prev < 0 || keys < keys_prev) keys_prev = keys;  // (less: used)
+    }
     bool quiet = now - event_end_ns > ACQ_SETTLE_NS;
     // (2026-12-05, GitHub #40: ground weapons reached the partner seconds to a minute late) A placed item picked up
     // from the ground (a hashid, not a chest) brings its item in the same frame as its flag: send it 0.3 s after its

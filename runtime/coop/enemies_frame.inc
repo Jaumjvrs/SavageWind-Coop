@@ -433,6 +433,9 @@ static void spawned_frame(Cpu *c, uint64_t now) {
                 if (!(o->spawned && o->native && o->actor) || strcmp(o->name, name) || o->own ||
                     coop_net_remote_damage(o->hash) || !enemy_alive(o))
                     continue;
+                // (YIGAREPLACE, #135/#136) not one still in the game's dormant first step: a just-revealed Yiga is
+                // still held by its traveller's reveal action, and deleting it then leaves that action a dead pointer
+                if (yigarep_on() && !enemy_set_up(o->actor)) continue;
                 float q[3], d = actor_dist(o->actor, p, q);
                 if (d < bd) bd = d, best = k;
             }

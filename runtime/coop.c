@@ -609,6 +609,7 @@ static struct {
     bool fx_wade;                                                   // avatarfx.inc: the partner wades (WADE)
     float fx_wade_last; uint64_t fx_wade_ns;                        // avatarfx.inc: last wading depth, when seen
     struct { uint64_t actor; bool swim; unsigned splashes; float vmin; uint64_t vmin_t; int vhold; uint32_t vbits; } af_s;  // avatarfx_frame
+    struct { float vprev, vmin, land_v; uint64_t vmin_t, land_t, jump_t; unsigned n; bool land_pend; } af_w;  // avatarfx.inc wadesplash_frame
     uint16_t st_was_as; uint8_t st_was_seq;                         // steps_frame
     uint16_t sw_was[2]; uint8_t sw_was_seq[2]; int sw_was_anim; uint8_t sw_was_anim_seq;  // swings_frame
     uint16_t gs_was[COOP_AS_SLOTS * COOP_AS_LAYERS]; uint8_t gs_was_seq[COOP_AS_SLOTS * COOP_AS_LAYERS];  // gearsnd_frame
