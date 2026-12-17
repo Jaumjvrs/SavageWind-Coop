@@ -1,0 +1,62 @@
+# (2026-12-17, GitHub #132: a Mac version?) First look at macOS, no game files needed: does the co-op build of Savage
+# Wind compile on Apple Silicon (the same Homebrew toolchain as Savage Wind's own macOS workflow), do the co-op
+# protocol unit tests pass there, does the co-op setup's Python part install (oead), and do the Linux launcher
+# scripts parse with macOS's own bash 3.2. Nothing here is a Mac release.
+name: Co-op macOS check
+
+on:
+  push:
+    branches: [mac-check]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: clang -std=gnu11 -O0 -Wall -Iruntime tests/test_coop_net.c -o test_coop_net -lpthread -lm
+      - run: for m in "" guest sim events; do ./test_coop_net $m || exit 1; done
+
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Dependencies
+        run: brew install sdl3 ffmpeg molten-vk vulkan-loader vulkan-headers shaderc
+      - name: Build
+        run: make -j$(sysctl -n hw.ncpu) 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0
+      - name: The co-op code is in it
+        run: ls -l build/savagewind && strings build/savagewind | grep -c "\[coop\]"
+      - name: Warnings in the co-op files
+        if: always()
+        run: grep -E "runtime/coop" build.log | grep -E "warning|error" | sort | uniq -c | sort -rn | head -60 || true
+
+  setup-python:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'oead==1.3.0' 'zstandard==0.26.0'
+      - run: python -c "import oead, zstandard; print('oead', oead.__file__)"
+      - name: The co-op setup script imports
+        run: cd Co-op && python -c "import ast, sys; ast.parse(open('build_overlay.py').read()); print('parses')"
+
+  scripts:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Parse with macOS bash 3.2
+        run: for f in Co-op/*.sh; do /bin/bash -n "$f" && echo "ok $f" || echo "FAILS $f"; done
+      - name: Bash 4+ only features (fail on macOS's bash 3.2)
+        run: grep -nE "declare -A|local -A|\\$\\{[A-Za-z_]+(,,|\\^\\^)|mapfile|readarray|\\|&" Co-op/*.sh || echo "none found"
+      - name: GNU-only tools used (differ on macOS)
+        run: grep -nE "readlink -f|sed -i[^ ]|stat -c|date -d|nproc|sha256sum" Co-op/*.sh || echo "none found"
