@@ -1,5 +1,23 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.2 (2026-12-18)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 and 0.6.9.1, but the fixes
+work best when everyone updates. The co-op files are not rebuilt.
+
+#### Fixed
+- **Guardians follow only one player (#31)**: a Guardian stayed locked on the player whose game runs it, even when the
+  partner was much closer. Now a Guardian Stalker or a rooted Guardian aims at the nearer player between its shots,
+  and its laser hits the partner in their own game. Reported by Buzzina-dev.
+- **An extra spirit orb after a shrine (#31)**: finishing a shrine together could give you two spirit orbs. Reported
+  by Buzzina-dev.
+- **Travelling merchants vanished and came back (#31)**: the partner's road travellers were copied too far away, where
+  the game removes them, and copied again at once. Riders also showed up without their horse. Reported by Buzzina-dev.
+- **A second horse followed you (#31)**: before a ride, a traveller's horse nearby could be sent instead of yours.
+  Reported by Buzzina-dev.
+- **Foxes and goats only on one screen (#31)**: the partner's animals are now copied close enough for the game to
+  keep them. Reported by Buzzina-dev.
+
 ## 0.6.9.1 (2026-12-18)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9. The co-op files are not

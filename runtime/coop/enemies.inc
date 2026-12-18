@@ -3082,6 +3082,104 @@ static bool switch_hold(Cpu *c, struct Enemy *e, uint64_t now) {
     return false;
 }
 // Every frame for an awake enemy this side runs (not following).
+// (GUARDIANPICK, GitHub #31 2026-12-18, user's choice "option 2": "the Guardians follow my partner, not me; only if I
+// pass right next to them") A Guardian we run aimed only at our own Link (GUARDIANAIM: steering it every TGT_HOLD_NS
+// restarted its lock-on forever, 12-01) and changed hands only when the other player almost touched it. Now it picks
+// its target itself, but only between shots: the nearer player (our Link or the partner's avatar; GPICK_MARGIN m of
+// stickiness), held at least GPICK_HOLD_NS, never changed while its laser aims or in the wind-up after it
+// (beam_guardian_aiming). A beam at the avatar is sent (beams.inc) and flies at that player's own Link in their game,
+// with their own hit and guard. LOSTAIM gives it our Link back if it never aims at the avatar.
+// NOT WORKING YET, so OFF by default (=1: on): test_guardpick.sh 12-18 at Buzzina's Fixed_Moss 15757298 - after the
+// pick the AI's target link (+0xc50) read 0 within 0.4 s every time and it never aimed or fired at the avatar: the
+// Guardian AI drops a target it does not perceive (as Bokoblins / Lynels do, LOSTAIM / LYNELAIM). Needs RE of how a
+// Guardian acquires its target. SAVAGEWIND_COOP_GPICKLOG=1 (dev): the picker's inputs every 2 s.
+#define GPICK_RANGE 60.0f
+#define GPICK_MARGIN 5.0f
+#define GPICK_HOLD_NS 6000000000ull
+static void guardian_pick(Cpu *c, struct Enemy *e, uint64_t now) {
+    static int gplog = -1;  // SAVAGEWIND_COOP_GPICKLOG=1 (dev): the picker's inputs every 2 s
+    if (gplog < 0) gplog = getenv("SAVAGEWIND_COOP_GPICKLOG") && !strcmp(getenv("SAVAGEWIND_COOP_GPICKLOG"), "1");
+    static uint64_t gplog_ns;
+    if (gplog && now - gplog_ns > 2000000000ull) {
+        gplog_ns = now;
+        float q[3];
+        uint64_t l5 = LD64(e->actor + 0x15a8);
+        float t18c4 = 0.0f;
+        if (in_guest(e->actor + 0x18c8)) memcpy(&t18c4, (const void *)(uintptr_t)(e->actor + 0x18c4), 4);
+        LOG("[coop] gpick %u: aiming %d st %u l5 %llx b48 %u/%u t18c4 %.1f rav_n %d partner %d fresh %d inworld %d area %d/%08x-%08x tgt_ns %.1f s ago, player %.1f m, target %llx\n",
+            e->hash, beam_guardian_aiming(e->hash), LD32(e->actor + 0x14d8), (unsigned long long)l5,
+            in_guest(l5) ? LD8(l5 + 0x48) : 0, in_guest(l5) ? LD8(l5 + 0x49) : 0, t18c4,
+            rav_n, rav_n ? rav[0].partner : -1, rav_n ? rav[0].fresh : -1,
+            rav_n ? !!(rav[0].rs.flags & COOP_FLAG_IN_WORLD) : -1, rav_n ? rav[0].rs.area == enemy_area : -1,
+            rav_n ? rav[0].rs.area : 0, enemy_area, (now - e->tgt_ns) / 1e9,
+            actor_dist(e->actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), q),
+            (unsigned long long)enemy_target_actor(e->actor));
+    }
+    uint64_t cur = enemy_target_actor(e->actor);
+    if (e->tgt_partner && e->tgt_av && cur == e->tgt_av && in_guest(e->tgt_av) && in_guest(e->actor + 0x18c8)) {
+        uint64_t l5 = LD64(e->actor + 0x15a8);
+        if (in_guest(l5)) {
+            const float *ap = (const float *)(uintptr_t)(e->tgt_av + ACTOR_MTX);
+            float hit[3];
+            memcpy(hit, (const void *)(uintptr_t)(l5 + 0x18), 12);
+            float dx = hit[0] - ap[3], dy = hit[1] - (ap[7] + 0.9f), dz = hit[2] - ap[11];
+            if (dx * dx + dy * dy + dz * dz < 3.0f * 3.0f || now - e->tgt_ns < 500000000ull) {
+                float z = 0.0f;
+                memcpy((void *)(uintptr_t)(e->actor + 0x18c4), &z, 4);
+                memcpy((void *)(uintptr_t)(e->actor + 0x18c0), &z, 4);
+            }
+        }
+    }
+    if (beam_guardian_aiming(e->hash)) return;  // (its lock-on runs: never touched)
+    const struct RemoteAv *cand = NULL;
+    float dp = 1e9f;
+    for (int t = 0; t < rav_n; t++) {
+        const struct RemoteAv *ra = &rav[t];
+        if ((!ra->partner && !multitarget_on()) || !ra->fresh || !(ra->rs.flags & COOP_FLAG_IN_WORLD) ||
+            ra->rs.area != enemy_area || ra->rs.anim == COOP_ANIM_DIE)
+            continue;
+        float q[3];
+        const float *ap = (const float *)(uintptr_t)(ra->actor + ACTOR_MTX);
+        float avpos[3] = {ap[3], ap[7], ap[11]};
+        float d = actor_dist(e->actor, avpos, q);
+        if (!cand || d < dp) cand = ra, dp = d;
+    }
+    float p[3];
+    float dm = actor_dist(e->actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), p);
+    bool want = cand && dp < GPICK_RANGE && now >= e->tgt_avoid_until &&
+                (e->tgt_partner ? dp < dm + GPICK_MARGIN : dp + GPICK_MARGIN < dm);
+    if (want != e->tgt_partner || (want && cand->actor != e->tgt_av)) {
+        if (now - e->tgt_ns < GPICK_HOLD_NS) return;
+        e->tgt_partner = want;
+        e->tgt_ns = now;
+        e->tgt_lost_ns = 0;
+        if (want) e->tgt_av = cand->actor, e->tgt_pid = cand->pid;
+        enemy_set_target(c, e->actor, want ? cand->actor : 0);
+        if (in_guest(e->actor + 0x18c8)) {
+            float z = 0.0f;
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c4), &z, 4);
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c0), &z, 4);
+        }
+        LOG("[coop] enemy %s %u: Guardian aims at %s (player %.1f m, avatar %.1f m) (GUARDIANPICK)\n", e->name, e->hash,
+            want ? "the other player (avatar)" : "our player", dm, cand ? dp : -1.0f);
+    } else if (want && cur != e->tgt_av && now - e->tgt_ns > TGT_HOLD_NS) {  // (its AI took our Link again: back)
+        e->tgt_ns = now;
+        enemy_set_target(c, e->actor, e->tgt_av);
+        if (in_guest(e->actor + 0x18c8)) {
+            float z = 0.0f;
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c4), &z, 4);
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c0), &z, 4);
+        }
+    } else if (!want && cur && rav_has(cur) && now - e->tgt_ns > TGT_HOLD_NS) {  // (it picked the avatar itself)
+        e->tgt_ns = now;
+        enemy_set_target(c, e->actor, 0);
+        if (in_guest(e->actor + 0x18c8)) {
+            float z = 0.0f;
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c4), &z, 4);
+            memcpy((void *)(uintptr_t)(e->actor + 0x18c0), &z, 4);
+        }
+    }
+}
 static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     // (run-time enemies: the native side's own AI only, as before - unless SPAWNDEDUP: the host's random spawns are
     // the guest's too then, so they may go for the guest's avatar like placed enemies)
@@ -3118,7 +3216,8 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
         // avatar for LOSTAIM_AVOID_NS. If the other player is the nearer one, LOSTSWAP moves it to their game.
         // SAVAGEWIND_COOP_LOSTAIM=0: off.
         static int lostaim_c = -1;
-        if (e->tgt_partner && alert_as(as) && env_on("SAVAGEWIND_COOP_LOSTAIM", &lostaim_c)) {
+        bool gaiming = !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash);  // (GUARDIANPICK: aiming = it sees it)
+        if (e->tgt_partner && alert_as(as) && !gaiming && env_on("SAVAGEWIND_COOP_LOSTAIM", &lostaim_c)) {
             if (!e->tgt_lost_ns) e->tgt_lost_ns = now;
             else if (now - e->tgt_lost_ns > LOSTAIM_NS) {
                 e->tgt_lost_ns = 0;
@@ -3148,6 +3247,14 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
         static int lynelaim_c = -1;
         bool lynel = !strncmp(e->name, "Enemy_Lynel", 11) && env_on("SAVAGEWIND_COOP_LYNELAIM", &lynelaim_c);
         if ((guardianaim && !strncmp(e->name, "Enemy_Guardian", 14)) || lynel) {
+            static int gpick = -1;  // (GUARDIANPICK: ON by default; SAVAGEWIND_COOP_GUARDIANPICK=0 turns it off)
+            // (only Enemy_Guardian_A*: Stalkers and the rooted Fixed ones. guardian_pick writes their sight timers
+            // +0x18c0/+0x18c4 and reads the eye +0x15a8 - verified on that class only. Scouts (Mini, profile Enemy),
+            // Skywatchers (B) and turrets (C) are other classes: they keep GUARDIANAIM, our own Link only.)
+            if (!lynel && !strncmp(e->name, "Enemy_Guardian_A", 16) && env_on("SAVAGEWIND_COOP_GUARDIANPICK", &gpick)) {
+                guardian_pick(c, e, now);
+                return;
+            }
             if (e->tgt_partner || rav_has(enemy_target_actor(e->actor))) {
                 e->tgt_partner = false;
                 e->tgt_ns = now;

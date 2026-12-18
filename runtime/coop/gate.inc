@@ -1015,6 +1015,12 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         peer_world_chest = w.hashid && strstr(w.flag, "_TBox_");
         peer_world_map = w.hashid != 0;
         if (!strncmp(w.flag, "Clear_Dungeon", 13)) snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 6);
+        // (ORBNAME, GitHub #31 2026-12-18: the partner got one orb too many after Kakariko's shrine) The orb can come with
+        // CompleteTreasure_DungeonNNN, before Clear_DungeonNNN: the shrine's name is taken from that flag too, or the orb
+        // was counted as another shrine's and given on top of our own. SAVAGEWIND_COOP_ORBNAME=0: off.
+        static int orbname_c = -1;
+        if (!strncmp(w.flag, "CompleteTreasure_Dungeon", 24) && env_on("SAVAGEWIND_COOP_ORBNAME", &orbname_c))
+            snprintf(peer_clear_name, sizeof peer_clear_name, "%.15s", w.flag + 17);
         gdt_set_bool(c, w.flag, true);
         if (!w.hashid) quest_take_note(w.flag);  // (QUESTTAKE)
         session_flag_record(w.flag, w.hashid, w.area);

@@ -30,6 +30,14 @@
 // (probe_roadtalk 8: the game deletes a donkey ~50 m from our player by itself; a copy made 50-100 m out went, was
 // made again, went... every second - the "teleporting donkeys") Animals: copies made within ROAD_ANIMAL_NEAR only.
 #define ROAD_ANIMAL_NEAR 40.0f
+// (ROADNEAR, GitHub #31 2026-12-18: "merchants disappear and appear again") The same for people: the game deletes a
+// traveller ~107 m from our player (all 24 "gone (copy" lines in the report's logs: 106.6-119.4 m), copies were made
+// up to 100 m and made again at once. Now people within ROAD_PERSON_NEAR, and a copy the game deleted waits 5 s before
+// it is made again. SAVAGEWIND_COOP_ROADNEAR=0: the old 100 m, no wait.
+#define ROAD_PERSON_NEAR 90.0f
+static int roadnear_c = -1;
+static struct { uint32_t id; uint64_t ns; } road_retry[32];
+static int road_retry_w;
 #define ROAD_SCAN_NS 1000000000ull
 #define ROAD_MAX_AGE 1.0         // s: older host data and the copy runs its own AI
 #define ROAD_LIST_MAX 256        // the host's run-time entries read at once (as enemies_frame.inc SPAWN_LIST_MAX)
@@ -120,7 +128,9 @@ static bool road_rider(const char *name) {
         if (n[i] == v) return true;
     return false;
 }
-static float road_near(const char *name) { return road_animal(name) ? ROAD_ANIMAL_NEAR : ROAD_NEAR; }
+static float road_near(const char *name) {
+    return road_animal(name) ? ROAD_ANIMAL_NEAR : env_on("SAVAGEWIND_COOP_ROADNEAR", &roadnear_c) ? ROAD_PERSON_NEAR : ROAD_NEAR;
+}
 static bool road_alive(const struct Road *r) {
     if (!in_guest(r->actor) || !in_guest(r->unit)) return false;
     return LD32(r->unit + UNIT_ID) == r->unit_id && LD64(r->unit + UNIT_ACTOR) == r->actor &&
@@ -380,6 +390,8 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 LOG("[coop] road %s %08x gone (%s, %s, actor %llx, last %.1f m)\n", g->name, g->id,
                     g->native ? "ours" : "copy", g->following ? "following" : "own AI", (unsigned long long)g->actor,
                     g->dist);
+            if (!g->native && g->id && env_on("SAVAGEWIND_COOP_ROADNEAR", &roadnear_c))  // (ROADNEAR) not made again at once
+                road_retry[road_retry_w++ % 32].id = g->id, road_retry[(road_retry_w - 1) % 32].ns = plat_now_ns() + 5000000000ull;
             road_drop(i--);
         }
     // ---- scan: our game's run-time travellers / donkeys
@@ -442,7 +454,12 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
             r->actor = a, r->unit = LD64(a + PROC_UNIT), r->unit_id = LD32(a + PROC_ID);
             r->native = true, r->dist = d;
             snprintf(r->name, sizeof r->name, "%s", road_seen.s[s].name);
-            r->id = host || (road_share_on() && !road_animal(r->name) && !road_rider(r->name)) ? rt_new_id() : 0;  // (0: never sent)
+            // (ROADRIDER, GitHub #31 2026-12-18: "the passing NPCs run super fast") The host's riders were copied to the
+            // guest without their horse: a man moving at a horse's speed. Like a guest's rider, not sent: each game keeps
+            // its own, on its horse. SAVAGEWIND_COOP_ROADRIDER=0: the host sends them again.
+            static int rider_c = -1;
+            bool send_rider = !road_rider(r->name) || !env_on("SAVAGEWIND_COOP_ROADRIDER", &rider_c);
+            r->id = (host && send_rider) || (road_share_on() && !road_animal(r->name) && !road_rider(r->name)) ? rt_new_id() : 0;  // (0: never sent)
             LOG("[coop] road %s attached as %08x (%.1f m, ours)\n", r->name, r->id, d);
         }
         // guest: our own ones already tracked when the host came near go too
@@ -490,7 +507,6 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 if (!r->adopted) despawn_now(c, r->actor, ACTOR_DELETE_REASON);
                 road_drop(i--);
             }
-            static struct { uint32_t id; uint64_t ns; } retry[32];
             for (int i = 0; i < n && peer_near; i++) {
                 const CoopEnemyDamage *e = &rem[i];
                 if (heard[i] >= 3.0 || !(e->flags & COOP_ENEMY_LOADED) || (coop_net_id_origin(e->hash) == 0) == host) continue;
@@ -500,7 +516,7 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 while (k < road_count && roads[k].id != e->hash && !(host && roads[k].native && !strcmp(roads[k].name, name))) k++;
                 if (k < road_count) continue;  // (copy exists)
                 bool wait = false;
-                for (int t = 0; t < 32 && !wait; t++) wait = retry[t].id == e->hash && now < retry[t].ns;
+                for (int t = 0; t < 32 && !wait; t++) wait = road_retry[t].id == e->hash && now < road_retry[t].ns;
                 if (wait || road_count == ROAD_MAX) continue;
                 float p[3], rot[4];
                 double age = 99;
@@ -519,8 +535,7 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 if (dx * dx + dy * dy + dz * dz > road_near(name) * road_near(name)) continue;
                 uint64_t a = spawn_now(c, name, p);
                 if (!a) {
-                    static int rw;
-                    retry[rw++ % 32] = (typeof(retry[0])){e->hash, now + 5000000000ull};
+                    road_retry[road_retry_w % 32].id = e->hash, road_retry[road_retry_w++ % 32].ns = now + 5000000000ull;
                     LOG("[coop] road %s %08x: the game did not create a copy\n", name, e->hash);
                     continue;
                 }

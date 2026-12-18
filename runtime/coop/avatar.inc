@@ -4506,4 +4506,10 @@ static void avatar_frame(Cpu *c) {
     if (evcalm_hide(avatar.pos)) wpos[1] -= EVCALM_PARK_M;  // (coop/evcalm.inc: out of sight in a shared cutscene)
     write_mtx(avatar.actor + ACTOR_MTX, wpos, avatar.yaw);
     write_mtx(avatar.actor + ACTOR_MTX2, wpos, avatar.yaw);
+    // (GUARDIANPICK, 2026-12-18) Actor +0x430 (returned by FUN_71015337a4 / FUN_7101072700) is the actor's
+    // perception/aim position read by Guardian sight checks (FUN_710059ae0c). Sync it to wpos so Guardians
+    // aiming at the avatar raycast to the real position instead of (0,0,0).
+    // SAVAGEWIND_COOP_AVAIMPOS=0: off.
+    static int avaimpos_c = -1;
+    if (env_on("SAVAGEWIND_COOP_AVAIMPOS", &avaimpos_c)) memcpy((void *)(uintptr_t)(avatar.actor + 0x430), wpos, 12);
 }

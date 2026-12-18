@@ -272,6 +272,12 @@ static void horse_own_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
 // (probe_roadrider.sh 12-09: "GameRomHorse01 (8.3 m away, saddled) sent before mounting" in both games). A horse with a
 // traveller within HORSE_RIDER_M of it is that traveller's: not sent. SAVAGEWIND_COOP_HORSERIDER=0: as before.
 #define HORSE_RIDER_M 3.0f
+// (HORSEMINE, GitHub #31 2026-12-18: "a second horse always follows when we are together", again after HORSERIDER) A
+// traveller a few metres from its horse (walking beside it) let the scan below take that horse for ours: the same
+// GameRomHorse00S was "has a traveller on it" one second and "sent before mounting" the next, with nobody riding in the
+// whole session. Before a ride, only the horse we rode before (this actor, this session) is sent.
+// SAVAGEWIND_COOP_HORSEMINE=0: any saddled horse near us (as before).
+static struct { uint64_t actor; uint32_t id; } horse_mine;
 struct HorseRiders { float at[3]; int n; float p[16][3]; };
 static bool horse_rider_name(const char *n) { return !strncmp(n, "Npc_Road_", 9); }
 static void horse_rider_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
@@ -379,6 +385,10 @@ static void horse_publish(Cpu *c) {
                 said_actor = o.body[i].actor;
                 continue;
             }
+            static int mine_c = -1;
+            if (env_on("SAVAGEWIND_COOP_HORSEMINE", &mine_c) &&
+                (o.body[i].actor != horse_mine.actor || o.body[i].id != horse_mine.id))
+                continue;  // (HORSEMINE) not the horse we rode
             bool saddled = false;
             for (int j = 0; j < o.na && !saddled; j++) {
                 float dx = o.acc[j][0] - bp[0], dy = o.acc[j][1] - bp[1], dz = o.acc[j][2] - bp[2];
@@ -405,8 +415,10 @@ static void horse_publish(Cpu *c) {
         coop_net_set_horse(NULL);
         return;
     }
-    if (riding) hs.ridden_ns = now;
-    else if ((!hs.owned && now - hs.ridden_ns > (uint64_t)((hs.kind == MOUNT_HORSE || hs.dev ? HORSE_KEEP_S : MOUNT_KEEP_S) * 1e9)) ||
+    if (riding) {
+        hs.ridden_ns = now;
+        if (hs.kind == MOUNT_HORSE) horse_mine.actor = hs.part[0].actor, horse_mine.id = hs.part[0].id;  // (HORSEMINE)
+    } else if ((!hs.owned && now - hs.ridden_ns > (uint64_t)((hs.kind == MOUNT_HORSE || hs.dev ? HORSE_KEEP_S : MOUNT_KEEP_S) * 1e9)) ||
              dist > HORSE_KEEP_M) {
         horse_forget();
         coop_net_set_horse(NULL);

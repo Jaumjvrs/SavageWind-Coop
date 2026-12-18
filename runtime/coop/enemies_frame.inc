@@ -192,6 +192,7 @@ static void enemy_entry(Cpu *c, struct Enemy *e, CoopEnemyDamage *o) {
 // position near our player; remove a copy the peer stopped reporting (gone or unloaded there) or that is far away.
 // Also: which of our own run-time enemies' names to send (in turns, COOP_SPAWN_NAMES per packet).
 #define SPAWN_NEAR 100.0f
+#define ANIMAL_COPY_NEAR 45.0f  // (ANIMALNEAR) the other game's run-time animals: copies made this close
 // (108) the receiver's list of the peer's run-time enemies: the network keeps up to REMOTE_ENEMIES (256) per link;
 // 64 used to be cut off, so after ~45 min of play no new run-time enemy (Stalmoblins, Yiga) was copied any more.
 #define SPAWN_LIST_MAX 256
@@ -579,7 +580,15 @@ static void spawned_frame(Cpu *c, uint64_t now) {
         bool fresh = coop_net_remote_enemy_pos(r->hash, p, rot, &age, NULL, 0) && age < ENEMY_FOLLOW_MAX_AGE;
         bool there = heard[i] < 3.0 && (r->flags & COOP_ENEMY_LOADED) && spawn_native_here(r->hash);
         float dx = p[0] - me[0], dy = p[1] - me[1], dz = p[2] - me[2];
-        bool near = fresh && dx * dx + dy * dy + dz * dz < SPAWN_NEAR * SPAWN_NEAR;
+        // (ANIMALNEAR, GitHub #31 2026-12-18: "the fox doesn't show for both players at once") A copy of the other game's
+        // run-time animal (fox, goat) made far out was deleted by our game ~2 s later and tried again only after 30 s,
+        // as the donkeys were (roadnpc.inc ROAD_ANIMAL_NEAR). Animals: copies within ANIMAL_COPY_NEAR only.
+        // SAVAGEWIND_COOP_ANIMALNEAR=0: SPAWN_NEAR as before.
+        static int animalnear_c = -1;
+        char an[COOP_SPAWN_NAME_LEN];
+        float nr = coop_net_remote_spawn_name(r->hash, an, sizeof an) && !strncmp(an, "Animal_", 7) &&
+                   env_on("SAVAGEWIND_COOP_ANIMALNEAR", &animalnear_c) ? ANIMAL_COPY_NEAR : SPAWN_NEAR;
+        bool near = fresh && dx * dx + dy * dy + dz * dz < nr * nr;
         if (e && e->actor) continue;  // (our copy exists: kept or removed above)
         if (e && e->dead && there && near && look_on("SAVAGEWIND_COOP_RTIDSEED")) {  // (RTIDSEED) an old id, a new kind:
             char nm[COOP_SPAWN_NAME_LEN];  // the other game restarted (an older build numbers from 1 again)
