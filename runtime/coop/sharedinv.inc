@@ -226,6 +226,11 @@ static bool sinv_rupee_set(Cpu *c, int32_t target, int32_t *after) {
         // measured 2026-12-02 with sharing off, a call with T left the wallet at (read value + T) a frame later
         // (500 -> "600" -> 1200, 1200 -> 2420, 2420 -> 4860): it behaves as an add, which is what doubled the
         // session's wallets (234 + 370 = 604, host log 669-675).
+        // (RUPEESAVE, GitHub #131 follow-up, 2026-12-18) A wallet written only to memory was lost at the next save +
+        // load (as STAMSAVE found for stamina): the game's own s32 setter first, so the save sees the change, then the
+        // two buffers as before (the game reads them at once). SAVAGEWIND_COOP_RUPEESAVE=0: memory writes only.
+        static int rs_on = -1;
+        if (env_on("SAVAGEWIND_COOP_RUPEESAVE", &rs_on)) gdt_set_s32(c, "CurrentRupee", target);
         uint64_t v[2];
         if (sinv_rupee_addrs(v)) {
             ST32(v[0], (uint32_t)target);  // pending

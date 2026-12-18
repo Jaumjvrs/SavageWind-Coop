@@ -4,9 +4,8 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.6.9 in one line:** shrine keys are shared, your partner splashes in shallow water, and fixes for the Yiga
-reveal crash, downed / revive and big Guardian fights. New protocol (128): every player must update; 0.6.9 doesn't
-connect to 0.6.8 or older.
+**0.6.9.1 in one line:** rupees from your partner are now kept after you save and load. Same protocol as 0.6.9
+(128): it plays with 0.6.9. (0.6.9: shrine keys shared, partner's water splash, Yiga crash and downed / revive fixes.)
 
 ## Quick start
 
@@ -15,8 +14,8 @@ the game must start and play normally first). **Co-op 0.6.x needs Savage Wind 0.
 older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op. The co-op files contain no game files: each player's co-op files are
 built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.9 uses
-   protocol 128 and does not play with 0.6.8 or older).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version; 0.6.9 and
+   0.6.9.1 use protocol 128 and do not play with 0.6.8 or older).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -262,7 +261,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (0.6.9: **128**; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
+Every player in a room needs the same co-op protocol (0.6.9 and 0.6.9.1: **128**; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
 
 ## Problems
 

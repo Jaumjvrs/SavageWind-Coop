@@ -1,5 +1,15 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.1 (2026-12-18)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9. The co-op files are not
+rebuilt.
+
+#### Fixed
+- **Rupees from your partner were lost after a save and load (#131)**: rupees the co-op added to your wallet (from
+  a partner's chest, a quest's pay, or Shared rupees) showed in the game but were gone after saving and loading.
+  Now they are saved like any other rupees. Reported by ForciHunter.
+
 ## 0.6.9 (2026-12-17)
 
 For Savage Wind 0.7.1-beta.1. **New co-op protocol (128): every player must update**; 0.6.9 doesn't connect to
