@@ -9,7 +9,7 @@
 # Needs (tools\setup_windows.ps1 installs them): MSYS2 UCRT64 at C:\msys64 (clang, make, windres) and the python.org
 # Python 3.12. Downloads only the Python package oead (from PyPI, with pip) the first time.
 set -euo pipefail
-PROTOCOL=107
+PROTOCOL=128
 # The game code library id this co-op build must match: the one Savage Wind 0.7.1-beta.1 builds on the player's PC.
 # If it differs, the files the id is made from changed (or the clone has CRLF line endings) and the launcher would
 # refuse to start, so the build stops.
@@ -61,7 +61,7 @@ echo "$id_compat" > "$out/gamelib-compat.id"
 cp LICENSE "$out/LICENSE-SavageWind.txt"
 [[ -f /c/msys64/ucrt64/share/licenses/opus/COPYING ]] && cp /c/msys64/ucrt64/share/licenses/opus/COPYING "$out/LICENSE-Opus.txt"
 cp "build/coop-launcher/Savage Wind Co-op.exe" Co-op/build_overlay.py Co-op/astree_tables.py Co-op/bfres_rename.py \
-    Co-op/COOP-HOWTO.md Co-op/CHANGELOG.md "$out/"
+    Co-op/look_clips.py Co-op/armor_dye.py Co-op/COOP-HOWTO.md Co-op/CHANGELOG.md "$out/"
 cp -r build/coop-py "$out/py"
 "$venv/Scripts/python.exe" - "$(cygpath -w "$out")" "$VERSION" "$PROTOCOL" <<'EOF'
 import hashlib, json, os, sys

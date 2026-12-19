@@ -1,5 +1,23 @@
 # Savage Wind Co-op - changelog
 
+## 0.6.9.3 (2026-12-19)
+
+For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9, 0.6.9.1 and 0.6.9.2, but the
+fixes work best when everyone updates. The co-op files are not rebuilt. The fixes come from 6576576's pull requests.
+
+#### Fixed
+- **Crash with three or more players (#125)**: since 0.6.3 the game lost a little memory on every frame when two or more
+  partners were on screen, and closed when it ran out (about 10 minutes at 120 fps). Pull request #141.
+- **Joining a partner in a Divine Beast (#114)**: the beast now shows on your map and you can travel there as soon as a
+  partner is inside, also with "Shared progression" off. Pull request #142.
+- **Boss of a Divine Beast missing for a partner (#124)**: more cases covered (a third player, shared cutscenes off, a
+  refused start is tried again). Pull request #142.
+- **Yiga traveller crash (#135, #136)**: more checks before a revealed Yiga is used. Pull request #140.
+- **Saving (#126)**: the co-op waits with its own changes to your progress while the game is saving. Pull request #140.
+- **Shrine count (#72)**: the count of finished shrines is repaired right after you leave a shrine, also in a co-op save
+  played alone, and the DLC shrines are no longer counted. Pull request #139.
+- **An extra spirit orb (#31)**: one more case of two orbs for one shrine. Pull request #139.
+
 ## 0.6.9.2 (2026-12-18)
 
 For Savage Wind 0.7.1-beta.1. Same co-op protocol as 0.6.9 (128): it plays with 0.6.9 and 0.6.9.1, but the fixes

@@ -2077,6 +2077,7 @@ static void wbind_job_note(uint64_t a, int stage) {
 }
 // (mode 5, from the puppet's stage 2 on a worker thread: its own buffer, never the shared bone_mem)
 static void wbind5_place(Cpu *c, uint64_t pup) {
+    if (multi_foreign()) return;
     uint64_t av = avatar.actor;
     if (wbind_mode() != 5 || !pup || pup != wb_pup || !wb5_mem || !in_guest(av) || !LD64(av + 0x4e0)) return;
     if ((LD8(av + 0x685) >> (LD32(0x7001e93910ull) & 7)) & 1) wb5_ready++;
@@ -3275,6 +3276,7 @@ static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
             want == 2 ? (ok ? key : key ? "key held, no effect" : "no element key") : "element stopped");
 }
 
+static struct { CoopGear shown[COOP_GEAR_COUNT]; uint8_t held_n[COOP_GEAR_COUNT]; } gearlag;
 static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = look_on("SAVAGEWIND_COOP_SWORD");
@@ -3298,15 +3300,13 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         // with the sword in it.) A move of the same item between two bones (back <-> hand) is shown N frames late, so it
         // lands with the animation. SAVAGEWIND_COOP_GEARLAG=N (default 1; 0 = off).
         static int lag = -1;
-        static CoopGear shown[COOP_GEAR_COUNT];
-        static uint8_t held_n[COOP_GEAR_COUNT];
         if (lag < 0) lag = getenv("SAVAGEWIND_COOP_GEARLAG") ? atoi(getenv("SAVAGEWIND_COOP_GEARLAG")) : 1;
         CoopGear gd;
         if (lag > 0 && g) {
-            if (!strcmp(shown[k].name, g->name) && shown[k].bone != g->bone && shown[k].bone != COOP_BONE_NONE &&
-                held_n[k] < lag)
-                held_n[k]++, gd = shown[k];
-            else held_n[k] = 0, gd = *g, shown[k] = *g;
+            if (!strcmp(gearlag.shown[k].name, g->name) && gearlag.shown[k].bone != g->bone &&
+                gearlag.shown[k].bone != COOP_BONE_NONE && gearlag.held_n[k] < lag)
+                gearlag.held_n[k]++, gd = gearlag.shown[k];
+            else gearlag.held_n[k] = 0, gd = *g, gearlag.shown[k] = *g;
             g = &gd;
         }
         float m[12];

@@ -622,6 +622,11 @@ static struct {
     int ss_was; uint64_t ice_h, fire_h, shock_h, shock_end_ns;                                           // status_frame
     uint32_t status_unit; bool fire_shown, ice_shown;
 } avl = {.sw_was_anim = -1};
+static volatile int multi_in;  // (coop/multi.inc: game thread is swapping a remote player's context)
+// The swap itself calls the game (astree_play_all...), and the game calls our hooks back on the same thread: there the
+// statics are the right player's. Only another thread must leave them alone meanwhile.
+static _Thread_local bool multi_mine;
+static bool multi_foreign(void) { return !multi_mine && __atomic_load_n(&multi_in, __ATOMIC_ACQUIRE); }
 static void environment_publish(Cpu *c, CoopState *s);
 static bool elemarrow_on(void);
 static uint8_t elemarrow_publish(uint64_t pa);
@@ -738,6 +743,7 @@ void rt_coop_game_frame(void) {
     if (active) lookvoice_pause_frame();  // (LVPAUSE, #116: the partner's look voice stops while a menu is open here)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
     if (!active) hostsave_idle(gc);  // (118, HOSTSAVE: a SaveProhibition we set is cleared when co-op stops)
+    if (!active && gc && code_matches()) shrine_count_frame(gc);  // (#72: repair stuck co-op saves on solo load too)
     {
         float lpos[3] = {0}, cam_r[3] = {1, 0, 0};
         bool inw = active && local_in_world() && player_pos(lpos);

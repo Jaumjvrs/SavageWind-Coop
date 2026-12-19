@@ -30,3 +30,7 @@ jobs:
       - run: ./test_coop_guardian.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed.c -o test_coop_downed.exe && ./test_coop_downed.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed_die.c -o test_coop_downed_die.exe && ./test_coop_downed_die.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_multi.c -o test_coop_multi.exe && ./test_coop_multi.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_beast.c -o test_coop_beast.exe && ./test_coop_beast.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_yiga_reload.c -o test_coop_yiga_reload.exe && ./test_coop_yiga_reload.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_shrine_korok.c -o test_coop_shrine_korok.exe && ./test_coop_shrine_korok.exe

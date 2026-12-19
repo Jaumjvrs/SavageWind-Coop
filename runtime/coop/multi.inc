@@ -12,7 +12,8 @@
     X(gtail) X(hurt_flash) X(outfit_done) X(armor_resync) X(glidefx_pup) X(pouch) X(ears) X(hr) X(rag) X(rag_pup) X(aim) \
     X(aim_pup) X(fx_avatar_map) X(rip) X(rip_water_set) X(wfx) X(step_pup) X(snd_avatar_map) X(steps) X(avl) \
     X(col) X(body_pup) X(hcol) X(hbody_pup) X(grass) X(magbeam) X(stasisfx) X(champ) X(fire_torch) \
-    X(grip) X(grip_node) X(boltfx) X(quiver_pup) X(nock_pup) X(upper_hold_in_hand) X(wbinds) X(fik)
+    X(grip) X(grip_node) X(boltfx) X(quiver_pup) X(nock_pup) X(upper_hold_in_hand) X(wbinds) X(fik) \
+    X(hn) X(chemfx) X(magne_snd_pup) X(eat_snd_pup) X(gearlag)
 #define MULTI_FIELD(v) __typeof__(v) v;
 typedef struct { MULTI_SWAP(MULTI_FIELD) } MultiCtx;
 #undef MULTI_FIELD
@@ -68,9 +69,9 @@ static bool multi_av_alive(const MultiCtx *m);
 // The NPC class's input hook (coop/astree.inc astree_npc_hook): the avatars and horse puppets of the saved contexts.
 // (Their effect / sound set inputs are not written: phase 1.)
 static void multi_npc_inputs(uint64_t a) {
-    if (!a || multi_in) return;  // (in a swapped frame the statics are that context: the main hook path covers it)
+    if (!a || __atomic_load_n(&multi_in, __ATOMIC_ACQUIRE)) return;  // (in a swapped frame the statics are that context: the main hook path covers it)
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
-        MultiCtx *m = multi_ctx[p];
+        MultiCtx *m = __atomic_load_n(&multi_ctx[p], __ATOMIC_ACQUIRE);
         if (!m) continue;
         if (m->astree.have)
             for (int i = 0; i < ASTREE_TARGETS; i++)
@@ -230,12 +231,14 @@ static void multi_frame(Cpu *c) {
         if (!want && !(multi_wanted >> p & 1)) continue;
         if (!multi_ctx[p]) {
             if (!want) continue;
-            multi_ctx[p] = malloc(sizeof *multi_ctx[p]);
-            if (!multi_ctx[p]) continue;
-            *multi_ctx[p] = multi_pristine;
+            MultiCtx *nm = malloc(sizeof *nm);
+            if (!nm) continue;
+            *nm = multi_pristine;
+            __atomic_store_n(&multi_ctx[p], nm, __ATOMIC_RELEASE);
             LOG("[coop] multi: player %d gets an avatar of its own\n", p);
         }
-        multi_in = 1, multi_cur = p;
+        multi_cur = p, multi_mine = true;
+        __atomic_store_n(&multi_in, 1, __ATOMIC_SEQ_CST);
         multi_exchange(multi_ctx[p]);
         // Drain the avatar and its puppets once before parking the slot. Keep only reusable effect-handle buffers
         // (hle_alloc cannot free them). A new avatar must not inherit pointers or animation choices from this one.
@@ -246,20 +249,29 @@ static void multi_frame(Cpu *c) {
         if (!want) {
             MultiCtx *m = multi_ctx[p];
             uint64_t charge = m->avl.cf_h, ice = m->avl.ice_h, fire = m->avl.fire_h, shock = m->avl.shock_h, ripple = m->rip.h, beam = m->magbeam.handle;
+            uint64_t glide_h = m->avl.glide_h, mg_h = m->avl.mg_h, mg_move_h = m->avl.mg_move_h;
             uint64_t stasis = m->stasisfx.handles, ears_mem = m->ears.mem, champ_mem = m->champ.mem;
-            uint64_t torch = m->fire_torch.h;
+            uint64_t torch = m->fire_torch.h, chem_h = m->chemfx.h, bolt_h = m->boltfx.h, fik_ray = m->fik.ray_mem;
             uint64_t weapon[2] = {m->wfx.h[0], m->wfx.h[1]};
+            uint64_t wb_mem[3] = {m->wbinds[0].mem, m->wbinds[1].mem, m->wbinds[2].mem};
+            for (int i = 0; i < HN_N; i++) bmod_release(&m->hn.n[i].node);
             *m = multi_pristine;
             m->avl.cf_h = charge, m->avl.ice_h = ice, m->avl.fire_h = fire, m->avl.shock_h = shock, m->rip.h = ripple;
+            m->avl.glide_h = glide_h, m->avl.mg_h = mg_h, m->avl.mg_move_h = mg_move_h;
             m->magbeam.handle = beam;
             m->stasisfx.handles = stasis;
             m->ears.mem = ears_mem;
             m->champ.mem = champ_mem;
             m->fire_torch.h = torch;
+            m->chemfx.h = chem_h;
+            m->boltfx.h = bolt_h;
+            m->fik.ray_mem = fik_ray;
             m->wfx.h[0] = weapon[0], m->wfx.h[1] = weapon[1];
+            m->wbinds[0].mem = wb_mem[0], m->wbinds[1].mem = wb_mem[1], m->wbinds[2].mem = wb_mem[2];
             LOG("[coop] multi: cleared dormant avatar state for player %d%s\n", p, p == partner ? " (now partner)" : "");
         }
-        multi_in = 0, multi_cur = -1;
+        __atomic_store_n(&multi_in, 0, __ATOMIC_SEQ_CST);
+        multi_cur = -1, multi_mine = false;
     }
     multi_wanted = pick;
 }

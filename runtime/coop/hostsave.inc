@@ -347,6 +347,23 @@ static void hs_guest_frame(Cpu *c, uint64_t gsm, uint64_t ksm, uint64_t now) {
     hsv.menu_was = menu;
 }
 
+extern void kernel_dump_threads_try(void);  // runtime/kernel.c
+// (#126, SAVEGUARD) True while BOTW's GameSaveMgr or SaveMgr worker is actively saving/loading (capped at 15 s so a
+// genuinely wedged save never stalls co-op forever). Co-op defers out-of-band GameDataMgr writes during this window.
+// SAVAGEWIND_COOP_SAVEGUARD=0: off.
+static bool coop_save_busy(void) {
+    static int on_c = -1;
+    static uint64_t since_ns;
+    if (!env_on("SAVAGEWIND_COOP_SAVEGUARD", &on_c)) return false;
+    uint64_t gsm = LD64(SV_GSM_PTR), ksm = LD64(SV_KSM_PTR);
+    bool busy = (in_guest(gsm) && LD32(gsm + HS_GSM_STATE) != 0) ||
+                (in_guest(ksm) && LD32(ksm + HS_KSM_BUSY) != 0);
+    if (!busy) { since_ns = 0; return false; }
+    uint64_t now = plat_now_ns();
+    if (!since_ns) since_ns = now;
+    return now - since_ns < 15000000000ull;
+}
+
 // (SAVESTUCK, GitHub #126: the host's "Saving..." stayed for hours and the Load screen was empty after a memory scene;
 // not reproduced) the game's save manager (GSM +0x3c state, +0x1b68 flags) and save-file worker (KSM +0x38 busy):
 // their last changes are kept, and when a save stays unfinished for 20 s they are logged once (what it waits on).
@@ -370,9 +387,13 @@ static void hs_stuck_watch(uint64_t gsm, uint64_t ksm, uint32_t st, uint32_t kb,
         k += snprintf(t + k, sizeof t - k, " [-%.1fs st %u ksm %u fl %04x sc %u]", (double)(now - h[q].ns) / 1e9,
                       h[q].st, h[q].kb, h[q].fl, h[q].scene);
     }
+    uint64_t gdt = LD64(A_GDT_MGR);
+    uint32_t gdt_c18 = in_guest(gdt) ? LD32(gdt + 0xc18) : 0;
     LOG("[coop] savestuck: the game's save has not finished for 20 s (state %u, save-file worker %u, slot %d / %d, "
-        "flags %04x, event %d); last changes:%s\n", st, kb, (int)LD32(gsm + HS_GSM_SLOT), (int)LD32(ksm + HS_KSM_SLOT), fl,
+        "flags %04x, gdt c18 %08x, saveProhib %d, event %d); last changes:%s\n", st, kb,
+        (int)LD32(gsm + HS_GSM_SLOT), (int)LD32(ksm + HS_KSM_SLOT), fl, gdt_c18, gdt_get_bool("SaveProhibition"),
         (int)event_running(), t);
+    kernel_dump_threads_try();
 }
 
 // Every co-op frame (coop.c rt_coop_game_frame, `active`).

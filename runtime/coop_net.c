@@ -3745,19 +3745,26 @@ static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in
         int pid = sender_of(&from, ap.session, ap.echo, ap.origin);  // (56: a host relays other guests' trees)
         PlayerView *v = pid >= 0 ? &views[pid] : NULL;
         uint64_t now = plat_now_ns();
+        int relay_n = 0;
+        CoopAsTreePacket relay_q[COOP_MAX_PLAYERS];
+        struct sockaddr_in relay_to[COOP_MAX_PLAYERS];
         if (v && (!v->astree_ns || (int32_t)(ap.seq - v->astree_seq) > 0 || now - v->astree_ns > 1000000000ull)) {
             v->astree = ap.t;
             v->astree_seq = ap.seq, v->astree_ns = now;
-            if (host_mode) {  // (56) on to the other guests
+            if (host_mode) {  // (56) on to the other guests (sent after releasing lock)
                 for (int g = 1; g < COOP_MAX_PLAYERS; g++) {
                     if (!relay_target(g, pid) || !relay_due(1, g, pid, now)) continue;
-                    CoopAsTreePacket q = ap;
-                    q.origin = (uint8_t)pid, q.session = local_session, q.echo = conn[g].session;
-                    coop_sendto(sock, &q, (int)sizeof q, &conn[g].addr);
+                    relay_q[relay_n] = ap;
+                    relay_q[relay_n].origin = (uint8_t)pid;
+                    relay_q[relay_n].session = local_session;
+                    relay_q[relay_n].echo = conn[g].session;
+                    relay_to[relay_n] = conn[g].addr;
+                    relay_n++;
                 }
             }
         }
         pthread_mutex_unlock(&lock);
+        for (int i = 0; i < relay_n; i++) coop_sendto(sock, &relay_q[i], (int)sizeof relay_q[i], &relay_to[i]);
         return;
     }
     if (n == (int)sizeof(CoopEnemyPosePacket)) {  // (protocol 124, ENEMYRAG) dying enemies' poses: from a world link
@@ -3787,19 +3794,26 @@ static void handle_datagram(const unsigned char *wire, int n, struct sockaddr_in
         int pid = sender_of(&from, rp.session, rp.echo, rp.origin);
         PlayerView *v = pid >= 0 ? &views[pid] : NULL;
         uint64_t now = plat_now_ns();
+        int relay_n = 0;
+        CoopPosePacket relay_q[COOP_MAX_PLAYERS];
+        struct sockaddr_in relay_to[COOP_MAX_PLAYERS];
         if (v && (!v->pose_ns || (int32_t)(rp.seq - v->pose_seq) > 0 || now - v->pose_ns > 1000000000ull)) {
             v->pose = rp.pose;
             v->pose_seq = rp.seq, v->pose_ns = now;
             if (host_mode) {
                 for (int g = 1; g < COOP_MAX_PLAYERS; g++) {
                     if (!relay_target(g, pid) || !relay_due(2, g, pid, now)) continue;
-                    CoopPosePacket q = rp;
-                    q.origin = (uint8_t)pid, q.session = local_session, q.echo = conn[g].session;
-                    coop_sendto(sock, &q, (int)sizeof q, &conn[g].addr);
+                    relay_q[relay_n] = rp;
+                    relay_q[relay_n].origin = (uint8_t)pid;
+                    relay_q[relay_n].session = local_session;
+                    relay_q[relay_n].echo = conn[g].session;
+                    relay_to[relay_n] = conn[g].addr;
+                    relay_n++;
                 }
             }
         }
         pthread_mutex_unlock(&lock);
+        for (int i = 0; i < relay_n; i++) coop_sendto(sock, &relay_q[i], (int)sizeof relay_q[i], &relay_to[i]);
         return;
     }
     if (n == (int)sizeof(CoopFaunaPacket)) {  // (protocol 80) the host's small animals: guest only, its host's session

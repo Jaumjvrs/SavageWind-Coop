@@ -1318,11 +1318,20 @@ static int yigarep_c = -1, yigarep_break = -1;
 static volatile uint64_t yigarep_inject;
 static volatile uint64_t yigarep_npc;  // (dev, BREAK=3) the traveller to delete later: `coop yigakill`
 static volatile int yigarep_kill;
-static struct { uint64_t action, p, vt; uint32_t id; } yigarep[YIGAREPLACE_N];
+static struct { uint64_t action, p, vt, unit; uint32_t id; } yigarep[YIGAREPLACE_N];
 static int yigarep_w;
 static volatile long yigarep_lock;
 static void yigarep_take(void) { while (__sync_lock_test_and_set(&yigarep_lock, 1)) { } }
 static void yigarep_give(void) { __sync_lock_release(&yigarep_lock); }
+static bool yigarep_holds(uint64_t actor) {
+    if (!actor) return false;
+    bool held = false;
+    yigarep_take();
+    for (int i = 0; i < YIGAREPLACE_N; i++)
+        if (yigarep[i].action && yigarep[i].p == actor) { held = true; break; }
+    yigarep_give();
+    return held;
+}
 static void yigarep_enter_hook(Cpu *c) {
     uint64_t action = c->x[0];
     yigarep_enter_orig(c);
@@ -1334,12 +1343,14 @@ static void yigarep_enter_hook(Cpu *c) {
     }
     if (yigarep_break >= 0 && getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE"))
         LOG("[coop] yigareplace: (trace) enter action %llx -> +0x28 %llx\n", (unsigned long long)action, (unsigned long long)p);
-    if (!p || !in_guest(p + PROC_ID + 4)) return;
+    if (!p || !in_guest(p + 0x180)) return;
     yigarep_take();
     int k = -1;
     for (int i = 0; i < YIGAREPLACE_N && k < 0; i++) if (yigarep[i].action == action) k = i;
+    for (int i = 0; i < YIGAREPLACE_N && k < 0; i++) if (!yigarep[i].action) k = i;
     if (k < 0) k = yigarep_w++ % YIGAREPLACE_N;  // (ring: a record whose finalize never came is overwritten)
-    yigarep[k].action = action, yigarep[k].p = p, yigarep[k].vt = LD64(p), yigarep[k].id = LD32(p + PROC_ID);
+    yigarep[k].action = action, yigarep[k].p = p, yigarep[k].vt = LD64(p), yigarep[k].unit = LD64(p + PROC_UNIT);
+    yigarep[k].id = LD32(p + PROC_ID);
     yigarep_give();
     LOG("[coop] yigareplace: a traveller reveals itself: Yiga %llx made (id %u)\n", (unsigned long long)p,
         LD32(p + PROC_ID));
@@ -1371,9 +1382,15 @@ static void yigarep_check(uint64_t action, const char *step, bool drop) {
     if (p) {
         if (k < 0) why = "not recorded";
         else if (yigarep[k].p != p) why = "another pointer";
-        else if (!in_guest(p + PROC_ID + 4)) why = "not in memory";
+        else if (!in_guest(p + 0x180)) why = "not in memory";
         else if (LD64(p) != yigarep[k].vt) why = "class table changed";
         else if (LD32(p + PROC_ID) != yigarep[k].id) why = "another actor there now";
+        else if (LD8(p + PROC_STATE) == 3) why = "deleting";
+        else if ((int32_t)LD32(p + 0x178) < 0) why = "dying";
+        else if (yigarep[k].unit &&
+                 (!in_guest(yigarep[k].unit + UNIT_ACTOR + 8) || LD32(yigarep[k].unit + UNIT_ID) != yigarep[k].id ||
+                  LD64(yigarep[k].unit + UNIT_ACTOR) != p))
+            why = "unit detached";
     }
     if (k >= 0 && (drop || why)) yigarep[k].action = 0;
     yigarep_give();

@@ -49,7 +49,7 @@ static bool charge_hold_as(const char *as) {
 static unsigned astree_charge_lv;                         // (protocol 47) the partner's last charge level (grass.inc)
 static void fx_fill(uint64_t pa, CoopAsTree *t);          // (protocol 39, coop/avatarfx.inc) effect-set properties
 static void fx_write(uint64_t actor, const CoopAsTree *t);
-static const char *xl_who = "frame";  // (ripple trace: which fx_write call changed a value)
+static _Thread_local const char *xl_who = "frame";  // (ripple trace: which fx_write call changed a value)
 static void snd_write(uint64_t actor, const CoopAsTree *t);  // (2026-11-14, coop/avatarsnd.inc) the avatar's sound set
 static void lookvoice_play_as(Cpu *c, const char *as);  // (2026-12-01, coop/voices.inc) the partner's voice for a Voice / Face AS
 static bool lookvoice_link_partner(void);       // (2026-12-04, #30) a Link partner while we speak with a mod's bank
@@ -725,6 +725,7 @@ static void multi_npc_inputs(uint64_t a);  // (coop/multi.inc: the same for the 
 static void astree_npc_hook(Cpu *c) {
     uint64_t a = c->x[0];
     astree_npc_orig(c);
+    if (multi_foreign()) return;
     horse_npc_inputs(a);
     multi_npc_inputs(a);  // (coop-multi: the extra players' avatars, coop/multi.inc)
     if (!astree.have || !a) return;
@@ -770,6 +771,7 @@ static uint64_t nodepos_model(uint64_t ctx) {
 static void nodepos_hook(Cpu *c) {
     uint64_t sel = c->x[0], ctx = c->x[1];
     nodepos_orig(c);
+    if (multi_foreign()) return;
     int r = (int)(uint32_t)c->x[0];
     uint64_t now = plat_now_ns();
     uint64_t av = astree.have && nodepos_av_on > 0 && astree.targets[0] == avatar.actor && avatar_alive() ? avatar.actor : 0;

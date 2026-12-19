@@ -126,7 +126,7 @@ static void memories_frame(Cpu *c) {
         was_spot = spot;
     }
     int want = 12 - found;
-    if (event_running() || spot <= want || spot > 12) { stable_want = -1; return; }
+    if (event_running() || coop_save_busy() || spot <= want || spot > 12) { stable_want = -1; return; }
     if (stable_want != want) { stable_want = want; return; }  // (seen once: act on the next reading)
     stable_want = -1;
     if (gdt_set_s32(c, "PictureMemory_Spot_Int", want)) {

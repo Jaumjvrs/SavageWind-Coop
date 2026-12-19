@@ -599,7 +599,7 @@ static bool horse_target_alive(const struct Pup *p, uint64_t a) {
 }
 // (called from coop/astree.inc astree_npc_hook, after the NPC class's own per-frame input update)
 static void horse_npc_inputs(uint64_t a) {
-    if (!hr.have || !a) return;
+    if (multi_foreign() || !hr.have || !a) return;
     for (int k = 0; k < HORSE_PARTS; k++)
         if (hr.targets[k] == a && horse_target_alive(&hr.p[k], a)) { horse_write_inputs(a, &hr.rx); return; }
 }

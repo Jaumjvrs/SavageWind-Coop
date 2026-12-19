@@ -323,8 +323,9 @@ static bool text_at(uint64_t p, char *out, size_t cap) {
 static float story_range(const char *flow, const char *entry) {
     bool beast_enter = beast_on() && (!strncmp(flow, "Demo344_1", 9) || !strncmp(flow, "Demo346_6", 9) ||
                                       !strncmp(flow, "Demo347_3", 9) || !strncmp(flow, "Demo348_0", 9));
+    bool beast_boss = beast_on() && !strcmp(flow, "Demo044_0") && !strncmp(entry, "ClearRemains", 12);
     if (story_monk(flow, entry)) return 100000.0f;  // (anywhere in the same shrine: the area check does the rest)
-    return castle_story_range(flow, entry, beast_enter ? 400.0f : STORY_RADIUS);
+    return castle_story_range(flow, entry, beast_enter ? 400.0f : beast_boss ? 300.0f : STORY_RADIUS);
 }
 static uint64_t story_busy_until;  // (dev `coop storybusy <s>`, FAKE: we act as if an event (a talk) ran until then)
 static struct { EvStory e; bool pending, spot, ride; uint64_t at, idle_since; } story_in;  // the other player's event, to start here
@@ -566,8 +567,10 @@ static void story_frame(Cpu *c) {
         bool ok = calldemo_watch(ev, flow, entry) && text_at(LD64(ev + 0x68), of, sizeof of) &&
                   text_at(LD64(ev + 0xc0), oe, sizeof oe);
         if (ok && (!strncmp(of, "Demo", 4) || !strncmp(of, "SDemo_", 6))) ok = story_shared(of, oe);
-        for (size_t i = 0; ok && i < sizeof solo / sizeof *solo; i++)
-            if (!strncmp(of, solo[i], strlen(solo[i]))) ok = false;
+        for (size_t i = 0; ok && i < sizeof solo / sizeof *solo; i++) {
+            size_t sl = strlen(solo[i]);
+            if (!strncmp(of, solo[i], sl) || !strncmp(oe, solo[i], sl)) ok = false;
+        }
         if (ok) story_started(c, flow, entry, now, here, 0);  // (a called cutscene: the running event's matrix is not its own)
     }
     static uint64_t monk_sent_ns;  // (the monk's barrier was signalled: its scene should start within a few frames)

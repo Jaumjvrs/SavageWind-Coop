@@ -349,13 +349,15 @@ static void named_story(void) {
     }
     for (int b = 0; b < 4; b++) named_add(beasts[b], 0, UINT64_MAX);
     far_quest_n = 0;
-    // (2026-11-12) Divine Beast progress: entered, all terminals on (opens the main control unit), Blight defeated,
-    // the beast map app. Not Appear_PGanon* (the boss fight start: each game's own, near the control unit).
+    // (2026-11-12) Divine Beast progress: entered, all terminals on (opens the main control unit), Blight started
+    // (Appear_PGanon* is intercepted by gate.inc -> beast_appear_from_partner so it starts Demo044_0 rather than
+    // setting the raw flag; needed when Shared cutscenes is off, #124), Blight defeated, the beast map app.
     static const char *const beast_names[] = {"Water", "Fire", "Wind", "Electric"};
     if (beast_on())
         for (int b = 0; b < 4; b++) {
             snprintf(s, sizeof s, "Enter_Remains%s", beast_names[b]), named_add(s, 0, UINT64_MAX);
             snprintf(s, sizeof s, "Access_AllTerminal%s", beast_names[b]), named_add(s, 0, UINT64_MAX);
+            snprintf(s, sizeof s, "Appear_PGanon%s", beast_names[b]), named_add(s, 0, UINT64_MAX);
             snprintf(s, sizeof s, "Die_PGanon%s", beast_names[b]), named_add(s, 0, UINT64_MAX);
             snprintf(s, sizeof s, "IsGet_App_%sRelic", beast_names[b]), named_add(s, 0, UINT64_MAX);
         }

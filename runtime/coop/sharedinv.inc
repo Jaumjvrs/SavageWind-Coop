@@ -1169,27 +1169,43 @@ static struct {
     int scan, rounds;
 } sloc;
 
+static bool sinv_beasttravel_on(void);
 // A partner's found place (world_event, gate.inc). Applied by sinv_loc_frame.
+// (#114) Divine Beast map markers (Location_Remains*) are accepted even when Shared progression is off.
 static void sinv_loc_peer(const char *flag) {
     int i = sinv_loc_index(flag);
-    if (i < 0 || !shared_prog_on() || !sinv_loc_on()) return;
+    if (i < 0 || !sinv_loc_on()) return;
+    bool beast = i >= SINV_LOC_BEAST && beast_on() && sinv_beasttravel_on();
+    if (!beast && !shared_prog_on()) return;
     sloc.want[i] = 1;
 }
 
-// Every frame in the world with Shared progression: apply the partner's places, then check 8 of ours for new ones.
+// Every frame in the world: apply the partner's places (always for Divine Beasts #114; all places with Shared
+// progression), then check 8 of ours for new ones.
 static void sinv_loc_frame(Cpu *c) {
-    if (!shared_prog_on() || !sinv_loc_on()) return;
+    if (!sinv_loc_on()) return;
+    static uint64_t world_was;
+    if (last_local.world_since_ns && last_local.world_since_ns != world_was) {
+        world_was = last_local.world_since_ns;
+        memset(sloc.known, 0, sizeof sloc.known);
+        sloc.scan = 0, sloc.rounds = 0;
+    }
+    bool prog = shared_prog_on();
+    bool beast_ok = beast_on() && sinv_beasttravel_on();
+    if ((!prog && !beast_ok) || coop_save_busy()) return;
     char flag[40];
     int32_t v = 0;
-    for (int i = 0; i < SINV_LOC_N; i++) {
+    for (int i = prog ? 0 : SINV_LOC_BEAST; i < SINV_LOC_N; i++) {
         if (!sloc.want[i]) continue;
         sloc.want[i] = 0;
         if (!sinv_loc_name(i, flag, sizeof flag) || !gdt_get_s32(flag, &v)) continue;
         sloc.known[i] = 1;
+        if (i >= SINV_LOC_BEAST) session_beast_loc |= (uint8_t)(1u << (i - SINV_LOC_BEAST));
         if (v > 0) continue;
         bool ok = gdt_set_s32(c, flag, 1);
         LOG("[coop] sharedinv: %s found by the partner: on our map too%s\n", flag, ok ? "" : " (set refused)");
     }
+    if (!prog) return;
     for (int k = 0; k < 8; k++) {
         int i = sloc.scan;
         sloc.scan = (sloc.scan + 1) % SINV_LOC_N;
@@ -1265,9 +1281,13 @@ static struct {
 } strav;
 
 // A travel point the partner has (world_event, gate.inc). False: not one, or not shared this way.
+// (#114) Divine Beast warp points (Enter_Remains*) are accepted even when Shared progression is off so a partner
+// can always fast-travel to join a player inside a Divine Beast.
 static bool sinv_travel_peer(const char *flag, const float pos[3], const float me[3]) {
-    int i = sinv_travel_on() ? sinv_travel_index(flag) : -1;
+    int i = sinv_travel_index(flag);
     if (i < 0) return false;
+    bool beast = i >= SINV_BEAST_FIRST && i < SINV_RUNEUP_FIRST && beast_on() && sinv_beasttravel_on();
+    if (!beast && !sinv_travel_on()) return false;
     float dx = pos[0] - me[0], dz = pos[2] - me[2];
     if (!strav.want_ns[i])
         strav.want_ns[i] = plat_now_ns() + (i < 136 && dx * dx + dz * dz < 100.0f * 100.0f ? SINV_TRAVEL_HOLD_NS : 0);
@@ -1276,9 +1296,19 @@ static bool sinv_travel_peer(const char *flag, const float pos[3], const float m
 
 // Every frame in the world: set the partner's travel points, then look at one of ours for a new one (a full look: ~2.5 s).
 static void sinv_travel_frame(Cpu *c, uint64_t now) {
-    if (!sinv_travel_on()) return;
+    static uint64_t world_was;
+    if (last_local.world_since_ns && last_local.world_since_ns != world_was) {
+        world_was = last_local.world_since_ns;
+        memset(strav.known, 0, sizeof strav.known);
+        strav.scan = 0, strav.rounds = 0;
+    }
+    bool prog = sinv_travel_on();
+    bool beast_ok = beast_on() && sinv_beasttravel_on();
+    if ((!prog && !beast_ok) || coop_save_busy()) return;
     char flag[40], area[96];
-    for (int i = 0; i < sinv_travel_n(); i++) {
+    int n_trav = sinv_travel_n();
+    for (int i = 0; i < n_trav; i++) {
+        if (!prog && !(i >= SINV_BEAST_FIRST && i < SINV_RUNEUP_FIRST)) continue;
         if (!strav.want_ns[i] || now < strav.want_ns[i]) continue;
         if (i >= SINV_RUNEUP_FIRST && gdt_get_bool(sinv_runeup_base[i - SINV_RUNEUP_FIRST]) != 1) continue;  // (waits)
         strav.want_ns[i] = 0;
@@ -1292,9 +1322,10 @@ static void sinv_travel_frame(Cpu *c, uint64_t now) {
         LOG("[coop] sharedinv: %s from the partner: %s%s\n", flag,
             i >= SINV_RUNEUP_FIRST ? "our rune is upgraded too" : "we can travel there too", ok ? "" : " (set refused)");
     }
+    if (!prog) return;
     for (int k = 0; k < 1; k++) {
         int i = strav.scan;
-        strav.scan = (strav.scan + 1) % sinv_travel_n();
+        strav.scan = (strav.scan + 1) % n_trav;
         if (!strav.scan) strav.rounds++;
         if (strav.known[i] || sinv_travel_skip(i)) continue;
         sinv_travel_name(i, flag, sizeof flag);
@@ -1840,6 +1871,8 @@ static void sharedinv_frame(Cpu *c) {
 
 static void sharedinv_reset(void) {
     memset(&sinv, 0, sizeof sinv);
+    memset(&sloc, 0, sizeof sloc);
+    memset(&strav, 0, sizeof strav);
     sinv_reload = 0;
     sinv.prev_n = -1;
     sinv.prev_orbs = -1;

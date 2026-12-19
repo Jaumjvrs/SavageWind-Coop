@@ -43,8 +43,7 @@ static float castle_enemy_radius(const char *name, float def) {
     if (!castle_on()) return def;
     if (!strcmp(name, "Enemy_GanonBeast")) return 700.0f;  // (it roams the whole field: TraverseRadius 505 m)
     if (!strcmp(name, "Enemy_Ganon")) return 250.0f;
-    size_t n = strlen(name);
-    if (!strncmp(name, "Enemy_SiteBoss_", 15) && n > 7 && !strcmp(name + n - 7, "_Castle")) return 250.0f;
+    if (!strncmp(name, "Enemy_SiteBoss_", 15)) return 250.0f;  // (#124: Castle & all 4 Divine Beast Blights)
     return def;
 }
 // A placed actor's map flag that stays each player's own (gate.inc named_seen).
