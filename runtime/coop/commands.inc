@@ -1541,6 +1541,7 @@ RT_ON_RESET(coop_reset) {
     getdemo_dlg_mem = 0;
     world_mem = 0;
     world_reset();
+    share_boot_reset();
     fruit_reset();
     gate_n = 0;
     shrine_boarded.hash = 0;

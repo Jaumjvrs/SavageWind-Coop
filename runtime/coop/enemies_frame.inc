@@ -53,15 +53,7 @@ static void world_flags(uint64_t now, const float *me) {
             } else if (ours && nm && fruit_flag_send(nm->name, nm->hashid, me)) {
                 // (trees.inc FRUITFALL: an apple dropped off its tree, sent at once)
             } else if (ours && nm) {
-                acq_send();  // (one still open goes first)
-                memset(&acq, 0, sizeof acq);
-                acq.open = true, acq.opened_ns = now;
-                memcpy(acq.w.pos, me, 12);
-                acq.w.hashid = nm->hashid;
-                char area[96];
-                acq.w.area = local_area(area, sizeof area);
-                snprintf(acq.w.flag, sizeof acq.w.flag, "%s", nm->name);
-                LOG("[coop] share: %s turned on here\n", nm->name);
+                world_flag_open_acq(nm->name, nm->hashid, now, me);
             }
         }
         flag_val[i] = v;
