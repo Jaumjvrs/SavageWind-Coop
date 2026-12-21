@@ -165,6 +165,7 @@ static bool code_matches(void) {
 
 static void call(Cpu *c, uint64_t fn) { guest_call(c, fn); }
 
+static uint64_t spawn_heap(void);
 static uint64_t create_mem;  // guest block reused by every creation (reset on reboot)
 static void do_spawn(Cpu *c) {
     // Guest memory for this request (hle_alloc never frees). A preload keeps its link (the game fills it later), so it
@@ -174,8 +175,10 @@ static void do_spawn(Cpu *c) {
     if (!m) { snprintf(req.why, sizeof req.why, "no guest memory"); req.state = COOP_FAILED; return; }
     uint64_t link = m, params = m + 0x40, key = m + 0x140, pos = m + 0x160, name = m + 0x180;
     memcpy((void *)(uintptr_t)name, req.name, strlen(req.name) + 1);
-    uint64_t creator = LD64(LD64(A_CREATOR_SLOT));
-    uint64_t heap = LD64(LD64(LD64(A_HEAPS_SLOT)) + 0x28);
+    uint64_t cslot = LD64(A_CREATOR_SLOT);
+    uint64_t creator = cslot >= GUEST_LO && cslot < GUEST_HI ? LD64(cslot) : 0;
+    if (creator < GUEST_LO || creator >= GUEST_HI) creator = 0;
+    uint64_t heap = spawn_heap();
     if (!creator || !heap) {
         snprintf(req.why, sizeof req.why, "actor creator not ready (creator %llx heap %llx)",
                  (unsigned long long)creator, (unsigned long long)heap);
