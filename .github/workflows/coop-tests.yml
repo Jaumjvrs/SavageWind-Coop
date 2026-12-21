@@ -35,4 +35,5 @@ jobs:
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_yiga_reload.c -o test_coop_yiga_reload.exe && ./test_coop_yiga_reload.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_shrine_korok.c -o test_coop_shrine_korok.exe && ./test_coop_shrine_korok.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_share_idempotency.c -o test_coop_share_idempotency.exe && ./test_coop_share_idempotency.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_enemy_combat.c -o test_coop_enemy_combat.exe && ./test_coop_enemy_combat.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_orbcatch.c -o test_coop_orbcatch.exe && ./test_coop_orbcatch.exe
