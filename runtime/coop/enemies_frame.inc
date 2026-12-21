@@ -1762,7 +1762,7 @@ static void enemies_frame(Cpu *c) {
                 // same as enemy_kick) and our player as its target, then the wake check with idle counted as asleep.
                 // This also covers the host taking an enemy back after the asleep fallback (the guest's hit is recent).
                 char shown[64];
-                player_as_name(c, e->actor, shown, sizeof shown);
+                enemy_as_name(c, e->actor, shown, sizeof shown);
                 // (ALERTSWAP, split test 3 2026-12-03: a copy NOTICE handed over for a mere "?" - Notice, Doubt -
                 // got this 0-damage hit, played SmallDamage and went on full alert: the "?" became a fight. An alert
                 // alone is no fight here; its own AI, given back by enemy_wake, already notices our player.)
@@ -1798,9 +1798,9 @@ static void enemies_frame(Cpu *c) {
                 // A real hit can enter SmallDamage while following. Mirroring Hide over its
                 // one-shot leaves the reaction waiting for slot 0 to end (0x70005e3768).
                 static int deafai_c = -1;
-                if (local_hit && !coop_net_is_host() && !e->spawned && asleep_as(shown) &&
+                if (local_hit && !e->spawned && asleep_as(shown) &&
                     !strcmp(shown, e->playing) && env_on("SAVAGEWIND_COOP_DEAFAI", &deafai_c)) {
-                    stop_anim(c, e->actor, 0);
+                    enemy_stop_mirrored_as(c, e);
                     LOG("[coop] enemy %s %u released mirrored %s after local hit\n", e->name, e->hash, shown);
                 } else {
                     enemy_wake(c, e);
@@ -1824,7 +1824,7 @@ static void enemies_frame(Cpu *c) {
                 enemy_wake_check(c, e, now);
             }
             if (e->mine && !e->following) enemy_stuck_check(c, e, now);
-            else e->stuck_as[0] = 0;
+            else e->stuck_as[0] = 0, e->stall_as[0] = 0, e->stall_ns = 0;
             if (e->mine && !e->following && e->last > 0 && !e->animal) enemy_target_frame(c, e, now);  // (the partner as a target)
             else e->tgt_partner = false;
             if (e->last > 0 && !e->animal) enemy_look_diag(c, e, now);

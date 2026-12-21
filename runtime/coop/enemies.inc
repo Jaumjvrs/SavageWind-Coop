@@ -176,6 +176,11 @@ static struct Enemy {
     char stuck_as[32];     // (STUCKWAKE) the mirrored AS it showed when this side took it over ("": not watched)
     uint64_t stuck_ns;     // (STUCKWAKE) since when
     int stuck_step;        // (STUCKWAKE) what was tried
+    char stall_as[32];     // (COMBATSTALL) AS watched while our running enemy stands still under hits
+    float stall_pos[3];    // (COMBATSTALL) actor position when stall_ns started
+    uint64_t stall_ns;     // (COMBATSTALL) since when AS & position did not change
+    uint64_t stall_recover_ns;  // (COMBATSTALL) cooldown after a stall recovery attempt
+    uint64_t owner_lock_ns;     // (OWNERLOCK) since when committed_as held ownership (0: not locked)
     uint64_t wake_ns;      // (wake) when this side took it over with a replayed hit (0: no wake check pending)
     int wake_tries;        // (wake) extra hits injected because it still slept after the take-over
     bool wake_battle;      // (2026-11-14, softlock) taken over mid-fight: an idle AS counts as "asleep" in the check
@@ -458,8 +463,20 @@ static uint32_t rt_new_id(void) {
         spawn_counter = ((uint32_t)time(NULL) * 2654435761u ^ (uint32_t)plat_now_ns()) & 0x03ffff00u;
     return 0x80000000u | coop_net_id_tag() | (++spawn_counter & 0x03ffffffu);
 }
+// (SUBPARTFILTER) Runtime-spawned boss helper sub-actors (no map HashId) such as Enemy_Giant_Attention,
+// Enemy_Giant_WeakPoint, Enemy_Golem_WeakPoint, Enemy_Sandworm_WeakPoint are owned by their parent boss locally.
+// Tracking them as independent run-time enemies wastes COOP_ENEMY_MAX slots and lets SPAWNDEDUP despawn or freeze
+// the guest boss's own weakpoint/attention sub-actors. SAVAGEWIND_COOP_SUBPARTFILTER=0: off.
+static bool enemy_subpart_name(const char *name) {
+    static int c = -1;
+    if (!env_on("SAVAGEWIND_COOP_SUBPARTFILTER", &c) || !name) return false;
+    size_t n = strlen(name);
+    return (n > 10 && !strcmp(name + n - 10, "_Attention")) ||
+           (n > 10 && !strcmp(name + n - 10, "_WeakPoint"));
+}
 static void spawned_seen(uint64_t a, const char *name, int32_t life) {
     if (!spawned_on()) return;
+    if (enemy_subpart_name(name)) return;
     if (!strncmp(name, "Animal_", 7) && !(spawnanimals_on() && animal_name(name))) return;  // (each game's own)
     for (int i = 0; i < enemy_count; i++)
         if (enemies[i].actor == a) return;  // (known: one of ours, or a copy we made)
@@ -895,6 +912,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     // (2026-12-10, playtest log: a lookout killed 0.5 s after a mid-fight take-over still had its wake check pending; the
     // game loaded the dead one again, dormant, and the replayed hit set it up: it died a second time in both games)
     e->wake_ns = 0, e->wake_tries = 0, e->wake_battle = false, e->stuck_as[0] = 0;
+    e->stall_as[0] = 0, e->stall_ns = 0, e->stall_recover_ns = 0, e->owner_lock_ns = 0;
     if (life > e->raw) e->raw = life;
     e->following = false;
     e->seen_ns = e->born_ns = plat_now_ns();  // (born_ns: the AI warm-up in enemy_follow)
@@ -2262,7 +2280,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         e->played_prev[0] = 0, e->noticed_ns = 0;
         e->body_src[0] = e->body_as[0] = 0, e->body_try = 0;
         // (wake, 2026-11-14) The AS our own AI chose last: its current action waits on it (see enemy_wake).
-        player_as_name(c, e->actor, e->own_as, sizeof e->own_as);
+        enemy_as_name(c, e->actor, e->own_as, sizeof e->own_as);
         enemy_ai(e, false);
         e->following = true;
         e->look_vt = LD64(e->actor), e->look_o = enemy_look_obj(e->actor);  // (ENEMYLOOK: checked on the job thread)
@@ -2705,15 +2723,17 @@ static bool asleep_as(const char *as) { return !strcmp(as, "Hide") || strstr(as,
 //  - WAKE_KICK: a copy taken over mid-fight (it showed a battle AS, or a player hit it within 10 s) gets a 0-damage
 //    hit and the local player as its target, and the wake check treats an idle AS as asleep;
 //  - TARGET_CALM: steer only fighting enemies at the avatar, and re-write that target at most every 0.5 s.
-// A battle AS (Bokoblin/Moblin/Lizalfos names seen in the logs and the AS lists).
+// A battle AS (Bokoblin/Moblin/Lizalfos/Boss names seen in the logs and the AS lists).
 static bool battle_as(const char *as) {
     static const char *const sub[] = {"Battle", "Arrow", "Bow", "Attack", "Guard", "Grab", "Damage", "Throw",
                                       "Search", "Notice", "Cry", "Rush", "Jump", "Dash", "Find", "Warn", "Noise",
-                                      "Signal"};
+                                      "Signal", "Move_Normal_Gear3", "Move_Normal_Gear4", "QuickTurn", "Howl", "Roar",
+                                      "Breath", "Stun", "HipDrop", "Stamp", "Sweep", "Tackle", "Spin", "Shoot",
+                                      "Charge", "Swing", "DrawnWeapon", "Fire"};
     // (Signal, split 2026-12-04 01:31: a camp lookout blowing its horn - the camp's alarm - counted as calm, so the
     // calm-enemy rules (distance, CAMPMATES, a copy's own Notice) could move it mid-alarm; seen looping Signal.)
     if (!as[0] || strstr(as, "CareFree")) return false;  // (SearchCareFree: a calm look-around)
-    if (!strcmp(as, "Run") || !strcmp(as, "Turn")) return true;
+    if (!strcmp(as, "Run") || !strcmp(as, "Turn") || !strcmp(as, "Appear") || !strcmp(as, "Disappear")) return true;
     for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++)
         if (strstr(as, sub[i])) return true;
     return false;
@@ -2841,7 +2861,7 @@ static bool wake_on(void) {
 static void enemy_wake(Cpu *c, struct Enemy *e) {
     if (!wake_on() || !e->own_as[0]) return;
     char cur[64];
-    player_as_name(c, e->actor, cur, sizeof cur);
+    enemy_as_name(c, e->actor, cur, sizeof cur);
     if (wake_fresh_on()) {  // (softlock, 2026-11-14: "Hide given back (was showing Run)"; "Run given back (was Die)")
         int32_t life = (int32_t)LD32(e->actor + ENEMY_LIFE);
         bool stale_alert = stalewake_on() && (alert_as(e->own_as) || notice_as(e->own_as)) && !battle_as(cur);
@@ -2857,7 +2877,7 @@ static void enemy_wake(Cpu *c, struct Enemy *e) {
 static void enemy_wake_check(Cpu *c, struct Enemy *e, uint64_t now) {
     if (!e->wake_ns || now - e->wake_ns < WAKE_RETRY_NS) return;
     char cur[64];
-    player_as_name(c, e->actor, cur, sizeof cur);
+    enemy_as_name(c, e->actor, cur, sizeof cur);
     // (108, BUG #4) a Stal body assembling / catching its arm is awake: replayed hits must not repeat
     bool busy = stalsync2_on() && stal_body_name(e->name) && stal_busy_as(cur);
     if ((!asleep_as(cur) && !(e->wake_battle && !battle_as(cur))) || busy) {
@@ -2873,34 +2893,115 @@ static void enemy_wake_check(Cpu *c, struct Enemy *e, uint64_t now) {
         LOG("[coop] enemy %s %u wake: still %s, hit replayed again (%d)\n", e->name, e->hash, cur, e->wake_tries);
     }
 }
+// Clear mirrored AS across slot 0 layers 0-1 (locomotion like Move_Normal_Gear* lives on layer 1)
+// and slot 1 when BODYSLOT forced a Body_* AS there.
+static void enemy_stop_mirrored_as(Cpu *c, struct Enemy *e) {
+    if (!e || !e->actor || !in_guest(e->actor)) return;
+    stop_anim_l(c, e->actor, 0, 0);
+    stop_anim_l(c, e->actor, 0, 1);
+    if (e->body_as[0]) {
+        stop_anim_l(c, e->actor, 1, 0);
+        e->body_as[0] = 0;
+        e->body_src[0] = 0;
+    }
+}
 // (STUCKWAKE, GitHub #110: "the Stalnox froze when the host died") A copy taken over while it showed the other side's
-// one-shot move (HipDrop, AttackHandL, BattleTurn) stood in it for up to a minute, taking hits without a reaction: its AI's
-// frozen action waits for ITS OWN AS to end, which the mirror had replaced, and the wake check took the shown move for a
-// fight. Still in the same one-shot this long after the take-over: the AS its AI had asked for is given back, then
-// the slot is stopped (the action's AS counts as over), then a hit. SAVAGEWIND_COOP_STUCKWAKE=0: off.
+// mirrored move (HipDrop, AttackHandL, BattleTurn, Move_Normal_Gear3, Howl, etc.) stood in it for up to a minute,
+// taking hits without a reaction: its AI's frozen action waits for ITS OWN AS to end, which the mirror had replaced,
+// and layer-1 locomotion or BODYSLOT slot-1 animations were left behind when only slot 0 layer 0 was stopped.
+// Still in the same mirrored AS this long after the take-over: the AS its AI had asked for is given back, then all
+// mirrored layers/slots are stopped, then a hit. SAVAGEWIND_COOP_STUCKWAKE=0: off.
 static int stuckwake_c = -1;
 static bool stuck_oneshot(const char *as) {
     return strstr(as, "Attack") || strstr(as, "HipDrop") || strstr(as, "Turn") || strstr(as, "Throw") ||
            strstr(as, "PullOut") || !strcmp(as, "Catch") || !strcmp(as, "SmallDamage");
 }
+static bool stuck_exempt_as(const char *as) {
+    return !as[0] || !strncmp(as, "Die", 3) || strstr(as, "Killed") || strstr(as, "Dead") ||
+           !strncmp(as, "Down", 4) || !strncmp(as, "BlownOff", 8) || strstr(as, "Stun");
+}
+static bool stuck_watch_as(const struct Enemy *e, const char *as, uint64_t now) {
+    if (stuck_exempt_as(as)) return false;
+    if (stuck_oneshot(as)) return true;
+    bool in_fight = e->wake_battle || (e->hurt_ns && now - e->hurt_ns < FIGHT_HIT_NS) ||
+                    (e->peer_hit_ns && now - e->peer_hit_ns < FIGHT_HIT_NS);
+    if (in_fight) return true;
+    return !asleep_as(as) && strcmp(as, "Wait") && strcmp(as, "WaitStop") && !strstr(as, "CareFree");
+}
 static void enemy_stuck_start(Cpu *c, struct Enemy *e, uint64_t now) {
     char cur[64];
     e->stuck_as[0] = 0;
-    player_as_name(c, e->actor, cur, sizeof cur);
+    enemy_as_name(c, e->actor, cur, sizeof cur);
     if (e->last <= 0 || e->animal || stal_body_name(e->name) || stal_head_name(e->name) || strcmp(cur, e->playing) ||
-        !stuck_oneshot(cur) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
+        !stuck_watch_as(e, cur, now) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
         return;
     snprintf(e->stuck_as, sizeof e->stuck_as, "%.31s", cur);
     e->stuck_ns = now, e->stuck_step = 0;
 }
-static void enemy_stuck_check(Cpu *c, struct Enemy *e, uint64_t now) {
-    if (!e->stuck_as[0]) return;
+// (COMBATSTALL) Ongoing stall watchdog for an enemy we own: if it took hits recently (within 5 s) yet its AS stays
+// identical and its position moves < 0.35 m for 4 s (excluding legitimate immobile states like Stun/Sleep/Down/Die/
+// frozen/Stasis), clear residual mirrored layers/slots and re-kick it so bosses never stand idle for 25-30 s.
+// SAVAGEWIND_COOP_COMBATSTALL=0: off.
+#define COMBAT_STALL_HIT_NS 5000000000ull
+#define COMBAT_STALL_NS 4000000000ull
+#define COMBAT_STALL_COOLDOWN_NS 6000000000ull
+#define COMBAT_STALL_MOVE_M 0.35f
+static int combatstall_c = -1;
+static void enemy_set_target(Cpu *c, uint64_t enemy, uint64_t target_actor);
+static void enemy_combat_stall_check(Cpu *c, struct Enemy *e, uint64_t now) {
+    if (!env_on("SAVAGEWIND_COOP_COMBATSTALL", &combatstall_c) || e->last <= 0 || e->animal ||
+        stal_body_name(e->name) || stal_head_name(e->name) || e->ice_held || stasisfoe_controls_actor(e->actor)) {
+        e->stall_as[0] = 0, e->stall_ns = 0;
+        return;
+    }
+    bool recent_hit = (e->hurt_ns && now - e->hurt_ns < COMBAT_STALL_HIT_NS) ||
+                      (e->peer_hit_ns && now - e->peer_hit_ns < COMBAT_STALL_HIT_NS);
+    if (!recent_hit) {
+        e->stall_as[0] = 0, e->stall_ns = 0;
+        return;
+    }
     char cur[64];
-    player_as_name(c, e->actor, cur, sizeof cur);
+    enemy_as_name(c, e->actor, cur, sizeof cur);
+    if (stuck_exempt_as(cur) || asleep_as(cur)) {
+        e->stall_as[0] = 0, e->stall_ns = 0;
+        return;
+    }
+    const float *em = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
+    float pos[3] = {em[3], em[7], em[11]};
+    if (!e->stall_ns || strcmp(cur, e->stall_as)) {
+        snprintf(e->stall_as, sizeof e->stall_as, "%.31s", cur);
+        memcpy(e->stall_pos, pos, sizeof pos);
+        e->stall_ns = now;
+        return;
+    }
+    float dx = pos[0] - e->stall_pos[0], dy = pos[1] - e->stall_pos[1], dz = pos[2] - e->stall_pos[2];
+    if (dx * dx + dy * dy + dz * dz > COMBAT_STALL_MOVE_M * COMBAT_STALL_MOVE_M) {
+        memcpy(e->stall_pos, pos, sizeof pos);
+        e->stall_ns = now;
+        return;
+    }
+    if (now - e->stall_ns < COMBAT_STALL_NS) return;
+    if (e->stall_recover_ns && now - e->stall_recover_ns < COMBAT_STALL_COOLDOWN_NS) return;
+    e->stall_recover_ns = now;
+    e->stall_ns = now;
+    enemy_stop_mirrored_as(c, e);
+    enemy_kick(e, now);
+    enemy_set_target(c, e->actor, 0);
+    LOG("[coop] enemy %s %u combat stall in %s (< %.2f m under hits for %.1f s): mirrored layers cleared + kicked "
+        "(COMBATSTALL)\n", e->name, e->hash, cur, COMBAT_STALL_MOVE_M, COMBAT_STALL_NS / 1e9);
+}
+static void enemy_stuck_check(Cpu *c, struct Enemy *e, uint64_t now) {
+    if (!e->stuck_as[0]) {
+        enemy_combat_stall_check(c, e, now);
+        return;
+    }
+    char cur[64];
+    enemy_as_name(c, e->actor, cur, sizeof cur);
     if (strcmp(cur, e->stuck_as)) {
         if (e->stuck_step)
             LOG("[coop] enemy %s %u stuck: free again (AS %s) after step %d\n", e->name, e->hash, cur[0] ? cur : "-", e->stuck_step);
         e->stuck_as[0] = 0;
+        enemy_combat_stall_check(c, e, now);
         return;
     }
     if (now - e->stuck_ns < (e->stuck_step ? 1000000000ull : strstr(cur, "HipDrop") ? 6000000000ull : 3000000000ull)) return;
@@ -2912,11 +3013,12 @@ static void enemy_stuck_check(Cpu *c, struct Enemy *e, uint64_t now) {
         did = "its own AS given back";
     } else if (e->stuck_step <= 2) {
         e->stuck_step = 2;
-        stop_anim(c, e->actor, 0);
-        did = "the slot stopped";
+        enemy_stop_mirrored_as(c, e);
+        did = "mirrored slots stopped";
     } else if (e->stuck_step == 3) {
         enemy_kick(e, now);
-        did = "hit";
+        enemy_set_target(c, e->actor, 0);
+        did = "hit + target reset";
     } else {
         e->stuck_as[0] = 0;
     }
@@ -3072,7 +3174,11 @@ static int switchhold_c = -1;
 static bool switchhold_on(void) { return env_on("SAVAGEWIND_COOP_SWITCHHOLD", &switchhold_c); }
 static bool committed_as(const char *as) {
     static const char *const sub[] = {"Attack", "Shoot", "Throw", "Arrow", "Bow", "Cry", "Rush", "Jump", "Dash",
-                                      "Grab", "Damage", "Swing", "Spin", "Tackle", "Fire", "Breath"};
+                                      "Grab", "Damage", "Swing", "Spin", "Tackle", "Fire", "Breath",
+                                      "BattleTurn", "QuickTurn", "Stun", "Howl", "Roar", "HipDrop", "Stamp",
+                                      "Sweep", "Charge"};
+    if (!as[0]) return false;
+    if (!strcmp(as, "Appear") || !strcmp(as, "Disappear")) return true;
     for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++)
         if (strstr(as, sub[i])) return true;
     return false;
@@ -3459,9 +3565,12 @@ static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it pl
 #define STALWAIT_NS 1000000000ull         // (STALWAIT, below) a Stal body hit by the non-runner keeps its runner 1 s
 #define FIGHTSWAP_NEAR 5.0f               // (FIGHTSWAP, below) the other player this close to the enemy ...
 #define FIGHTSWAP_MARGIN 4.0f             // ... and this much nearer than the player whose game runs it ...
-#define FIGHTSWAP_NS 1500000000ull        // ... for this long
-#define FIGHTSWAP_HOLD_NS 4000000000ull   // at most one such hand-over per 4 s
+#define FIGHTSWAP_NS 2500000000ull        // ... for this long (raised from 1.5 s to avoid 2-player melee thrashing)
+#define FIGHTSWAP_HOLD_NS 8000000000ull   // at most one such hand-over per 8 s (was 4 s)
+#define OWNER_LOCK_MAX_NS 6000000000ull   // (OWNERLOCK) cap committed-action ownership lock so a wedged AI never traps it
 #define LOST_FIGHT_NS 20000000000ull      // (LOSTSWAP, below) a search this soon after a battle AS is a lost target
+static int ownerlock_c = -1;
+static bool ownerlock_on(void) { return env_on("SAVAGEWIND_COOP_OWNERLOCK", &ownerlock_c); }
 // (2026-11-15: switching the AI between games felt weird in a fight, and an enemy could only pay attention
 // to 1 player) The aggro hand-over is now OFF by default (SAVAGEWIND_COOP_AGGRO=1 turns it back
 // on): an enemy stays with the game that runs it for the whole fight (BATTLE_HOLD; it moves only when its player is
@@ -3748,21 +3857,37 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // SAVAGEWIND_COOP_GUARDLOCK=0: off.
         if (!stal_lock && guardlock_active(e))
             stal_lock = true;
+        // Read the running side's current AS once (using enemy_as_name on host so layer-1 locomotion like
+        // Move_Normal_Gear3/4 is seen), then reuse it for OWNERLOCK, NOTICE, BATTLE_HOLD, and LOSTSWAP.
+        char run_as[64] = "";
+        {
+            float rq[3], rr[4];
+            double rage_as = 99;
+            if (!e->guest_runs) enemy_as_name(c, e->actor, run_as, sizeof run_as);
+            else if (!(coop_net_remote_enemy_pos(e->hash, rq, rr, &rage_as, run_as, sizeof run_as) &&
+                       rage_as < ENEMY_FOLLOW_MAX_AGE))
+                run_as[0] = 0;
+        }
+        // (OWNERLOCK) Never rip ownership mid-action (attack, BattleTurn, QuickTurn, Breath, Howl, Stun, teleport):
+        // changing hands mid-move interrupts combos/stuns and frequently leaves the taking-over AI wedged.
+        // Capped at OWNER_LOCK_MAX_NS and released if the runner's player left OWNER_FAR. SAVAGEWIND_COOP_OWNERLOCK=0: off.
+        float run_d = e->guest_runs ? dg : dh;
+        if (!e->animal && ownerlock_on() && committed_as(run_as) && run_d < OWNER_FAR) {
+            if (!e->owner_lock_ns) e->owner_lock_ns = now;
+            if (now - e->owner_lock_ns < OWNER_LOCK_MAX_NS) stal_lock = true;
+        } else {
+            e->owner_lock_ns = 0;
+        }
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         // (NOTICE) the following side's copy noticed its Link while the running side's is not fighting: theirs now.
         // (want set: no distance / fight rule moves it back this frame; then BATTLE_HOLD keeps it while it fights)
         if (!stal_lock && notice_on() && body && !e->animal && now - e->owner_ns > AGGRO_HOLD_NS &&
             (e->guest_runs ? enemy_noticed(e, now) : (flags & COOP_ENEMY_NOTICED) != 0)) {
-            char oas[64] = "";
-            float q[3], r[4];
-            double qage = 99;
-            if (!e->guest_runs) player_as_name(c, e->actor, oas, sizeof oas);
-            else if (!coop_net_remote_enemy_pos(e->hash, q, r, &qage, oas, sizeof oas)) oas[0] = 0;
-            if (notice_calm(oas)) {
+            if (notice_calm(run_as)) {
                 e->guest_runs = !e->guest_runs, e->aggro_handoff = e->guest_runs;
                 want = e->guest_runs;
                 LOG("[coop] enemy %s %u noticed the %s's player there (our AS %s): hand-over\n", e->name, e->hash,
-                    e->guest_runs ? "guest" : "host", oas[0] ? oas : "-");
+                    e->guest_runs ? "guest" : "host", run_as[0] ? run_as : "-");
             }
         }
         if (!stal_lock && aggro_on()) {
@@ -3796,15 +3921,9 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
         // walked up). Whom it attacks is then the target rule's job (enemy_target_frame), not a change of hands.
         bool fighting = false;
         if (battle_hold_on()) {
-            char as[64] = "";
-            float q[3], r[4];
-            double qage = 99;
-            if (!e->guest_runs) player_as_name(c, e->actor, as, sizeof as);
-            else if (!(coop_net_remote_enemy_pos(e->hash, q, r, &qage, as, sizeof as) && qage < ENEMY_FOLLOW_MAX_AGE))
-                as[0] = 0;
-            if (fight_as(e, as, now)) e->fight_ns = now;  // (ALERTSWAP: an old alert alone is no fight)
-            if (lookout_alarm_as(e, as)) e->alarm_ns = now;
-            fighting = e->fight_ns && now - e->fight_ns < FIGHT_NS && (e->guest_runs ? dg : dh) < OWNER_FAR;
+            if (fight_as(e, run_as, now)) e->fight_ns = now;  // (ALERTSWAP: an old alert alone is no fight)
+            if (lookout_alarm_as(e, run_as)) e->alarm_ns = now;
+            fighting = e->fight_ns && now - e->fight_ns < FIGHT_NS && run_d < OWNER_FAR;
         }
         // (0.1.1, FIGHTSWAP. Playtest 2026-11-26: the enemy only seemed to switch when attacked by the
         // other player, maybe by proximity. The logs showed why: the side running a fighting enemy points it at
@@ -3839,18 +3958,12 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
             now - e->owner_ns > FIGHTSWAP_HOLD_NS && (e->guest_runs || body) &&
             env_on("SAVAGEWIND_COOP_LOSTSWAP", &lostswap_c)) {
             float own = e->guest_runs ? dg : dh, other = e->guest_runs ? dh : dg;
-            char las[64] = "";
-            float lq[3], lr[4];
-            double lage = 99;
-            if (!e->guest_runs) player_as_name(c, e->actor, las, sizeof las);
-            else if (!(coop_net_remote_enemy_pos(e->hash, lq, lr, &lage, las, sizeof las) && lage < ENEMY_FOLLOW_MAX_AGE))
-                las[0] = 0;
-            if (strstr(las, "Search") && !strstr(las, "CareFree") && other < AGGRO_RANGE &&
+            if (strstr(run_as, "Search") && !strstr(run_as, "CareFree") && other < AGGRO_RANGE &&
                 other + FIGHTSWAP_MARGIN < own) {
                 e->swap_ns = 0;
                 e->guest_runs = !e->guest_runs, e->aggro_handoff = e->guest_runs;
                 LOG("[coop] enemy %s %u: lost its target after a fight (AS %s), the %s is nearer (%.1f m vs %.1f m): "
-                    "hand-over\n", e->name, e->hash, las, e->guest_runs ? "guest" : "host", other, own);
+                    "hand-over\n", e->name, e->hash, run_as, e->guest_runs ? "guest" : "host", other, own);
             }
         }
         // (LOOKOUT) a calm enemy near a lookout in alarm goes to the game that runs the lookout (see lookout_of)
@@ -3971,6 +4084,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now) {
     if (e->guest_runs && !was) e->owner_pid = (int8_t)gid;
     if (e->guest_runs != was) {
         e->owner_ns = now;
+        e->owner_lock_ns = 0;
         if (multi && e->guest_runs) LOG("[coop] enemy %s %u: player %d runs it now\n", e->name, e->hash, gid);
         else if (multi) LOG("[coop] enemy %s %u: the host runs it now\n", e->name, e->hash);
         else LOG("[coop] enemy %s %u: %s runs it now\n", e->name, e->hash, e->guest_runs ? "the guest" : "the host");
