@@ -4289,7 +4289,12 @@ def main():
     for an in sorted(byname):
         a = byname[an]
         if (not re.match(r'^(Barrel\w*|Obj_BarrelOld\w*|Obj_HideBarrel|DgnObj_StoneBarrel\w*|Kibako\w*|'
-                         r'DgnObj_KibakoDungeon\w*|Obj_KorokPot\w*|Pot|Obj_LiftRock\w*|Animal_Kokko\w*)$', an) or len(an) > 31 or 'Balloon' in an):
+                         r'DgnObj_KibakoDungeon\w*|Obj_KorokPot\w*|Pot|Obj_LiftRock\w*|Animal_Kokko\w*|'
+                         r'AncientBall|AncientBall_Kakariko|DgnObj_(?:DLC_)?AncientBall_\w+|'
+                         r'DgnObj_RemainsLithograghBall|ElectricBallGenerator|'
+                         r'FldObj_(?:Championship|DarkWoods|FourJewel|GiantBrother|MacuseIseki|NakedIsland|RemainsFancier)Ball\w*|'
+                         r'(?:DgnObj_(?:DLC_)?)?IceBlock\w*|SnowBowl|BrokenSnowBall|(?:DLC_)?RockBall|'
+                         r'Enemy_(?:Bokoblin|Lizalfos|Moriblin)_Bone_Junior_Head)$', an) or len(an) > 31 or 'Balloon' in an or 'Switch' in an):
             continue
         folder, unit = str(a.get('bfres', '')), str(a.get('mainModel', ''))
         if folder and unit and not any(v[0] == f'Dm_CoopW_{an}' for v in variants):

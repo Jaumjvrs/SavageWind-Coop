@@ -946,6 +946,9 @@ static void gear_puppet(int kind, const char *name, char out[48]) {
         else if (strstr(name, "Barrel")) snprintf(p, sizeof p, "Dm_CoopW_Barrel");
         else if (strstr(name, "Pot")) snprintf(p, sizeof p, "Dm_CoopW_Pot");
         else if (strstr(name, "KorokStone")) snprintf(p, sizeof p, "Dm_CoopW_KorokStone");
+        else if (strstr(name, "AncientBall")) snprintf(p, sizeof p, "Dm_CoopW_AncientBall");
+        else if (strstr(name, "IceBlock")) snprintf(p, sizeof p, "Dm_CoopW_IceBlock");
+        else if (strstr(name, "RemainsLithograghBall")) snprintf(p, sizeof p, "Dm_CoopW_DgnObj_RemainsLithograghBall");
         else snprintf(p, sizeof p, "Dm_CoopW_%.31s", name);
         if (pack_exists(p)) memcpy(out, p, 48);
         return;
