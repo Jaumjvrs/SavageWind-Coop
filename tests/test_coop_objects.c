@@ -213,6 +213,10 @@ static uint64_t fake_natural_del_last;
 static int fake_rb_set_transform_calls;
 static float fake_rb_last_transform[12];
 static float fake_rb_last_pos[3];
+static int fake_rb_set_linvel_calls;
+static float fake_rb_last_linvel[3];
+static int fake_rb_set_angvel_calls;
+static float fake_rb_last_angvel[3];
 
 static bool despawn_now(Cpu *c, uint64_t actor, int reason) {
     (void)c; (void)reason;
@@ -297,6 +301,13 @@ static void guest_call(Cpu *c, uint64_t pc) {
         return;
     }
     if (pc == 0x70012d3210ull) {  // A_RB_SET_LINVEL
+        fake_rb_set_linvel_calls++;
+        memcpy(fake_rb_last_linvel, (const void *)(uintptr_t)c->x[1], 12);
+        return;
+    }
+    if (pc == 0x70012d32a8ull) {  // A_RB_SET_ANGVEL_D
+        fake_rb_set_angvel_calls++;
+        memcpy(fake_rb_last_angvel, (const void *)(uintptr_t)c->x[1], 12);
         return;
     }
 }
@@ -316,6 +327,10 @@ static void reset_env(const char *area, bool is_host, const float me_pos[3], con
     fake_despawn_now_calls = 0; fake_despawn_now_last = 0;
     fake_natural_del_calls = 0; fake_natural_del_last = 0;
     fake_rb_set_transform_calls = 0;
+    fake_rb_set_linvel_calls = 0;
+    memset(fake_rb_last_linvel, 0, sizeof fake_rb_last_linvel);
+    fake_rb_set_angvel_calls = 0;
+    memset(fake_rb_last_angvel, 0, sizeof fake_rb_last_angvel);
     fake_ev_sent_count = 0;
     fake_sent_obj_n = 0;
     fake_have_ro = false;
@@ -773,6 +788,97 @@ static void test_farbrk_apart_lod_defer_and_natural_delete(void) {
     puts("PASS: test_farbrk_apart_lod_defer_and_natural_delete");
 }
 
+
+// Constrained/tethered shrine mechanisms (e.g. DgnObj_BoardIron_E in CDungeon/Dungeon058, Mogg Latan Shrine):
+// linear lead extrapolation pushes the follower's rigid body radially off its Havok chain constraint, causing
+// violent solver kickback and angular-velocity oscillation. Verify lead=0, angvel=0, low-velocity damping,
+// and 0.12 m settle tolerance — while free-rolling hazards (StoneBall) still use linear lead.
+static void test_shrine_chained_board_constrained_follow(void) {
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    float me[3] = {0, 0, 5}, partner[3] = {0, 0, 4}, p[3] = {0, 4, 0};
+    reset_env("CDungeon/Dungeon058", true, me, partner);
+
+    struct FakeActor *board = make_actor("DgnObj_BoardIron_E", 4166417922u, p, true, 0, false, 0);
+    fake_have_ro = true;
+    memset(&fake_ro, 0, sizeof fake_ro);
+    fake_ro.hash = 4166417922u; fake_ro.gen = 2; fake_ro.flags = COOP_OBJ_OWNED; fake_ro.pid = 1;
+    fake_ro.pos[0] = 1.0f; fake_ro.pos[1] = 4.2f; fake_ro.pos[2] = 0.0f;
+    fake_ro.vel[0] = 2.0f; fake_ro.vel[1] = 0.0f; fake_ro.vel[2] = 0.0f;
+    fake_ro.rot[3] = 1.0f;
+    fake_ro_age = 0.08;
+
+    tick(&c, 100000000ull);  // area init
+    tick(&c, 100000000ull);  // discover + adopt owner=2 + drive constrained follower
+    assert(obj_n == 1 && objs[0].owner == 2 && !objs[0].matched);
+    // Placed directly at ro.pos (lead=0, NOT 1.0 + 2.0*0.08 = 1.16) and angular velocity zeroed.
+    assert(fabsf(fake_rb_last_pos[0] - 1.0f) < 0.001f);
+    assert(fake_rb_set_angvel_calls >= 1);
+    assert(fabsf(fake_rb_last_angvel[0]) < 1e-6f && fabsf(fake_rb_last_angvel[1]) < 1e-6f && fabsf(fake_rb_last_angvel[2]) < 1e-6f);
+
+    // Small velocity noise (< 0.15 m/s) is zeroed so tiny network jitter doesn't kick the chain.
+    fake_ro.vel[0] = 0.09f;
+    float p_off[3] = {1.3f, 4.2f, 0.0f};
+    move_actor_pos(board, p_off);
+    tick(&c, 50000000ull);
+    assert(fabsf(fake_rb_last_linvel[0]) < 1e-6f);
+
+    // Resting within 0.10 m (< 0.12 m constrained settle_m, > 0.03 m normal) cleanly settles to matched=true.
+    fake_ro.vel[0] = 0.01f;
+    float p_slack[3] = {1.10f, 4.2f, 0.0f};
+    move_actor_pos(board, p_slack);
+    int prev_xform = fake_rb_set_transform_calls;
+    tick(&c, 50000000ull);
+    assert(objs[0].owner == 2 && objs[0].matched);
+    assert(fake_rb_set_transform_calls == prev_xform);
+
+    // Contrast: a free-rolling StoneBall in a shrine is NOT constrained and keeps linear lead extrapolation.
+    reset_env("CDungeon/Dungeon005", false, me, partner);
+    make_actor("DgnObj_StoneBall_005", 505050u, p, true, 0, false, 0);
+    fake_have_ro = true;
+    memset(&fake_ro, 0, sizeof fake_ro);
+    fake_ro.hash = 505050u; fake_ro.gen = 1; fake_ro.flags = COOP_OBJ_OWNED; fake_ro.pid = 0;
+    fake_ro.pos[0] = 1.0f; fake_ro.pos[1] = 4.0f; fake_ro.pos[2] = 0.0f;
+    fake_ro.vel[0] = 2.0f; fake_ro.rot[3] = 1.0f;
+    fake_ro_age = 0.08;
+    tick(&c, 100000000ull);
+    tick(&c, 100000000ull);
+    assert(obj_n == 1 && objs[0].owner == 2);
+    assert(fabsf(fake_rb_last_pos[0] - 1.16f) < 0.001f);  // 1.0 + 2.0 * 0.08
+    assert(fake_rb_set_angvel_calls == 0);
+    puts("PASS: test_shrine_chained_board_constrained_follow");
+}
+
+// Verify obj_mag_matches() recognizes direct pointers (rb/body/actor) as well as wrapper->body (+0x78)
+// and body->rb (+0x18) indirection without false-matching another object.
+static void test_shrine_magnesis_indirection_claim(void) {
+    float me[3] = {0, 0, 5}, partner[3] = {0, 0, 4}, p1[3] = {0, 4, 0}, p2[3] = {5, 4, 0};
+    reset_env("CDungeon/Dungeon058", true, me, partner);
+    struct FakeActor *b1 = make_actor("DgnObj_BoardIron_E", 4166417922u, p1, true, 0, false, 0);
+    struct FakeActor *b2 = make_actor("DgnObj_BoardIron_E", 3976724771u, p2, true, 0, false, 0);
+
+    struct Obj o1, o2;
+    memset(&o1, 0, sizeof o1); memset(&o2, 0, sizeof o2);
+    o1.actor = b1->actor; o1.rb = b1->rb; o1.body = b1->body;
+    o2.actor = b2->actor; o2.rb = b2->rb; o2.body = b2->body;
+
+    // Direct matches
+    assert(obj_mag_matches(b1->rb, &o1) && !obj_mag_matches(b1->rb, &o2));
+    assert(obj_mag_matches(b1->body, &o1) && !obj_mag_matches(b1->body, &o2));
+    assert(obj_mag_matches(b1->actor, &o1) && !obj_mag_matches(b1->actor, &o2));
+
+    // Wrapper indirection (+0x78 -> o->body)
+    uint64_t alt_wrapper = fake_alloc(0x100);
+    ST64(alt_wrapper + 0x78, b1->body);
+    assert(obj_mag_matches(alt_wrapper, &o1) && !obj_mag_matches(alt_wrapper, &o2));
+
+    // Havok body indirection (+0x18 -> o->rb)
+    uint64_t alt_body = fake_alloc(0x100);
+    ST64(alt_body + 0x18, b2->rb);
+    assert(obj_mag_matches(alt_body, &o2) && !obj_mag_matches(alt_body, &o1));
+    puts("PASS: test_shrine_magnesis_indirection_claim");
+}
+
 int main(void) {
     test_brk_unload_vs_real_break();
     test_brk_despawn_natural_and_lod_defer();
@@ -782,6 +888,8 @@ int main(void) {
     test_shrine_hazard_stale_pit_pose_rejected();
     test_socket_drop_and_recent_motion_no_pingpong();
     test_creeping_barrel_claimed_from_afar("CDungeon/Dungeon005");
+    test_shrine_chained_board_constrained_follow();
+    test_shrine_magnesis_indirection_claim();
     puts("ALL OBJECTS TESTS PASSED");
     return 0;
 }

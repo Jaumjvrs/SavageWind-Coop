@@ -234,6 +234,16 @@ static bool obj_is_shrine_hazard(const char *n) {
         if (strstr(n, parts[i])) return true;
     return false;
 }
+// Constrained/tethered mechanisms (hinges, chains, pendulums, suspended iron boards): linear lead
+// extrapolation pushes the follower's body radially off its Havok chain/hinge constraint, triggering
+// violent solver kickback and angular-velocity oscillation (e.g. DgnObj_BoardIron_E in Dungeon058).
+static bool obj_is_constrained(const char *n) {
+    if (obj_is_hinged(n)) return true;
+    static const char *const parts[] = {"BoardIron", "HangedLamp", "Pendulum", "SpikeBall"};
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; i++)
+        if (strstr(n, parts[i])) return true;
+    return false;
+}
 // (2026-11-30, CRATEFIX) Wooden crates (Kibako*) and breakable boxes: stop fighting local hits when resting and
 // remove Kibako* immediately on remote break (MapDynamicPassive ignores life=0 for 1.5 s). SAVAGEWIND_COOP_CRATEFIX=0: off.
 static bool cratefix_on(void) {
@@ -249,6 +259,13 @@ static uint64_t obj_magnesis_held(void) {
     uint64_t mgr = LD64(mb_site.mgr);
     if (!in_guest(mgr) || !in_guest(mgr + 0x331) || !LD8(mgr + 0x331)) return 0;
     return LD64(mgr + 0x318);
+}
+static bool obj_mag_matches(uint64_t mag_held, const struct Obj *o) {
+    if (!mag_held) return false;
+    if (mag_held == o->rb || mag_held == o->body || mag_held == o->actor) return true;
+    if (in_guest(mag_held + 0x78) && LD64(mag_held + 0x78) == o->body) return true;
+    if (in_guest(mag_held + 0x18) && LD64(mag_held + 0x18) == o->rb) return true;
+    return false;
 }
 static bool obj_is_ball(const char *n) {
     return !strncmp(n, "AncientBall", 11) || !strncmp(n, "StoneBall", 9) || !strncmp(n, "IronBall", 8) ||
@@ -1324,7 +1341,7 @@ static void objects_frame(Cpu *c) {
             if (o->fake_fixed) rb_fix(c, o->rb, false), o->fake_fixed = false;
             LOG("[coop] stasis: %s %u released here (at %.2f %.2f %.2f)\n", o->name, o->hash, pos[0], pos[1], pos[2]);
         }
-        bool mag_holding = mag_held && (mag_held == o->rb || mag_held == o->body || mag_held == o->actor);
+        bool mag_holding = obj_mag_matches(mag_held, o);
         if (shrine_calm_on() && mag_holding && !holding && !frozen && o->owner != 1) {
             uint16_t g = o->gen;
             if (have_ro && (int16_t)(ro.gen - g) > 0) g = ro.gen;
@@ -1565,7 +1582,9 @@ static void objects_frame(Cpu *c) {
                 memcpy(o->rest, pos, 12);
                 if (now >= o->drop_settle_ns) o->drop_settle_ns = 0;
             }
+            bool constrained = shrine_calm_on() && !overworld && (hinged || obj_is_constrained(o->name));
             float settle_m = (cratefix_on() && obj_is_crate(o->name)) ? 0.12f : 0.03f;
+            if (constrained && settle_m < 0.12f) settle_m = 0.12f;
             if (!theirs) {  // (they stopped sending it: it stays where it is, nobody's)
                 o->owner = 0, o->have_put = false, o->matched = false, o->drop_settle_ns = 0, o->drop_settled = false;
                 o->changed_ns = now;
@@ -1624,8 +1643,9 @@ static void objects_frame(Cpu *c) {
                     *c = saved;
                 }
                 float to[3], m[12];
-                float lead = (float)(age < 0.1 ? age : 0.1);  // (a little ahead along its velocity)
+                float lead = constrained ? 0.0f : (float)(age < 0.1 ? age : 0.1);  // (a little ahead along its velocity)
                 float dvel[3] = {ro.vel[0], ro.vel[1], ro.vel[2]};
+                if (constrained && dist3(dvel, zero) < 0.15f) memset(dvel, 0, sizeof dvel);
                 if (icechest_on() && !strncmp(o->name, "TBox_", 5)) {  // (ICECHEST) never drive a chest fast
                     float sp = dist3(dvel, zero);
                     if (now < o->ice_until_ns) memset(dvel, 0, sizeof dvel);
@@ -1635,6 +1655,7 @@ static void objects_frame(Cpu *c) {
                 quat_mtx(ro.rot, to, m);
                 rb_set_transform(c, o->rb, m);
                 rb_set_linvel(c, o->rb, dvel);
+                if (constrained) rb_set_angvel(c, o->rb, zero);
                 o->driven_ns = now;
                 // (where it should be at our next look: it moves along that velocity until then)
                 for (int k = 0; k < 3; k++) o->put[k] = to[k] + dvel[k] * (1.0f / 30.0f);
