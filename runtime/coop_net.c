@@ -2801,8 +2801,9 @@ static void send_local(uint32_t *seq);
 static void send_names(uint64_t now);
 static void log_status(uint64_t now);
 static bool conn_recent(int g, uint64_t now);
-static volatile bool stop_req;  // coop_net_stop: the thread ends at its next turn
+static bool stop_req;  // coop_net_stop: the thread ends at its next turn (atomic access)
 static pthread_t net_tid;
+static pthread_mutex_t voice_tx_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void sim_release(void) {
     if (!sim.on) return;
@@ -2850,7 +2851,7 @@ static void *net_thread(void *arg) {
     (void)arg;
     uint32_t seq = 0;
     uint64_t next_send = 0;
-    while (!stop_req) {
+    while (!__atomic_load_n(&stop_req, __ATOMIC_ACQUIRE)) {
         // wait for a packet, at most until the next send (or the next held packet's release)
         uint64_t now = plat_now_ns(), until = next_send, held = sim_next();
         if (held && held < until) until = held;
@@ -3642,14 +3643,15 @@ static bool handle_frag_chunk(const unsigned char *wire, int n, struct sockaddr_
     if ((int)h.chunk_len != expect) return true;
     mtu_note_rx(&from, n, true);
     uint64_t now = plat_now_ns();
-    int k = -1, oldest = 0;
+    int k = -1, free_i = -1, oldest = 0;
     for (int i = 0; i < COOP_FRAG_SLOTS; i++) {
         if (frag_rx[i].mask && frag_rx[i].ip == from.sin_addr.s_addr && frag_rx[i].port == from.sin_port &&
             frag_rx[i].msg_id == h.msg_id && frag_rx[i].total_len == h.total_len) { k = i; break; }
+        if (!frag_rx[i].mask && free_i < 0) free_i = i;
         if (frag_rx[i].at_ns < frag_rx[oldest].at_ns) oldest = i;
     }
     if (k < 0) {
-        k = oldest;
+        k = free_i >= 0 ? free_i : oldest;
         memset(&frag_rx[k], 0, sizeof frag_rx[k]);
         frag_rx[k].ip = from.sin_addr.s_addr, frag_rx[k].port = from.sin_port;
         frag_rx[k].msg_id = h.msg_id, frag_rx[k].total_len = h.total_len;
@@ -3663,6 +3665,7 @@ static bool handle_frag_chunk(const unsigned char *wire, int n, struct sockaddr_
         int total = (int)frag_rx[k].total_len;
         memcpy(full, frag_rx[k].buf, (size_t)total);
         frag_rx[k].mask = 0;
+        frag_rx[k].at_ns = 0;
         uint32_t inner = 0;
         if (total >= 4) memcpy(&inner, full, 4);
         if (inner != COOP_FRAG_MAGIC) handle_datagram(full, total, from);
@@ -4381,18 +4384,24 @@ static bool net_start(const CoopNetConfig *cfg) {
     local_join_port = host_mode && (a.sin_addr.s_addr == htonl(INADDR_ANY) ||
                       a.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) ? port : 0;
     split_room = cfg->loopback;
-    stop_req = false;
+    __atomic_store_n(&stop_req, false, __ATOMIC_RELEASE);
     sent_weather = sent_moon_day = 0;
+    pthread_mutex_lock(&voice_tx_lock);
     steam_on = use_steam;
+    pthread_mutex_unlock(&voice_tx_lock);
     if (pthread_create(&net_tid, NULL, net_thread, NULL)) {
         LOG("[coop] no network thread\n");
         snprintf(start_error, sizeof start_error, "no network thread");
+        pthread_mutex_lock(&voice_tx_lock);
         coop_close(sock);
         sock = COOP_BAD_SOCKET;
         steam_on = false;
+        pthread_mutex_unlock(&voice_tx_lock);
         return false;
     }
+    pthread_mutex_lock(&lock);
     running = true;
+    pthread_mutex_unlock(&lock);
     last_cfg = *cfg;
     last_cfg.port = port;  // (the one bound: a guest that comes back on it is "the same player, restarted")
     last_cfg.steam = use_steam;
@@ -4425,16 +4434,22 @@ bool coop_net_start(const CoopNetConfig *cfg) {
 // The thread ends, the socket closes, and every player is forgotten; a later coop_net_start begins a new session
 // (the others see a restarted player). The game side keeps its avatars until the reboot that follows (co-op menu).
 void coop_net_stop(void) {
-    if (!running) return;
+    pthread_mutex_lock(&lock);
+    bool was_running = running;
+    running = false, env_driven = false;
+    pthread_mutex_unlock(&lock);
+    if (!was_running) return;
     coop_upnp_stop();
-    stop_req = true;
+    __atomic_store_n(&stop_req, true, __ATOMIC_RELEASE);
     pthread_join(net_tid, NULL);
+    pthread_mutex_lock(&voice_tx_lock);
     if (steam_on) coop_steam_session_end();  // (sessions closed, the host's rich presence cleared)
     steam_on = false;
-    pthread_mutex_lock(&lock);
-    running = false, env_driven = false;
-    coop_close(sock);
+    CoopSocket old_sock = sock;
     sock = COOP_BAD_SOCKET;
+    if (old_sock != COOP_BAD_SOCKET) coop_close(old_sock);
+    pthread_mutex_unlock(&voice_tx_lock);
+    pthread_mutex_lock(&lock);
     // (2026-12-02, REJOIN, GitHub #22 "after Leave co-op the guest cannot join again until the game is closed") The
     // sessions we knew used to be retired here, and a retired session is ignored for the rest of the process: the
     // host, still in the same session, could never be joined again from this game. Not needed: our next start gets a
@@ -4540,6 +4555,7 @@ bool coop_net_send_voice(const uint8_t *opus, int len, uint32_t seq, uint8_t fla
     CoopSocket s = COOP_BAD_SOCKET;
     uint64_t ls = 0;
     uint8_t origin = 0;
+    pthread_mutex_lock(&voice_tx_lock);
     pthread_mutex_lock(&lock);
     if (running && sock != COOP_BAD_SOCKET && local_session) {
         s = sock;
@@ -4561,7 +4577,10 @@ bool coop_net_send_voice(const uint8_t *opus, int len, uint32_t seq, uint8_t fla
         }
     }
     pthread_mutex_unlock(&lock);
-    if (!ndst || s == COOP_BAD_SOCKET) return false;
+    if (!ndst || s == COOP_BAD_SOCKET) {
+        pthread_mutex_unlock(&voice_tx_lock);
+        return false;
+    }
     CoopVoicePacket vp;
     memset(&vp, 0, sizeof vp);
     vp.magic = COOP_VOICE_MAGIC;
@@ -4577,6 +4596,7 @@ bool coop_net_send_voice(const uint8_t *opus, int len, uint32_t seq, uint8_t fla
         vp.echo = echo[i];
         if (coop_sendto(s, &vp, (int)sizeof vp, &dst[i]) == (int)sizeof vp) any = true;
     }
+    pthread_mutex_unlock(&voice_tx_lock);
     return any;
 }
 

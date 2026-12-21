@@ -2066,6 +2066,30 @@ int main(int argc, char **argv) {
             assert(coop_sendto_raw(other, c0, (int)sizeof h0 + h0.chunk_len, &target) == (int)sizeof h0 + h0.chunk_len);
             Sleep(100);
             assert(count()==14);
+            // Completed frag slots (mask == 0) must be reused before evicting an older in-flight partial packet.
+            // Send part 0 of packet A (seq ahead of intervening packets), complete COOP_FRAG_SLOTS other chunked
+            // packets (leaving 7 slots free), then send part 1 of A: A must still reassemble.
+            CoopPacket pa = p;
+            pa.seq = p.seq + COOP_FRAG_SLOTS + 1;
+            unsigned char rawa[sizeof pa];
+            memcpy(rawa, &pa, sizeof pa);
+            CoopFragHdr ha0 = {COOP_FRAG_MAGIC, COOP_VERSION, 0, 2, 0, 0x77003344u, (uint16_t)sizeof pa, (uint16_t)half};
+            CoopFragHdr ha1 = {COOP_FRAG_MAGIC, COOP_VERSION, 1, 2, 0, 0x77003344u, (uint16_t)sizeof pa, (uint16_t)(sizeof pa - half)};
+            memcpy(c0, &ha0, sizeof ha0); memcpy(c0 + sizeof ha0, rawa, (size_t)half);
+            memcpy(c1, &ha1, sizeof ha1); memcpy(c1 + sizeof ha1, rawa + half, sizeof pa - (size_t)half);
+            assert(coop_sendto_raw(other, c0, (int)sizeof ha0 + ha0.chunk_len, &target) == (int)sizeof ha0 + ha0.chunk_len);
+            Sleep(5);
+            for (int m = 0; m < COOP_FRAG_SLOTS; m++) {
+                p.seq++;
+                assert(coop_sendto_chunked(other, &p, (int)sizeof p, &target) == (int)sizeof p);
+                Sleep(5);
+            }
+            Sleep(50);
+            int before_a = count();
+            assert(before_a == 14 + COOP_FRAG_SLOTS);
+            assert(coop_sendto_raw(other, c1, (int)sizeof ha1 + ha1.chunk_len, &target) == (int)sizeof ha1 + ha1.chunk_len);
+            Sleep(100);
+            assert(count() == before_a + 1);
         }
     }
     printf("PASS %s: handshake, ordering, restart, retired sessions, numeric/schema validation, endpoint change\n",guest?"guest":"host");
