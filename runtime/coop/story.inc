@@ -344,6 +344,11 @@ static void story_ev(const uint8_t *data, int len) {
         story_ack(e.flow, e.entry, false);
         return;
     }
+    // (CASTLELOST, found testing #159) One cutscene waits here at a time. A boss's death (HyruleCastle / GanonDead) is followed
+    // at once by its scene (Demo145_0): while we were loading (our Link had died), that one took its place and the death was
+    // lost - we stayed before the fight for good. A boss death pushed out like this is caught up on later (castle.inc).
+    if (story_in.pending && (strcmp(story_in.e.flow, e.flow) || strcmp(story_in.e.entry, e.entry)))
+        castle_missed(story_in.e.flow, story_in.e.entry, "another scene came before we could");
     story_in.e = e, story_in.pending = true, story_in.spot = story_in.ride = false, story_in.at = plat_now_ns(), story_in.idle_since = 0;
     LOG("[coop] story: the other player's cutscene %s / %s\n", e.flow, e.entry);
 }
@@ -425,6 +430,7 @@ static void story_hold(Cpu *c, const char *flow, const char *entry) {
                     // (2026-11-14) the other game started ANOTHER cutscene and waits for us, while we wait for it: both
                     // held 2 x 120 s at Ganon's death (castle test). Say no to theirs and stop waiting.
                     story_ack(e.flow, e.entry, false);
+                    castle_missed(e.flow, e.entry, "we were in another cutscene");  // (CASTLELOST)
                     why = "the other player is in another cutscene";
                     done = true;
                 }
@@ -615,6 +621,7 @@ static void story_frame(Cpu *c) {
         if (in_guest(ev)) text_at(LD64(ev + 0x68), bf, sizeof bf), text_at(LD64(ev + 0xc0), be, sizeof be);
         LOG("[coop] story: %s / %s not started here: no moment free of other events within %d s (running: %s / %s)\n",
             e->flow, e->entry, (int)(STORY_WAIT_NS / 1000000000ull), bf, be);
+        castle_missed(e->flow, e->entry, "no free moment");  // (CASTLELOST)
         return;
     }
     if (castle_story(e->flow, e->entry) == 2) {  // (2026-11-14) own-only: our own flow calls it, never alone
@@ -707,6 +714,7 @@ static void story_frame(Cpu *c) {
         snprintf(story_mine.flow, sizeof story_mine.flow, "%s", e->flow);
         snprintf(story_mine.entry, sizeof story_mine.entry, "%s", e->entry);
         story_mine.at = now;
+        castle_starting(e->flow, e->entry);  // (CASTLELOST: owed until it really ran)
         LOG("[coop] story: started the other player's cutscene %s / %s here (%.0f m from where it began there)\n",
             e->flow, e->entry, d);
     }

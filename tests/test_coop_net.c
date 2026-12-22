@@ -75,6 +75,14 @@ uint64_t plat_now_ns(void) { return (uint64_t)GetTickCount64() * 1000000ull; }
 // (coop-steam) the Steam transport is linked in but stays off here (no SAVAGEWIND_COOP_STEAM, no "steam:" peer);
 // the two-instance test_steam.sh runs it against tests/steam_mock.c
 #include "coop_steam.c"
+static uint64_t test_steam_closed_id;
+static int test_steam_close_calls;
+static bool test_steam_close_stub(void *self, const SteamNetIdentity *who) {
+    (void)self;
+    test_steam_close_calls++;
+    test_steam_closed_id = who ? who->u.steam_id64 : 0;
+    return true;
+}
 static int upnp_starts, upnp_stops;
 void coop_upnp_start(int port) { (void)port; upnp_starts++; }
 void coop_upnp_stop(void) { upnp_stops++; }
@@ -654,6 +662,13 @@ static int events_main(void) {
         b=w; b.name[9]='/'; assert(!coop_enemy_weapon_ok(&b));
         b=w; b.name[20]='x'; assert(!coop_enemy_weapon_ok(&b));
         b=w; memset(b.name+7, 'a', 25); assert(!coop_enemy_weapon_ok(&b)); }
+      { CoopBeastWp w={.hash=2604543743u, .active=5, .alive=0x1ffff, .eye=1}, b;  // (129, BEASTWP)
+        assert(COOP_VERSION>=129 && sizeof w==16 && COOP_EV_BEAST_WP==56 && coop_beast_wp_ok(&w));
+        b=w; b.hash=0; assert(!coop_beast_wp_ok(&b));
+        b=w; b.active=0x20000; assert(!coop_beast_wp_ok(&b));
+        b=w; b.alive=0x80000000u; assert(!coop_beast_wp_ok(&b));
+        b=w; b.eye=2; assert(!coop_beast_wp_ok(&b));
+        b=w; b.pad[2]=1; assert(!coop_beast_wp_ok(&b)); }
       { CoopEnemyWeaponRest r={0}, b;  // (126, EWLOOSE)
         r.hash=4211944259u; strcpy(r.name, "Weapon_Sword_004"); r.pos[0]=-740.58f; r.pos[1]=201.03f; r.pos[2]=1858.84f; r.rot[3]=1;
         assert(COOP_VERSION>=126 && sizeof r==68 && sizeof r<=COOP_EVENT_DATA && COOP_EV_ENEMY_WEAPON_REST==55 && coop_enemy_weapon_rest_ok(&r));
@@ -2066,6 +2081,164 @@ int main(int argc, char **argv) {
             assert(coop_sendto_raw(other, c0, (int)sizeof h0 + h0.chunk_len, &target) == (int)sizeof h0 + h0.chunk_len);
             Sleep(100);
             assert(count()==14);
+            // Completed frag slots (mask == 0) must be reused before evicting an older in-flight partial packet.
+            // Send part 0 of packet A (seq ahead of intervening packets), complete COOP_FRAG_SLOTS other chunked
+            // packets (leaving 7 slots free), then send part 1 of A: A must still reassemble.
+            CoopPacket pa = p;
+            pa.seq = p.seq + COOP_FRAG_SLOTS + 1;
+            unsigned char rawa[sizeof pa];
+            memcpy(rawa, &pa, sizeof pa);
+            CoopFragHdr ha0 = {COOP_FRAG_MAGIC, COOP_VERSION, 0, 2, 0, 0x77003344u, (uint16_t)sizeof pa, (uint16_t)half};
+            CoopFragHdr ha1 = {COOP_FRAG_MAGIC, COOP_VERSION, 1, 2, 0, 0x77003344u, (uint16_t)sizeof pa, (uint16_t)(sizeof pa - half)};
+            memcpy(c0, &ha0, sizeof ha0); memcpy(c0 + sizeof ha0, rawa, (size_t)half);
+            memcpy(c1, &ha1, sizeof ha1); memcpy(c1 + sizeof ha1, rawa + half, sizeof pa - (size_t)half);
+            assert(coop_sendto_raw(other, c0, (int)sizeof ha0 + ha0.chunk_len, &target) == (int)sizeof ha0 + ha0.chunk_len);
+            Sleep(5);
+            for (int m = 0; m < COOP_FRAG_SLOTS; m++) {
+                p.seq++;
+                assert(coop_sendto_chunked(other, &p, (int)sizeof p, &target) == (int)sizeof p);
+                Sleep(5);
+            }
+            Sleep(50);
+            int before_a = count();
+            assert(before_a == 14 + COOP_FRAG_SLOTS);
+            assert(coop_sendto_raw(other, c1, (int)sizeof ha1 + ha1.chunk_len, &target) == (int)sizeof ha1 + ha1.chunk_len);
+            Sleep(100);
+            assert(count() == before_a + 1);
+        }
+        // (our addition) a world partner silent for over 30 s: what happens meanwhile is still queued for its return
+        {
+            pthread_mutex_lock(&lock);
+            int pp = partner_pid;
+            assert(pp > 0 && have_peer && peer_session);
+            uint64_t was = conn[pp].last_ns;
+            conn[pp].last_ns = plat_now_ns() - CONN_FORGET_NS - 10000000000ull;
+            int q0 = wl[pp].out_count;
+            pthread_mutex_unlock(&lock);
+            unsigned char d[4] = {1, 2, 3, 4};
+            bool queued = coop_net_send_event(1, d, 4);
+            pthread_mutex_lock(&lock);
+            int q1 = wl[pp].out_count;
+            conn[pp].last_ns = was;
+            pthread_mutex_unlock(&lock);
+            assert(queued && q1 == q0 + 1);
+        }
+        // Mid-session PMTU drop -> auto-chunking, NAT rebind carry-over, and unchunked recovery
+        {
+            struct sockaddr_in a1 = {0}, a2 = {0};
+            a1.sin_family = AF_INET; a1.sin_addr.s_addr = htonl(0x7f000002u); a1.sin_port = htons(51001);
+            a2.sin_family = AF_INET; a2.sin_addr.s_addr = htonl(0x7f000002u); a2.sin_port = htons(51002);
+            mtu_note_rx(&a1, (int)sizeof(CoopPacket), false);
+            assert(!mtu_want_chunk(&a1, (int)sizeof(CoopPacket)));
+            pthread_mutex_lock(&mtu_lock);
+            int k1 = mtu_slot_locked(&a1, plat_now_ns());
+            mtu_peers[k1].last_big_rx_ns = plat_now_ns() - 3000000000ull;
+            pthread_mutex_unlock(&mtu_lock);
+            assert(!mtu_want_chunk(&a1, (int)sizeof(CoopPacket)));  // starts stall timer
+            mtu_note_rx(&a1, COOP_MTU_PAYLOAD + 40, false);         // (our addition) a mid-size packet is no proof
+            pthread_mutex_lock(&mtu_lock);
+            mtu_peers[k1].big_stall_ns = plat_now_ns() - 3000000000ull;
+            pthread_mutex_unlock(&mtu_lock);
+            assert(mtu_want_chunk(&a1, (int)sizeof(CoopPacket)));   // switches to <=1200B chunks mid-session
+            mtu_note_rebind(&a1, &a2);
+            assert(mtu_want_chunk(&a2, (int)sizeof(CoopPacket)));   // NAT/FRP port rebind preserves chunk_on
+            mtu_note_rx(&a1, (int)sizeof(CoopPacket), false);
+            assert(!mtu_want_chunk(&a1, (int)sizeof(CoopPacket)));  // healthy big rx restores unchunked mode
+        }
+        // Fragment reassembly prefers free (completed) slots over active partial fragments
+        {
+            memset(frag_rx, 0, sizeof frag_rx);
+            uint64_t now = plat_now_ns();
+            for (int i = 0; i < COOP_FRAG_SLOTS; i++) {
+                frag_rx[i].mask = 1u;
+                frag_rx[i].ip = htonl(0x7f000003u);
+                frag_rx[i].port = htons((uint16_t)(52000 + i));
+                frag_rx[i].msg_id = (uint32_t)(100 + i);
+                frag_rx[i].total_len = (uint16_t)sizeof p;
+                frag_rx[i].at_ns = now - (uint64_t)(COOP_FRAG_SLOTS - i) * 1000000ull;
+            }
+            frag_rx[COOP_FRAG_SLOTS - 1].mask = 0;  // newest slot is free/completed
+            struct sockaddr_in fsrc = {0};
+            fsrc.sin_family = AF_INET; fsrc.sin_addr.s_addr = htonl(0x7f000004u); fsrc.sin_port = htons(52999);
+            int half = ((int)sizeof p + 1) / 2;
+            unsigned char c0[sizeof(CoopFragHdr) + COOP_MTU_PAYLOAD];
+            CoopFragHdr h0 = {COOP_FRAG_MAGIC, COOP_VERSION, 0, 2, 0, 0x9999u, (uint16_t)sizeof p, (uint16_t)half};
+            memcpy(c0, &h0, sizeof h0); memset(c0 + sizeof h0, 0, (size_t)half);
+            assert(handle_frag_chunk(c0, (int)sizeof h0 + half, fsrc));
+            assert(frag_rx[0].msg_id == 100 && frag_rx[0].mask == 1u);  // oldest active partial fragment preserved
+            assert(frag_rx[COOP_FRAG_SLOTS - 1].msg_id == 0x9999u && frag_rx[COOP_FRAG_SLOTS - 1].mask == 1u);
+            memset(frag_rx, 0, sizeof frag_rx);
+        }
+        // Silent non-partner guest (>30 s) must NOT be permanently retired: hidden from lobby while silent,
+        // then seamlessly re-admitted on return (even from a new NAT/FRP port) with its session intact
+        {
+            pthread_mutex_lock(&lock);
+            conn[1].last_ns = plat_now_ns() - CONN_FORGET_NS - 2000000000ull;
+            bool world_while_silent = link_world(1);
+            pthread_mutex_unlock(&lock);
+            assert(!world_while_silent);
+            CoopLobbyEntry lob[COOP_MAX_PLAYERS];
+            int nl = coop_net_lobby(lob, COOP_MAX_PLAYERS);
+            for (int i = 0; i < nl; i++) assert(lob[i].pid != 1);  // expired slot hidden from lobby
+            int base_n = count();
+            SOCKET rebound = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            CoopPacket p1 = p;
+            p1.session = 102; p1.echo = local_session; p1.seq = 500; p1.challenge = 0;
+            uint64_t c1 = request_challenge(rebound, &target, &p1);
+            assert(c1 && !session_retired(102));
+            p1.challenge = c1; p1.seq = 501;
+            assert(coop_sendto(rebound, &p1, (int)sizeof p1, &target) == (int)sizeof p1);
+            Sleep(100);
+            assert(count() == base_n + 1);
+            nl = coop_net_lobby(lob, COOP_MAX_PLAYERS);
+            bool found1 = false;
+            for (int i = 0; i < nl; i++) if (lob[i].pid == 1) found1 = true;
+            assert(found1);
+            closesocket(rebound);
+            // Full room: fill remaining guest slots with expired silent peers and verify eviction + retire
+            pthread_mutex_lock(&lock);
+            for (int g = 3; g < COOP_MAX_PLAYERS; g++) {
+                conn[g].used = true;
+                conn[g].session = (uint64_t)(800 + g);
+                conn[g].addr.sin_family = AF_INET;
+                conn[g].addr.sin_addr.s_addr = htonl(0x7f000010u + (uint32_t)g);
+                conn[g].addr.sin_port = htons((uint16_t)(53000 + g));
+                conn[g].last_ns = plat_now_ns() - CONN_FORGET_NS - (uint64_t)(COOP_MAX_PLAYERS - g) * 1000000000ull;
+            }
+            pthread_mutex_unlock(&lock);
+            SOCKET newcomer = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            CoopPacket pn = p;
+            pn.session = 999; pn.echo = local_session; pn.seq = 1; pn.challenge = 0;
+            uint64_t cn = request_challenge(newcomer, &target, &pn);
+            assert(cn);
+            pn.challenge = cn; pn.seq = 2;
+            assert(coop_sendto(newcomer, &pn, (int)sizeof pn, &target) == (int)sizeof pn);
+            Sleep(100);
+            assert(count() == base_n + 2);
+            assert(session_retired(803));  // oldest expired non-partner slot (g=3) was evicted and retired
+            closesocket(newcomer);
+        }
+        // Steam on_session_failed must close the broken session and clear join_ok/peer_said for reconnect
+        {
+            typedef struct { SteamNetIdentity id; unsigned char pad[FAILED_END_REASON_AT - sizeof(SteamNetIdentity)]; int32_t reason; } FakeFail;
+            FakeFail ff;
+            memset(&ff, 0, sizeof ff);
+            uint64_t sid = 76561197960266799ull;
+            identity_of(sid, &ff.id);
+            ff.reason = 5003;
+            bool saved_ready = ready;
+            void *saved_msgs = msgs_if;
+            FnSession saved_close = api.close;
+            static int dummy_msgs;
+            test_steam_closed_id = 0; test_steam_close_calls = 0;
+            ready = true; msgs_if = &dummy_msgs; api.close = test_steam_close_stub;
+            peer_id[1] = sid; peer_said[1] = true;
+            join_seen[0] = sid; join_ok[0] = true;
+            on_session_failed(&ff);
+            assert(test_steam_close_calls == 1 && test_steam_closed_id == sid);
+            assert(!peer_said[1] && !join_ok[0]);
+            peer_id[1] = 0; join_seen[0] = 0;
+            ready = saved_ready; msgs_if = saved_msgs; api.close = saved_close;
         }
     }
     printf("PASS %s: handshake, ordering, restart, retired sessions, numeric/schema validation, endpoint change\n",guest?"guest":"host");

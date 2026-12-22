@@ -118,10 +118,48 @@ static bool liveworld_on(void) {
 
 static struct {
     bool live;               // we keep the world running for an open menu
+    bool hold_pause;         // menu Link is holding items ("Lift"): keep normal pause until menu closes
     int32_t life;            // Link's hearts last frame while live
     uint64_t opened_ns;
     unsigned frames;
 } lw;
+
+// While the pause menu is open (act & 0x02), check whether the player is holding items in the menu:
+// 1. Direct 0-frame UI flag on PauseMenuScreen (slot 0x2e, vtable 0x7001cf9ad8, byte +0x3679 != 0).
+// 2. Fallback: menu preview Link ("PauseMenuPlayer") playing "Lift" / "FaceLift" / "FaceLiftMenu".
+// Calling exitWorldPause during Hold breaks the CarryBox attachment sequence on menu close, leaving
+// held items frozen at the close location while Link's hands appear empty. Temporarily restoring the
+// normal world pause while holding avoids that without disabling live world for normal menu browsing.
+static int lw_hold_src;  // (log: 1 the screen's flag, 2 the animation)
+static bool lw_menu_holding(Cpu *c, uint32_t act) {
+    if (!(act & 0x02u)) return false;
+    uint64_t g = LD64(A_UI_SCREENS);
+    if (in_guest(g)) {
+        uint64_t mgr = LD64(g);
+        if (in_guest(mgr) && LD32(mgr + 0x28) > 0x2eu && in_guest(mgr + 0x30)) {
+            uint64_t arr = LD64(mgr + 0x30);
+            uint64_t scr = in_guest(arr) ? LD64(arr + 8ull * 0x2eu) : 0;
+            if (in_guest(scr) && LD64(scr) == 0x7001cf9ad8ull && LD8(scr + 0xfe) == 2 && LD8(scr + 0x3679) != 0)
+                return lw_hold_src = 1, true;
+        }
+    }
+    if (!eat_menu_alive()) {
+        uint64_t now = plat_now_ns();
+        if (now >= eat_tx.scan_ns) {
+            eat_tx.scan_ns = now + 200000000ull;
+            walk_actors(c, eat_menu_name, eat_menu_seen, NULL);
+        }
+        if (!eat_menu_alive()) return false;
+    }
+    uint64_t a = eat_tx.actor;
+    for (int s = 0; s < COOP_AS_SLOTS; s++)
+        for (int l = 0; l < COOP_AS_LAYERS; l++) {
+            const char *nm = as_layer_name(as_layer_rec(a, s, l));
+            if (!strcmp(nm, "Lift")) return lw_hold_src = 2, true;  // (not "FaceLiftMenu": the menu's Link keeps that face
+                                                                    // after a Hold, and every later menu was paused)
+        }
+    return false;
+}
 static volatile uint64_t lw_close_until;  // (input.c) close the menu until then
 static volatile uint32_t lw_close_kind;   // 2: pause menu / map (B), 4: weapon wheel (D-pad let go)
 
@@ -508,13 +546,14 @@ static void lw_watch_hits(uint32_t act, int32_t *last_life) {
             lw_hit.pending = true, lw_hit.closed_ns = 0, lw_hit.life = life;
             lw_hit.dmg = (int)dmg, lw_hit.level = (int)lvl;
             lw_hit.kind = (int)LD32(r + 0x54), lw_hit.flags = (int)LD32(r + 0x8c);
-            LOG("[coop] liveworld: an enemy hit Link (%u quarter hearts, reaction %u) with the %s open: closing it\n",
-                dmg, lvl, lw_what(act));
-            lw_close_arm(act & 0x04u);
+            bool chest = !act && lw_ig.ev && lw_ig.chest;
+            LOG("[coop] liveworld: an enemy hit Link (%u quarter hearts, reaction %u) with the %s open%s\n",
+                dmg, lvl, lw_what(act), chest ? "" : ": closing it");
+            if (!chest) lw_close_arm(act & 0x04u);
         }
     }
     if (life >= 0 && *last_life > 0 && life < *last_life && env_on("SAVAGEWIND_COOP_LWHITCLOSE", &hitclose_c) &&
-        !__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
+        !(!act && lw_ig.ev && lw_ig.chest) && !__atomic_load_n(&lw_close_until, __ATOMIC_ACQUIRE)) {
         lw_close_arm(act & 0x04u);
         LOG("[coop] liveworld: Link was hit (%d -> %d quarter hearts) with the %s open: closing it\n", *last_life, life,
             lw_what(act));
@@ -525,8 +564,14 @@ static void lw_watch_hits(uint32_t act, int32_t *last_life) {
 static void liveworld_frame(Cpu *c) {
     if (!c || !code_matches() || !g_site.pause_state) return;
     uint32_t act = LD32(g_site.pause_state), req = LD32(A_LW_PAUSE_REQ);
+    if (!(act & 0x02u)) lw.hold_pause = false;
+    else if (!lw.hold_pause && lw_menu_holding(c, act)) {
+        lw.hold_pause = true;
+        LOG("[coop] liveworld: items held in the menu (%s): the world pauses until it closes\n",
+            lw_hold_src == 1 ? "flag" : "animation");
+    }
     bool ui_only = act && !((act | req) & ~LW_UI_BITS);
-    bool want = ui_only && liveworld_on() && coop_net_on() && local_in_world();
+    bool want = ui_only && !lw.hold_pause && liveworld_on() && coop_net_on() && local_in_world();
     {  // (dev RE, SAVAGEWIND_COOP_LWPAUSELOG=1: every change of the pause bits / request, with the running event)
         static int pl_c = -1;
         static uint32_t last_act = ~0u, last_req = ~0u;
@@ -547,7 +592,10 @@ static void liveworld_frame(Cpu *c) {
         if (lw.live) {
             lw.live = false;
             if (act) {  // (another pause came on top, or co-op ended: the game's own freeze back)
-                if (lw_layer_forced) lw_layer(c, 0);  // (LWBG: the menu's own "world not drawn")
+                // (LWBG: the menu's own "world not drawn"; not while items are held: the last picture asked for behind
+                // the menu is taken after this frame, and with the layer off it came out black. The world stands still
+                // but stays drawn until the menu closes.)
+                if (lw_layer_forced && !(lw.hold_pause && (act & 0x02u))) lw_layer(c, 0);
                 lw_layer_forced = false;
                 lw_restore_left = 0;
                 lw_bg_restore();
@@ -566,8 +614,8 @@ static void liveworld_frame(Cpu *c) {
                     (plat_now_ns() - lw.opened_ns) / 1e9, lw.frames);
             }
         }
-        if (ig) {  // (ITEMGET: a hit closes the panel with B like a menu; again while it is still up)
-            lw_reclose_frame(0);
+        if (ig) {  // (ITEMGET: a hit closes the panel with B like a menu; chest animation cannot be cancelled with B)
+            if (!lw_ig.chest) lw_reclose_frame(0);
             lw_watch_hits(0, &lw_ig.life);
         } else if (!act && liveworld_on() && coop_net_on() && local_in_world()) {
             lw_hit_lockout();

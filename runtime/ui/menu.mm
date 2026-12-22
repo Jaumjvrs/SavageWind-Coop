@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "i18n.h"
+#include "../coop_split.h"
 #include "../place_display.h"
 #include "quick_hint_font.h"
 #include "imgui.h"
@@ -345,6 +346,10 @@ bool menu_handle_event(const SDL_Event *e) {
     // own fullscreen on a handheld (window_size.c: a window there) would fight the setting.
 #ifdef __APPLE__
     if (e->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+        // (MACFULL) split screen takes player 1 out of fullscreen for its half: not the player's choice. It was saved as
+        // Video > Fullscreen off, and the game stayed a window after split screen.
+        const char *half = getenv("SAVAGEWIND_SPLIT");
+        if (coop_split_host_half() || (half && *half)) return false;
         bool entered = e->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
         SDL_Window *w = SDL_GetWindowFromID(e->window.windowID);
         SDL_WindowFlags f = w ? SDL_GetWindowFlags(w) : 0;
@@ -3084,6 +3089,16 @@ static bool coop_tags_pending(void) {
 // they face. The game thread gives the spot in the game's UI layout (1280x720, centre origin, y up); the layout is
 // fitted into the window as the pointer box below does it.
 extern "C" int coop_map_arrows(CoopMapArrow *out, int max);
+#ifdef SW_METAL
+static float hud_minimap_place(bool *edges) { *edges = false; return 1; }  // (HUD size and edges are the Vulkan renderer's)
+#else
+extern "C" float hud_minimap_place(bool *edges);  // runtime/nvn/vulkan/exec.c
+#endif
+static bool coop_minimap_follow(void) {  // (#167; SAVAGEWIND_COOP_MINIFOLLOW=0: at the game's own 16:9 place, as before)
+    static int on = -1;
+    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_MINIFOLLOW") && !strcmp(getenv("SAVAGEWIND_COOP_MINIFOLLOW"), "0"));
+    return on;
+}
 static void coop_arrows_draw(ImGuiIO &io) {
     CoopMapArrow t[COOP_MAX_PLAYERS + 1];
     int n = coop_map_arrows(t, COOP_MAX_PLAYERS + 1);
@@ -3095,8 +3110,18 @@ static void coop_arrows_draw(ImGuiIO &io) {
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     float W = io.DisplaySize.x, H = io.DisplaySize.y;
     float s = fminf(W / 1280.f, H / (720.f + 2 * output_ui_extra_y()));
+    // The minimap moves with HUD size, Minimap size, HUD at edges and the dynamic HUD: its arrows go with it (#167)
+    bool edges = false;
+    float ms = coop_minimap_follow() ? hud_minimap_place(&edges) : 1;
+    float edge_dx = edges ? fmaxf(0, (W - 1280 * s) * 0.5f) / s : 0, edge_dy = edges ? fmaxf(0, (H - 720 * s) * 0.5f) / s : 0;
     for (int i = 0; i < n; i++) {
-        const CoopMapArrow &g = t[i];
+        CoopMapArrow &g = t[i];
+        if (g.mini) {
+            if (ms < 0.01f) continue;
+            g.x = 640 + (g.x - 640) * ms + edge_dx, g.lx = 640 + (g.lx - 640) * ms + edge_dx;
+            g.y = -360 + (g.y + 360) * ms - edge_dy, g.ly = -360 + (g.ly + 360) * ms - edge_dy;
+            g.size *= ms;
+        }
         int a = (int)(255 * fminf(fmaxf(g.alpha, 0), 1));
         if (a <= 2 || !(g.size > 0)) continue;
         int tint = g.tint >= 0 && g.tint < COOP_TINT_COUNT ? g.tint : 0;

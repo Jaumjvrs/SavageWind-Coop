@@ -313,6 +313,7 @@ static void gone_event(Cpu *c, const uint8_t *data, int len);    // (COOP_EV_GON
 static void gone_quiet(const char *flag);  // (gone.inc: a flag set here for the partner is not sent back)
 static void enemyweapon_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON 47: enemyweapon.inc)
 static void ewloose_event(const uint8_t *data, int len);  // (COOP_EV_ENEMY_WEAPON_REST 55: enemyweapon.inc)
+static void beastwp_event(const uint8_t *data, int len);  // (COOP_EV_BEAST_WP 56: beastwp.inc)
 static void hostsave_ev(const uint8_t *data, int len, int origin);  // (COOP_EV_HOSTSAVE 48: hostsave.inc)
 static bool downed_active(void);
 static bool downed_is_alive(void);
@@ -1366,6 +1367,10 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
     }
     if (type == COOP_EV_ENEMY_WEAPON_REST) {  // (EWLOOSE, #111 bug 4)
         ewloose_event(data, len);
+        return;
+    }
+    if (type == COOP_EV_BEAST_WP) {  // (BEASTWP, #159)
+        beastwp_event(data, len);
         return;
     }
     if (type == COOP_EV_HOSTSAVE) {

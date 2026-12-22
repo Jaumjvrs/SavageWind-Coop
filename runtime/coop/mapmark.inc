@@ -303,7 +303,8 @@ static void maparrow_frame(void) {
         maptp_stamp_root = batch;
         uint32_t idx = LD32(o + 0x40);
         uint64_t cnt = LD64(batch + 0x1f0), vis = LD64(batch + 0x1f8);
-        if (cnt == 0 || cnt > 1024 || idx >= cnt || !in_guest(vis)) continue;
+        // (Savage Wind 0.7.2 makes STAMPS_ICONS = 3000 icons, it was 100: the old limit of 1024 here hid every arrow, #167)
+        if (cnt == 0 || cnt > 2 * STAMPS_ICONS || idx >= cnt || !in_guest(vis)) continue;
         // (MAPHIDE, GitHub #118 bug 2: markers vanished from the map) vis[] is shared by every stamp and the game reads a
         // 0 there as "remove this stamp" (FUN_7100dada28); our star is re-placed after menus, so idx could belong to one
         // of the player's own stamps for a moment. Only written while the picture is really our star's: its wrapper
@@ -481,7 +482,7 @@ static void maparrow_frame(void) {
         g->x = x, g->y = y, g->angle = theta_deg * 3.14159265f / 180, g->size = (mini ? 14 * looks_arrow_size() : 26) * sc * (near_c ? near_f : 1),
         g->alpha = alpha * (rim ? 0.7f : near_c ? 0.8f : 1);
         g->tint = coop_net_player_tint(pid);
-        g->pid = pid, g->hover = 0;
+        g->pid = pid, g->hover = 0, g->mini = mini;
         g->rim = rim, g->dist = rim ? dist_m : -1, g->lx = lab_x, g->ly = lab_y;
         static int last_mode[MAPICON_SLOTS];
         int mode = rim ? 3 : mini ? 2 : 1;
@@ -538,7 +539,7 @@ static int mapmark_list(MarkNow *out, int max) {
     for (int pool = 0; pool < 2; pool++) {
         uint64_t arr = LD64(mgr + (pool ? 0x660 : 0x618));
         int cap = (int)LD32(mgr + (pool ? 0x658 : 0x610));
-        if (!in_guest(arr) || cap <= 0 || cap > 1024) continue;
+        if (!in_guest(arr) || cap <= 0 || cap > STAMPS_MAX) continue;
         for (int i = 0; i < cap && n < max; i++) {
             uint64_t o = LD64(arr + 8 * (uint64_t)i);
             if (!in_guest(o) || !in_guest(LD64(o)) || !(LD32(o + 0x3c) & 0x10)) continue;

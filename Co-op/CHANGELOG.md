@@ -1,5 +1,40 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.1 (2026-12-22)
+
+For Savage Wind 0.7.2-beta.1. **The co-op protocol is now 129: everyone in the room needs 0.7.1** (it does not connect to
+0.7.0 or older). The co-op files are rebuilt once at the next start.
+
+#### New
+- **Hyrule Castle and Ganon (#159, reported by t8-bst)**: Ganon no longer stands still for up to 40 s while the game hands
+  him from player to player; Dark Beast Ganon's glowing weak points open for both players, and he no longer turns flat
+  and red on the other screen; a player who is dead or loading when the partner wins gets the ending scene once back.
+- **With Shared progression on**, a castle Blight is skipped when your partner already freed its Divine Beast. With it
+  off, each player's own progress counts, as before.
+- **Metal mine carts are shared** (castle, Death Mountain): one player can ride while the other pulls with Magnesis.
+- **Your partner is seen carrying the real orb, ice block, snowball or skeleton head** (PR #164 by Jesswjj).
+- **Unstable connections (PR #165 by 6576576, with follow-ups)**: when a VPN or route starts dropping large packets
+  mid-game, the partner comes back within seconds instead of staying gone, and what happened meanwhile still arrives.
+- **Mac split screen covers the whole screen** (#132, reported by emiyl and slrgt). Not tried on a real Mac yet.
+
+#### Fixed
+- **The partner's arrow on the map and minimap was gone in 0.7.0, and Teleport to partner placed a stamp** (#167,
+  reported by mrmraz24): both work again.
+- **No minimap with Fill wide screens + HUD at edges in side-by-side split screen** (#167): it is back. The partner's
+  minimap arrow now also follows HUD size, Minimap size and HUD at edges.
+- **Iron boards, lamps and spike balls on chains in shrines** no longer jump around for the other player (reported by
+  Jesswjj in PR #158, fixed another way).
+- **Magnesis** takes a metal object over from the other player at once.
+- **Live world in menus (PR #161 by Jesswjj, with follow-ups)**: food held from the pouch stays in Link's hands, and a hit
+  while opening a chest no longer presses B several times.
+- A jump attack onto a cart with your partner in it no longer throws everybody metres away.
+- Safer leaving while voice chat is sending (PR #162) and safer spawning (PR #163), both by Jesswjj.
+
+#### Known
+- When your partner teleports far away while standing in your view, their old picture can stay there until you are near
+  each other again (older than this version).
+- PRs #153 and #166 are not included.
+
 ## 0.7.0 (2026-12-21)
 
 For Savage Wind 0.7.2-beta.1. Everyone in the room needs co-op 0.7.0 and Savage Wind 0.7.2-beta.1: update normal

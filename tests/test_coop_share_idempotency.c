@@ -452,6 +452,7 @@ static bool korok_share_hold_real(Cpu *c, const EvWorld *w) { (void)c, (void)w; 
 static bool korok_hold_item_real(const EvItem *it) { (void)it; return false; }
 
 #include "../runtime/coop/gate.inc"
+static void beastwp_event(const uint8_t *data, int len) { (void)data, (void)len; }  // (beastwp.inc is not in this test)
 
 // Drive world_flags() cleanly in unit tests via a programmable hook
 static bool fake_world_flags_trigger;

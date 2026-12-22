@@ -200,7 +200,10 @@ Code contributed through pull requests (thank you!):
   given once, enemy/animal AI in local events and pauses, breakables and shrine boulders (PRs #133, #134, #137, #138,
   #144, #152, #154).
 - [@6576576](https://github.com/6576576): the crash with three or more players, joining a partner in a Divine Beast, Yiga,
-  save and shrine fixes, Game Over reload guard, duplicate Korok seed fix (PRs #139-#142, #155, #156).
+  save and shrine fixes, Game Over reload guard, duplicate Korok seed fix, unstable connections (PRs #139-#142, #155,
+  #156, #165).
+- [@Jesswjj](https://github.com/Jesswjj): carried orbs, ice, snow and skeleton heads, Live world in menus, safer voice
+  and spawning, chained shrine objects (PRs #158, #161-#164).
 
 Built on [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) by Revivedx and contributors. MIT license (see
 [LICENSE](LICENSE)). *The Legend of Zelda: Breath of the Wild* is © Nintendo. This project is not affiliated with or

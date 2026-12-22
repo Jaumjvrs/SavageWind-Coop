@@ -1780,6 +1780,7 @@ static void enemies_frame(Cpu *c) {
                 bool battle = wake_kick_on() && e->last > 0 && !e->animal &&
                               ((battle_as(shown) && !(alertswap_on() && alert_as(shown))) || (e->hurt_ns && now - e->hurt_ns < FIGHT_HIT_NS) ||
                                (e->peer_hit_ns && now - e->peer_hit_ns < FIGHT_HIT_NS) ||
+                               boss_on(e) ||  // (BOSSHOLD: a boss taken over is in a fight, whatever it shows)
                                lookout_rings_here(c, e));  // (LOOKOUT: its talk was not broken off - sim bB1)
                 stal_head_settle(c, e, "this side runs it now");  // (STALHEADFALL: a loose skull, above)
                 // (DIEWAKE, GitHub #95 "dark enemy": a copy that showed the other side's Die was taken over and

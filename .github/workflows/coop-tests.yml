@@ -25,7 +25,7 @@ jobs:
           update: false
           install: mingw-w64-ucrt-x86_64-clang
       - run: clang -O1 -Iruntime tests/test_coop_net.c -lws2_32 -liphlpapi -o test_coop_net.exe
-      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest; do ./test_coop_net.exe $m || exit 1; done
+      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin utf8; do ./test_coop_net.exe $m || exit 1; done
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian.exe
       - run: ./test_coop_guardian.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed.c -o test_coop_downed.exe && ./test_coop_downed.exe

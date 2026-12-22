@@ -946,6 +946,9 @@ static void gear_puppet(int kind, const char *name, char out[48]) {
         else if (strstr(name, "Barrel")) snprintf(p, sizeof p, "Dm_CoopW_Barrel");
         else if (strstr(name, "Pot")) snprintf(p, sizeof p, "Dm_CoopW_Pot");
         else if (strstr(name, "KorokStone")) snprintf(p, sizeof p, "Dm_CoopW_KorokStone");
+        else if (strstr(name, "AncientBall")) snprintf(p, sizeof p, "Dm_CoopW_AncientBall");
+        else if (strstr(name, "IceBlock")) snprintf(p, sizeof p, "Dm_CoopW_IceBlock");
+        else if (strstr(name, "RemainsLithograghBall")) snprintf(p, sizeof p, "Dm_CoopW_DgnObj_RemainsLithograghBall");
         else snprintf(p, sizeof p, "Dm_CoopW_%.31s", name);
         if (pack_exists(p)) memcpy(out, p, 48);
         return;
@@ -4336,7 +4339,7 @@ static void avatar_frame(Cpu *c) {
                 fabsf(rs.pos[0]) + fabsf(rs.pos[1]) + fabsf(rs.pos[2]) > 1 && rs.area == here;
     if (!show) {
         static uint64_t hide_log_ns;
-        if (local_in_world() && coop_net_on() && (got || coop_net_players(10.0)) && now - hide_log_ns > 10000000000ull) {
+        if (local_in_world() && coop_net_on() && ((got && age < 35.0) || coop_net_players(10.0)) && now - hide_log_ns > 10000000000ull) {
             hide_log_ns = now;
             const char *why = !got ? "no state packet received (VPN/MTU/firewall?)"
                               : age >= 3 ? "state packet stale"

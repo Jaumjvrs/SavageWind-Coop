@@ -477,6 +477,9 @@ void restore_window(SDL_Window *window) {
 #endif
     if (g_fallback) {
         g_fallback = nullptr;
+#ifdef __APPLE__
+        coop_mac_bars_hide(false, false);  // (MACFULL)
+#endif
         SDL_SetWindowBordered(window, true);
         if (g_host_saved[2]) {
             SDL_SetWindowSize(window, g_host_saved[2], g_host_saved[3]);

@@ -6451,12 +6451,36 @@ static float bubble_anchor_x, bubble_anchor_y, marker_pane_x, marker_pane_y;
 static bool marker_on_screen;  // (the pane is one of the markers layout's placed on the screen: ui_layout.c, the extra wheels)
 static bool bubble_anchor_set;
 
+// (co-op #167) Where the minimap's part of the HUD goes this frame: its scale about the 16:9 band's bottom right corner
+// (HUD size x Minimap size; 0: hidden by the dynamic HUD) and whether that corner is then at the window's (HUD at
+// edges). For the other players' arrows on it, which the overlay draws (ui/menu.mm coop_arrows_draw).
+static _Atomic float minimap_scale = 1;
+static _Atomic bool minimap_edges;
+float hud_minimap_place(bool *edges) {
+    *edges = atomic_load_explicit(&minimap_edges, memory_order_relaxed);
+    return atomic_load_explicit(&minimap_scale, memory_order_relaxed);
+}
+static void hud_minimap_note(float shape) {
+    extern uint64_t renderer_present_count(void);
+    static uint64_t noted = UINT64_MAX;
+    uint64_t frame = renderer_present_count();
+    if (hud_kind() != UI_LAYOUT_HUD || frame == noted) return;
+    noted = frame;
+    unsigned kind = hud_scope.kind;
+    bool pane = hud_screen_pane;
+    hud_scope.kind = hud_group_kind(UI_LAYOUT_HUD, 1, -1) | hud_elem_tag(HUD_ELEM_MINIMAP), hud_screen_pane = false;
+    atomic_store_explicit(&minimap_scale, hud_scale_now(), memory_order_relaxed);
+    atomic_store_explicit(&minimap_edges, hud_edges_now(shape) == 1, memory_order_relaxed);
+    hud_scope.kind = kind, hud_screen_pane = pane;
+}
+
 static bool hud_patch_at(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
     extern float output_view_shape(void);
     float shape = off ? 1 : output_view_shape();
     if (size < 64 || !st.rt.ncolor || !st.rt.color[0]) return false;
+    if (!off) hud_minimap_note(shape);
     const float *g = (const float *)(uintptr_t)addr;
     // (a markers pane placed on the screen: the extra stamina wheels beside the sword icon, Pa_GanbariEx_00, which
     // ui_layout.c marks. Every other pane of the layout is on the world, also those the game places at the point it

@@ -124,6 +124,8 @@ static uint32_t local_area(char *out, size_t cap) {
 static uint64_t player_info_ptr(void) { return fake_pinfo; }
 static bool reload_guard(void) { return false; }
 static bool magbeam_on(void) { return true; }
+static bool magbeam_log(void) { return false; }
+static char shold_local_as[64];  // (JUMPSOFT) our Link's animation
 static bool waterpuz_on(void) { return true; }
 static bool enemyloot_on(void) { return false; }  // default SAVAGEWIND_COOP_ONEWORLD=0
 static bool gone_on(void) { return false; }
@@ -213,6 +215,8 @@ static uint64_t fake_natural_del_last;
 static int fake_rb_set_transform_calls;
 static float fake_rb_last_transform[12];
 static float fake_rb_last_pos[3];
+static float fake_rb_last_linvel[3], fake_rb_last_angvel[3];
+static int fake_rb_set_angvel_calls;
 
 static bool despawn_now(Cpu *c, uint64_t actor, int reason) {
     (void)c; (void)reason;
@@ -297,6 +301,12 @@ static void guest_call(Cpu *c, uint64_t pc) {
         return;
     }
     if (pc == 0x70012d3210ull) {  // A_RB_SET_LINVEL
+        memcpy(fake_rb_last_linvel, (const void *)(uintptr_t)c->x[1], 12);
+        return;
+    }
+    if (pc == 0x70012d32a8ull) {  // A_RB_SET_ANGVEL_D
+        fake_rb_set_angvel_calls++;
+        memcpy(fake_rb_last_angvel, (const void *)(uintptr_t)c->x[1], 12);
         return;
     }
 }
@@ -773,6 +783,81 @@ static void test_farbrk_apart_lod_defer_and_natural_delete(void) {
     puts("PASS: test_farbrk_apart_lod_defer_and_natural_delete");
 }
 
+// (CHAINED, GitHub PR #158) a board on chains is steered by velocity, never set in place; a loose spike ball still is.
+static void test_shrine_chained_steered_by_velocity(void) {
+    assert(obj_is_chained("DgnObj_BoardIron_E", 1u) && obj_is_chained("DgnObj_HangedLamp_A", 2u));
+    assert(obj_is_chained("DgnObj_SpikeBall_B", 311477207u) && !obj_is_chained("DgnObj_SpikeBall_B", 7u));
+    assert(!obj_is_chained("DgnObj_BoardIron_D", 2392873530u) && !obj_is_chained("DgnObj_DoorIron_A", 3u));
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    float me[3] = {20, 0, 0}, partner[3] = {0, 0, 0}, p[3] = {0, 5, 0};
+    for (int loose = 0; loose < 2; loose++) {
+        reset_env("CDungeon/Dungeon058", false, me, partner);
+        uint32_t h = loose ? 7u : 4166417922u;
+        make_actor(loose ? "DgnObj_SpikeBall_B" : "DgnObj_BoardIron_E", h, p, true, 0, false, 0);
+        fake_have_ro = true;
+        memset(&fake_ro, 0, sizeof fake_ro);
+        fake_ro.hash = h, fake_ro.gen = 1, fake_ro.flags = COOP_OBJ_OWNED;
+        fake_ro.pos[0] = 0.5f, fake_ro.pos[1] = 5;
+        fake_ro.rot[1] = 0.0998334f, fake_ro.rot[3] = 0.9950042f;  // 0.2 rad about +y
+        fake_ro_age = 0;
+        fake_rb_set_angvel_calls = 0;
+        tick(&c, 100000000ull);
+        tick(&c, 100000000ull);
+        assert(obj_n == 1 && objs[0].owner == 2);
+        if (loose) {
+            assert(fake_rb_set_transform_calls > 0 && fake_rb_set_angvel_calls == 0);
+        } else {
+            assert(fake_rb_set_transform_calls == 0 && !objs[0].have_put);
+            assert(fabsf(fake_rb_last_linvel[0] - 0.5f * OBJ_CHAIN_GAIN) < 0.01f);
+            fake_ro.pos[0] = 50.0f;  // a reset far away: set in place once
+            tick(&c, 50000000ull);
+            assert(fake_rb_set_transform_calls == 1);
+        }
+    }
+    const float id[4] = {0, 0, 0, 1}, y[4] = {0, 0.0998334f, 0, 0.9950042f}, ny[4] = {0, -0.0998334f, 0, -0.9950042f};
+    float w[3];
+    quat_steer(id, y, 8.0f, 6.0f, w);
+    assert(fabsf(w[1] - 1.6f) < 0.01f && fabsf(w[0]) < 1e-5f && fabsf(w[2]) < 1e-5f);
+    quat_steer(id, ny, 8.0f, 6.0f, w);  // (the same turn, other sign)
+    assert(fabsf(w[1] - 1.6f) < 0.01f);
+    quat_steer(y, id, 100.0f, 6.0f, w);
+    assert(fabsf(w[1] + 6.0f) < 0.01f);  // capped, back the other way
+    puts("PASS: test_shrine_chained_steered_by_velocity");
+}
+
+// The rune manager's +0x318 is a component of the held actor, +0x320 its body wrapper: that one takes the object over.
+static void test_magnesis_takes_over(void) {
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    float me[3] = {5, 0, 0}, partner[3] = {0, 0, 0}, p[3] = {0, 5, 0};
+    reset_env("CDungeon/Dungeon058", false, me, partner);
+    struct FakeActor *b = make_actor("DgnObj_BoardIron_E", 4166417922u, p, true, 0, false, 0);
+    fake_have_ro = true;
+    memset(&fake_ro, 0, sizeof fake_ro);
+    fake_ro.hash = 4166417922u, fake_ro.gen = 3, fake_ro.flags = COOP_OBJ_OWNED;
+    memcpy(fake_ro.pos, p, 12), fake_ro.rot[3] = 1;
+    fake_ro_age = 0.05;
+    tick(&c, 100000000ull);
+    tick(&c, 100000000ull);
+    assert(obj_n == 1 && objs[0].owner == 2);
+    uint64_t mgr = fake_alloc(0x400), comp = fake_alloc(0x40);
+    ST64(mb_site.mgr, mgr);
+    ST64(mgr + 0x318, comp), ST64(mgr + 0x320, b->rb);
+    tick(&c, 16000000ull);
+    assert(objs[0].owner == 2);  // (aiming only: not connected)
+    ST8(mgr + 0x331, 1);
+    tick(&c, 16000000ull);
+    assert(objs[0].owner == 1 && objs[0].gen == 4);
+    fake_ro.gen = 9;
+    tick(&c, 16000000ull);
+    assert(objs[0].owner == 1);  // kept while we hold it
+    ST8(mgr + 0x331, 0), ST64(mgr + 0x318, 0);
+    tick(&c, 16000000ull);
+    assert(objs[0].owner == 2);  // let go: a newer claim of theirs counts again
+    puts("PASS: test_magnesis_takes_over");
+}
+
 int main(void) {
     test_brk_unload_vs_real_break();
     test_brk_despawn_natural_and_lod_defer();
@@ -782,6 +867,8 @@ int main(void) {
     test_shrine_hazard_stale_pit_pose_rejected();
     test_socket_drop_and_recent_motion_no_pingpong();
     test_creeping_barrel_claimed_from_afar("CDungeon/Dungeon005");
+    test_shrine_chained_steered_by_velocity();
+    test_magnesis_takes_over();
     puts("ALL OBJECTS TESTS PASSED");
     return 0;
 }

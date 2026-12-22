@@ -205,7 +205,9 @@ static inline void hud_edge_matrix(float *m, float dy) {
 static inline double hud_edge_scissor_dy(double y_center, double gh, double shape) {
     if (shape >= 1 || gh <= 0) return 0;
     float my = (float)(y_center / gh * 2.0 - 1.0);
-    double dir = my > 1.0f / 3.0f ? 1.0 : my < -1.0f / 3.0f ? -1.0 : 0.0;
+    // (the rectangle is already in the 16:9 band, so its outer thirds are the band's, as hud_anchor's for the panes: with
+    // the window's, half a side-by-side split screen left the minimap's mask in place and no minimap was seen, #167)
+    double dir = my > shape / 3.0 ? 1.0 : my < -shape / 3.0 ? -1.0 : 0.0;
     return dir * (gh / 2.0) * (1.0 - shape);
 }
 

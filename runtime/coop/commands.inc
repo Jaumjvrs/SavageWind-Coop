@@ -1113,6 +1113,16 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "on (see the log: [coop] coltrace ...)");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "beastwp")) {  // coop beastwp <0..16> (dev): open that weak point on the Dark Beast we run
+        beastwp.dev_bit = atoi(argv[2]);
+        control_field_str(r, "state", "queued");
+        return;
+    }
+    if (argc == 3 && !strcmp(argv[1], "chained")) {  // coop chained 0|1 (dev): CHAINED live, for A/B tests
+        chained_dev = atoi(argv[2]);
+        control_field_str(r, "state", chained_dev ? "on" : "off");
+        return;
+    }
     if (argc == 4 && !strcmp(argv[1], "objtrace")) {  // coop objtrace <hash> <seconds> (dev): shared object trace
         objtrace_dev.next_ns = 0;
         objtrace_dev.until_ns = plat_now_ns() + (uint64_t)(atof(argv[3]) * 1e9);

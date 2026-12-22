@@ -109,7 +109,7 @@ static int ping_clean_stamps(Cpu *c) {
     if (!in_guest(mgr)) return -1;
     uint64_t arr = LD64(mgr + 0x618);
     int cap = (int)LD32(mgr + 0x610);
-    if (!in_guest(arr) || cap <= 0 || cap > 1024) return 0;
+    if (!in_guest(arr) || cap <= 0 || cap > STAMPS_MAX) return 0;
     int n = 0;
     for (int i = 0; i < cap; i++) {
         uint64_t o = LD64(arr + 8 * (uint64_t)i);
@@ -338,7 +338,7 @@ static void ping_frame(Cpu *c) {
             int tagged = 0;
             uint64_t arr = in_guest(mgr) ? LD64(mgr + 0x618) : 0;
             int cap = in_guest(mgr) ? (int)LD32(mgr + 0x610) : 0;
-            for (int i = 0; in_guest(arr) && i < cap && i < 1024; i++) {
+            for (int i = 0; in_guest(arr) && i < cap && i < STAMPS_MAX; i++) {
                 uint64_t o = LD64(arr + 8 * (uint64_t)i);
                 if (in_guest(o) && in_guest(LD64(o)) && (LD32(o + 0x3c) & 0x10) && (int32_t)LD32(o + 0x1c) == PING_STAMP_NO &&
                     ping_tagged_stamp(o)) {

@@ -500,6 +500,11 @@ static void on_session_request(const void *request) {
     if (lock) pthread_mutex_unlock(&mx);
 }
 
+static bool hosting_now, in_session;
+static char join_rp[40];
+static uint64_t join_seen[8];
+static bool join_ok[8];
+
 static void on_session_failed(const void *failed) {
     bool lock = !in_pump;
     if (lock) pthread_mutex_lock(&mx);
@@ -510,7 +515,13 @@ static void on_session_failed(const void *failed) {
     uint32_t n = 0;
     for (int i = 1; i <= PEERS; i++)
         if (who.type == ID_TYPE_STEAMID && peer_id[i] == who.u.steam_id64) n = (uint32_t)i;
-    SLOG("[coop] steam: session with steam peer #%u failed (end reason %d)\n", n, (int)reason);
+    if (who.type == ID_TYPE_STEAMID && id_plausible(who.u.steam_id64)) {
+        if (ready && msgs_if && api.close) api.close(msgs_if, &who);
+        if (n) peer_said[n] = false;
+        for (int s = 0; s < 8; s++)
+            if (join_seen[s] == who.u.steam_id64) join_ok[s] = false;
+    }
+    SLOG("[coop] steam: session with steam peer #%u failed (end reason %d); closed for reconnect\n", n, (int)reason);
     if (lock) pthread_mutex_unlock(&mx);
 }
 
@@ -525,10 +536,6 @@ static void pump_locked(void) {
 // did not reach the host.) A handshake that needs no callback: the guest's rich presence says "join:<host id>"; the
 // host looks through its friends every 2 s and accepts (AcceptSessionWithUser) the session of a friend who says so.
 // The guest accepts the host's side too. Logs say whether the host saw the request and whether a session was pending.
-static bool hosting_now, in_session;
-static char join_rp[40];
-static uint64_t join_seen[8];
-static bool join_ok[8];
 static void join_handshake_locked(void) {
     static uint64_t next_ns, asked_ns;
     uint64_t t = plat_now_ns();

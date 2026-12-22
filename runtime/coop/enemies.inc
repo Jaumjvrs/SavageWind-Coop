@@ -2512,7 +2512,21 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
             float fx = 2 * (q0 * q2 + q1 * q3), fz = 1 - 2 * (q0 * q0 + q1 * q1);
             float *d = (float *)(uintptr_t)(body + 0x190);
             float hl = sqrtf(d[0] * d[0] + d[2] * d[2]), fl = sqrtf(fx * fx + fz * fz);
-            if (isfinite(hl + fl) && hl > 0.5f && fl > 0.5f) d[0] = fx / fl * hl, d[2] = fz / fl * hl;
+            // (FACEAXES, GitHub #159 play test 2026-12-21: the Dark Beast solid red and flat on the following screen) +0x190
+            // is only the forward axis of the body's rotation: Havok keeps it as three columns, x +0x170, y +0x180,
+            // z +0x190, then the position +0x1a0. With z alone the x axis kept the old facing, and a body the physics
+            // does not rebuild (the beast) stayed sheared (x length 0.69 after a turn, inside out: red) until its next
+            // turn. So all three are written. SAVAGEWIND_COOP_FACEAXES=0: z alone, as before.
+            static int faceaxes_c = -1;
+            if (!(isfinite(hl + fl) && hl > 0.5f && fl > 0.5f)) {
+            } else if (env_on("SAVAGEWIND_COOP_FACEAXES", &faceaxes_c)) {
+                float *ax = (float *)(uintptr_t)(body + 0x170);  // (the 4th float of each column is left alone)
+                ax[0] = 1 - 2 * (q1 * q1 + q2 * q2), ax[1] = 2 * (q0 * q1 + q2 * q3), ax[2] = 2 * (q0 * q2 - q1 * q3);
+                ax[4] = 2 * (q0 * q1 - q2 * q3), ax[5] = 1 - 2 * (q0 * q0 + q2 * q2), ax[6] = 2 * (q1 * q2 + q0 * q3);
+                ax[8] = fx, ax[9] = 2 * (q1 * q2 - q0 * q3), ax[10] = fz;
+            } else {
+                d[0] = fx / fl * hl, d[2] = fz / fl * hl;
+            }
         }
         float x = e->rot[0], y = e->rot[1], z = e->rot[2], w = e->rot[3];  // quaternion -> 3x4 row-major
         float m[12] = {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), e->shown[0],
@@ -2884,12 +2898,13 @@ static bool stuck_oneshot(const char *as) {
     return strstr(as, "Attack") || strstr(as, "HipDrop") || strstr(as, "Turn") || strstr(as, "Throw") ||
            strstr(as, "PullOut") || !strcmp(as, "Catch") || !strcmp(as, "SmallDamage");
 }
+static bool boss_on(const struct Enemy *e);  // (BOSSHOLD, below)
 static void enemy_stuck_start(Cpu *c, struct Enemy *e, uint64_t now) {
     char cur[64];
     e->stuck_as[0] = 0;
     player_as_name(c, e->actor, cur, sizeof cur);
     if (e->last <= 0 || e->animal || stal_body_name(e->name) || stal_head_name(e->name) || strcmp(cur, e->playing) ||
-        !stuck_oneshot(cur) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
+        !(stuck_oneshot(cur) || boss_on(e)) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
         return;
     snprintf(e->stuck_as, sizeof e->stuck_as, "%.31s", cur);
     e->stuck_ns = now, e->stuck_step = 0;
@@ -3225,7 +3240,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     if (now - e->tgt_as_ns > THREAT_AS_NS) {  // (threat: which enemies we run are fighting, for the group spread)
         char as[64];
         player_as_name(c, e->actor, as, sizeof as);
-        if (battle_as(as)) e->tgt_battle_ns = now;
+        if (battle_as(as) || boss_on(e)) e->tgt_battle_ns = now;  // (BOSSHOLD: a boss is always fighting)
         e->tgt_as_ns = now;
         // (LOSTAIM, split play-test 2026-12-05: the camp's last Bokoblin, steered at the partner's avatar, played
         // only Turn - the "?" on both screens - for half a minute and attacked nobody; the game's enemy AI does not
@@ -3622,6 +3637,21 @@ static bool enemy_event_on(void) {
     static int c = -1;
     return env_on("SAVAGEWIND_COOP_ENEMYEVENT", &c);
 }
+// (BOSSHOLD, GitHub #159 "Ganon sometimes froze") A castle boss / Blight changed hands all through the fight: its
+// moves between attacks (Wait, Walk, Power, Down_*) are no battle AS, so the calm distance rule gave it to whoever was
+// 6 m nearer. A calm take-over wakes nothing, and the new side's AI, frozen in an old action, stood in Wait (the report's
+// log: 14 to 58 s after such a hand-over). A boss fight has one runner: the game that has it keeps it while its player is
+// in the fight; the target rule turns the boss to the other player. SAVAGEWIND_COOP_BOSSHOLD=0: off.
+static bool boss_name(const char *n) {
+    return !strcmp(n, "Enemy_Ganon") || !strcmp(n, "Enemy_GanonBeast") || !strncmp(n, "Enemy_SiteBoss_", 15);
+}
+static bool boss_on(const struct Enemy *e) {
+    static int c = -1;
+    return boss_name(e->name) && env_on("SAVAGEWIND_COOP_BOSSHOLD", &c);
+}
+static bool boss_hold(const struct Enemy *e, float runner_dist) {
+    return boss_on(e) && e->last > 0 && runner_dist < (!strcmp(e->name, "Enemy_GanonBeast") ? 700.0f : 100.0f);
+}
 static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int best = -1, cur = e->guest_runs ? e->owner_pid : e->cand_pid;
     float bd = 1e30f, cd = 1e30f;
@@ -3654,7 +3684,7 @@ static int enemy_pick_guest(struct Enemy *e, uint32_t worlds, uint64_t now) {
     int want = cur;
     bool cur_ok = cur > 0 && cd < 1e29f;
     bool fighting = e->guest_runs && e->fight_ns && now - e->fight_ns < FIGHT_NS && cd < OWNER_FAR;
-    bool locked = e->guest_runs && guardlock_active(e);
+    bool locked = e->guest_runs && (guardlock_active(e) || boss_hold(e, cd));
     if (!cur_ok) want = best;
     else if (best != cur && cur_busy) want = best;  // (ENEMYEVENT: a free guest takes a busy one's enemy)
     else if (best != cur && !fighting && !locked && now - e->cand_ns > OWNER_HOLD_NS && bd + OWNER_MARGIN < cd) want = best;
@@ -3809,6 +3839,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         // SAVAGEWIND_COOP_GUARDLOCK=0: off.
         if (!stal_lock && guardlock_active(e))
             stal_lock = true;
+        if (!stal_lock && boss_hold(e, e->guest_runs ? dg : dh)) stal_lock = true;  // (BOSSHOLD)
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         // (NOTICE) the following side's copy noticed its Link while the running side's is not fighting: theirs now.
         // (want set: no distance / fight rule moves it back this frame; then BATTLE_HOLD keeps it while it fights)

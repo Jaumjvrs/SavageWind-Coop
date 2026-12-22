@@ -101,27 +101,73 @@ static void castle_missed(const char *flow, const char *entry, const char *why) 
     castle_owed.at = plat_now_ns(), castle_owed.tries = 0;
     LOG("[coop] castle: the other player ran %s while we could not (%s): we start it when we are back\n", entry, why);
 }
+// (CASTLELOST) We start the partner's boss death here now. "Started" only means the game took the request: right after a
+// reload its own scene (Demo140_0, then BossRoom0) ran instead and the death never came (test_castle DIE=1). So it stays
+// owed until our own flags show that step done (castle_catch_up), and is started again when no event runs.
+static void castle_starting(const char *flow, const char *entry) {
+    if (!castle_on() || strcmp(flow, "HyruleCastle") || (strcmp(entry, "GanonDead") && strcmp(entry, "BeastGanonDead"))) return;
+    snprintf(castle_owed.entry, sizeof castle_owed.entry, "%s", entry);
+    castle_owed.at = plat_now_ns(), castle_owed.tries = 0;
+}
+#define CASTLE_TRIES 20
 static void castle_catch_up(Cpu *c, uint64_t now) {
     if (!castle_owed.entry[0] || now - castle_owed.at < 3000000000ull) return;
     // done by our own game meanwhile? (GanonDead sets up the Dark Beast; BeastGanonDead ends Ganon)
     bool ganon = !strcmp(castle_owed.entry, "GanonDead");
     if ((ganon && (gdt_get_bool("IsPlayed_Demo145_0") > 0 || gdt_get_bool("LastBossGanonBeastGenerateFlag") > 0)) ||
         (!ganon && gdt_get_bool("IsGanonLiving") == 0)) {
-        LOG("[coop] castle: %s happened here by itself\n", castle_owed.entry);
+        LOG("[coop] castle: %s is done here\n", castle_owed.entry);
         castle_owed.entry[0] = 0;
         return;
     }
     uint64_t mgr = g_site.event_mgr ? LD64(g_site.event_mgr) : 0, ev = in_guest(mgr) ? LD64(mgr + 0x1d2b8) : 0;
     if (in_guest(ev)) return;  // (an event runs: the death scene, the reload's arrival scene...)
+    if (castle_owed.tries && !castle_zone((const float *)(uintptr_t)(player_info_ptr() + 0x88))) return;  // (left the castle)
     castle_owed.at = now;      // (next try in 3 s)
     uint64_t pa = LD64(player_info_ptr() + 0x60);
     bool ok = event_start(c, pa, "HyruleCastle", castle_owed.entry);
     LOG("[coop] castle: catching up on the other player's %s: %s\n", castle_owed.entry, ok ? "started" : "refused");
-    if (ok || ++castle_owed.tries >= 5) castle_owed.entry[0] = 0;
+    if (++castle_owed.tries >= CASTLE_TRIES) castle_owed.entry[0] = 0;  // (ok: checked again after it, see castle_starting)
 }
 // Logs the castle's progress flags when they change (the test reads these lines).
+// (BLIGHTSKIP, GitHub #159) With Shared progression a Blight the partner already beat is skipped; without it, it is not.
+// BossRoom0 re-fights every Blight whose Die_PGanon<X> is not set in this save, so a player whose partner freed that beast
+// fought it while the partner went on to Ganon. Shared progression already gives us the partner's freed beasts
+// (Clear_Remains<X>) but not the Blight's death. The flow passes a Blight when its castle scene was played and it is dead
+// in the castle: with Shared progression both are set for a freed beast whose Blight we never killed. Only once BossRoom0
+// runs (its first scene plays before it looks): set earlier, the Sanctum's trigger never started BossRoom0 at all
+// (test_castle BLIGHT=1: nothing for 6 min). A close partner still gets them, as after a real re-fight (IsHyruleCastle* and
+// Demo141_* are shared named flags; the applied[] mark, 30 s, runs out during the scenes).
+// Die_PGanon<X> itself is left alone. A re-fight that has begun (its scene played) goes on. SAVAGEWIND_COOP_BLIGHTSKIP=0: off.
+static void applied_add(const char *flag) {  // (as a flag from the partner: not sent back)
+    applied[applied_next].crc = crc_of(flag), applied[applied_next].at_ns = plat_now_ns();
+    applied_next = (applied_next + 1) % 64;
+}
+static void castle_blight_skip(Cpu *c) {
+    static int on = -1;
+    if (!env_on("SAVAGEWIND_COOP_BLIGHTSKIP", &on) || !shared_prog_on() || reload_guard()) return;
+    uint64_t mgr = g_site.event_mgr ? LD64(g_site.event_mgr) : 0, ev = in_guest(mgr) ? LD64(mgr + 0x1d2b8) : 0;
+    char flow[48], entry[48];
+    if (!in_guest(ev) || !text_at(LD64(ev + 0x68), flow, sizeof flow) || !text_at(LD64(ev + 0xc0), entry, sizeof entry) ||
+        strcmp(flow, "HyruleCastle") || strcmp(entry, "BossRoom0"))
+        return;
+    static const char *const nm[4] = {"Wind", "Fire", "Electric", "Water"};  // (Demo141_0..3)
+    for (int i = 0; i < 4; i++) {
+        char clear[40], die[40], scene[40], dead[48];
+        snprintf(clear, sizeof clear, "Clear_Remains%s", nm[i]);
+        snprintf(die, sizeof die, "Die_PGanon%s", nm[i]);
+        snprintf(scene, sizeof scene, "IsPlayed_Demo141_%d", i);
+        snprintf(dead, sizeof dead, "IsHyruleCastlePGanon%sDead", nm[i]);
+        if (gdt_get_bool(clear) != 1 || gdt_get_bool(die) != 0 || gdt_get_bool(scene) != 0) continue;
+        applied_add(dead), applied_add(scene);
+        bool ok = gdt_set_bool(c, dead, true) && gdt_set_bool(c, scene, true);
+        LOG("[coop] castle: %sblight: the beast was freed by the other player (Shared progression): no re-fight here (%s)\n",
+            nm[i], ok ? "ok" : "failed");
+    }
+}
 static void castle_frame(Cpu *c) {
     if (!castle_on()) return;
+    castle_blight_skip(c);
     if (local_in_world()) castle_catch_up(c, plat_now_ns());
     static uint64_t next;
     uint64_t now = plat_now_ns();

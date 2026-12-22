@@ -37,6 +37,13 @@ bool coop_split_event(SDL_Window *window, const SDL_Event *event);
 void coop_split_reboot(SDL_Window *window);
 void coop_split_shutdown(void);
 
+#ifdef __APPLE__
+// (MACFULL, runtime/ui/coop_mac.mm) split screen over the whole display, menu bar and Dock hidden
+bool coop_mac_full_on(void);
+int coop_mac_notch(void);
+void coop_mac_bars_hide(bool on, bool strip);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

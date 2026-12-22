@@ -139,7 +139,7 @@ static int mapicon_clean_live(Cpu *c) {
     if (!in_guest(mgr)) return -1;
     uint64_t arr = LD64(mgr + 0x618);
     int cap = (int)LD32(mgr + 0x610);
-    if (!in_guest(arr) || cap <= 0 || cap > 1024) return 0;
+    if (!in_guest(arr) || cap <= 0 || cap > STAMPS_MAX) return 0;
     int n = 0;
     for (int i = 0; i < cap; i++) {
         uint64_t o = LD64(arr + 8 * (uint64_t)i);
@@ -215,7 +215,7 @@ static int mapicon_sweep(Cpu *c) {
     if (!in_guest(mgr)) return 0;
     uint64_t arr = LD64(mgr + 0x618);
     int cap = (int)LD32(mgr + (mapclean_on() ? 0x610 : 0x614));
-    if (!in_guest(arr) || cap <= 0 || cap > 1024) return 0;
+    if (!in_guest(arr) || cap <= 0 || cap > STAMPS_MAX) return 0;
     if (!mapicon_mem) mapicon_mem = (uint64_t)(uintptr_t)hle_alloc(0x20);
     bool keep[MAPICON_SLOTS];
     for (int s = 0; s < MAPICON_SLOTS; s++) keep[s] = star_still_ours(&stars[s]), stars[s].extra_n = 0;

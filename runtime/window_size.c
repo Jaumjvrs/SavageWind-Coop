@@ -363,6 +363,13 @@ static bool split_rect(SDL_Rect *r) {
     SDL_Rect u;
     SDL_DisplayID d = SDL_GetPrimaryDisplay();
     if (!d || !SDL_GetDisplayUsableBounds(d, &u)) return false;
+#ifdef __APPLE__
+    SDL_Rect full;  // (MACFULL: the whole display below the camera notch; the bars hide, winsize_apply)
+    if (coop_mac_full_on() && SDL_GetDisplayBounds(d, &full)) {
+        int notch = coop_mac_notch();
+        u = full, u.y += notch, u.h -= notch;
+    }
+#endif
     *r = u;
     if (!strcmp(s, "top")) r->h = u.h / 2;
     else if (!strcmp(s, "bottom")) r->y = u.y + u.h / 2, r->h = u.h - u.h / 2;
@@ -435,6 +442,9 @@ void winsize_apply(void *win) {
         if (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(w, false);
         if (SDL_GetWindowFlags(w) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(w);
         SDL_SetWindowBordered(w, false);
+#ifdef __APPLE__
+        if (coop_mac_full_on()) coop_mac_bars_hide(true, coop_split_host_half() != NULL);  // (before the move: no bar in the way)
+#endif
         SDL_SetWindowSize(w, sr.w, sr.h);
         SDL_SetWindowPosition(w, sr.x, sr.y);
         SDL_SyncWindow(w);
