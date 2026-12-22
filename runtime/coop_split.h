@@ -42,6 +42,7 @@ void coop_split_shutdown(void);
 bool coop_mac_full_on(void);
 int coop_mac_notch(void);
 void coop_mac_bars_hide(bool on, bool strip);
+void coop_mac_window_flat(void *nswindow, bool flat);  // no window shadow
 #endif
 
 #ifdef __cplusplus

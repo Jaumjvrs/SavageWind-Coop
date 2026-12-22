@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.7.1 in one line:** the Hyrule Castle and Ganon fights in step, shared mine carts, and the partner's map arrow, Teleport
-to partner and the split-screen minimap working again. **Everyone in the room needs 0.7.1** (protocol 129) and Savage
-Wind 0.7.2-beta.1. (0.7.0: Savage Wind 0.7.2 support.)
+**0.7.2 in one line:** stuck saves recover, balls in moving shrine sockets stay still, no leftover picture of a partner who
+teleported away. **Everyone in the room needs 0.7.2 or 0.7.1** (protocol 129; best all 0.7.2) and Savage Wind
+0.7.2-beta.1. (0.7.1: the Hyrule Castle and Ganon fights in step, shared mine carts, the partner's map arrow back.)
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.7.x needs Savage Wind 0.
 0.7.1-beta.1; 0.5.8.2 and older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op.
 The co-op files contain no game files: each player's co-op files are built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version: **0.7.1** needs Savage
-   Wind 0.7.2-beta.1 and plays only with 0.7.1).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version: **0.7.2** needs Savage
+   Wind 0.7.2-beta.1 and plays with 0.7.2 and 0.7.1).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -264,7 +264,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (0.7.1: **129**; 0.6.9 to 0.7.0: 128; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
+Every player in a room needs the same co-op protocol (0.7.1 and 0.7.2: **129**; 0.6.9 to 0.7.0: 128; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
 
 ## Problems
 

@@ -321,7 +321,7 @@ static void reset_env(const char *area, bool is_host, const float me_pos[3], con
     rb_mem = 0;
     memset(fake_actors, 0, sizeof fake_actors);
     fake_actor_n = 0;
-    obj_n = 0; obj_area = 0; brk_n = 0; fbw_n = 0; fb_set_n = 0; fb_head = 0;
+    obj_n = 0; obj_area = 0; brk_n = 0; fbw_n = 0; sock_n = 0; fb_set_n = 0; fb_head = 0;
     brk_pend_n = 0; brk_pend_over = 0; fb_together = false;
     fake_despawn_now_calls = 0; fake_despawn_now_last = 0;
     fake_natural_del_calls = 0; fake_natural_del_last = 0;
@@ -783,6 +783,107 @@ static void test_farbrk_apart_lod_defer_and_natural_delete(void) {
     puts("PASS: test_farbrk_apart_lod_defer_and_natural_delete");
 }
 
+static void test_moving_socket_seating_dungeon061(void) {
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    float me[3] = {-15, 7, 15}, partner[3] = {-17, 7, 15};
+    reset_env("CDungeon/Dungeon061", true, me, partner);  // Host observing Guest's ball
+
+    // Local AncientBallSwitch2 moving on RailLift at +2.0 m/s along X
+    float s_pos[3] = {0.0f, 10.0f, 0.0f};
+    struct FakeActor *sock = make_actor("AncientBallSwitch2", 555001u, s_pos, false, 0, false, 0);
+    float b_pos[3] = {0.0f, 10.5f, 0.0f};
+    struct FakeActor *ball = make_actor("AncientBall", 2220482022u, b_pos, true, 0, false, 0);
+
+    // Guest owns the ball, sitting in Guest's RailLift socket which lags Host's by 0.35 m
+    fake_have_ro = true;
+    memset(&fake_ro, 0, sizeof fake_ro);
+    fake_ro.hash = 2220482022u; fake_ro.gen = 3; fake_ro.flags = COOP_OBJ_OWNED; fake_ro.pid = 2;
+    fake_ro.rot[3] = 1.0f;
+    fake_ro.vel[0] = 2.0f;
+    fake_ro_age = 0.04;
+
+    // Advance in 100 ms steps while both RailLift and remote ball move at +2.0 m/s (with 0.35 m phase offset)
+    for (int step = 0; step < 7; step++) {
+        s_pos[0] += 0.2f;
+        move_actor_pos(sock, s_pos);
+        fake_ro.pos[0] = s_pos[0] - 0.35f;
+        fake_ro.pos[1] = s_pos[1] + 0.3f;
+        fake_ro.pos[2] = s_pos[2];
+        tick(&c, 100000000ull);
+    }
+    assert(obj_n == 1 && sock_n == 1);
+    assert(objs[0].owner == 2 && objs[0].sock_actor == sock->actor);
+    // Seated directly centered over LOCAL socket X/Z (not remote's -0.35 m offset into stone slab!)
+    assert(fabsf(fake_rb_last_pos[0] - s_pos[0]) < 0.02f);
+    assert(fabsf(fake_rb_last_pos[1] - (s_pos[1] + 0.7f)) < 0.02f);
+
+    // While continuing to ride on the moving RailLift, NO more rb_set_transform calls!
+    int calls_after_seat = fake_rb_set_transform_calls;
+    for (int step = 0; step < 5; step++) {
+        s_pos[0] += 0.2f;
+        move_actor_pos(sock, s_pos);
+        float local_b[3] = {s_pos[0], s_pos[1] + 0.3f, s_pos[2]};
+        move_actor_pos(ball, local_b);
+        fake_ro.pos[0] = s_pos[0] - 0.35f;
+        tick(&c, 100000000ull);
+    }
+    assert(objs[0].sock_actor == sock->actor);
+    assert(fake_rb_set_transform_calls == calls_after_seat);
+
+    // Remote player knocks/moves the ball 4 m away -> un-seats immediately and resumes following
+    fake_ro.pos[0] = s_pos[0] + 4.0f;
+    tick(&c, 50000000ull);
+    assert(objs[0].sock_actor == 0 && objs[0].owner == 2);
+    assert(fake_rb_set_transform_calls > calls_after_seat);
+    puts("PASS: test_moving_socket_seating_dungeon061");
+}
+
+static void test_hostauth_floating_chest_no_pingpong_and_guest_can_interact(void) {
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    float me[3] = {15, 7, 15}, partner[3] = {-15, 7, 15};
+    reset_env("CDungeon/Dungeon061", false, me, partner);  // Guest in shrine, far from chest
+
+    float p0[3] = {-13.0f, 4.1f, 2.1f};
+    struct FakeActor *chest = make_actor("TBox_Dungeon_Wood", 3647020470u, p0, true, 0, false, 0);
+    tick(&c, 100000000ull);  // discover
+    tick(&c, 3500000000ull);  // settled
+
+    // 1) Unowned chest drifts 0.35 m in shrine water on Guest -> HOSTAUTH blocks passive Guest claim!
+    float p_drift[3] = {-12.65f, 4.1f, 2.1f};
+    move_actor_pos(chest, p_drift);
+    tick(&c, 100000000ull);
+    assert(objs[0].owner == 0);
+
+    // 2) Host claims chest and sends slowly drifting water pose; Guest's copy drifts 0.7 m off o->put ->
+    //    HOSTAUTH blocks passive have_put steal from 20 m away!
+    fake_have_ro = true;
+    memset(&fake_ro, 0, sizeof fake_ro);
+    fake_ro.hash = 3647020470u; fake_ro.gen = 1; fake_ro.flags = COOP_OBJ_OWNED; fake_ro.pid = 0;
+    memcpy(fake_ro.pos, p0, 12); fake_ro.rot[3] = 1.0f;
+    fake_ro.vel[0] = 0.25f;
+    fake_ro_age = 0.04;
+    tick(&c, 100000000ull);  // adopt owner=2
+    assert(objs[0].owner == 2);
+    tick(&c, 1600000000ull);  // calm expired, driven with have_put
+    float p_off[3] = {objs[0].put[0] + 0.75f, objs[0].put[1], objs[0].put[2]};
+    move_actor_pos(chest, p_off);
+    tick(&c, 100000000ull);
+    assert(objs[0].owner == 2);  // NOT stolen!
+
+    // 3) After > 1 s of continuous water drift, shrine RIVERFLOAT holds Guest's copy cleanly.
+    tick(&c, 1200000000ull);
+    assert(objs[0].owner == 2 && objs[0].river_held);
+
+    // 4) Guest swims right up to the chest (< 2.5 m, > 1 m closer than Host) -> Guest CAN take over!
+    memcpy((void *)(uintptr_t)(fake_pinfo + 0x88), p0, 12);
+    move_actor_pos(chest, p0);
+    tick(&c, 100000000ull);
+    assert(objs[0].owner == 1 && !objs[0].river_held);
+    puts("PASS: test_hostauth_floating_chest_no_pingpong_and_guest_can_interact");
+}
+
 // (CHAINED, GitHub PR #158) a board on chains is steered by velocity, never set in place; a loose spike ball still is.
 static void test_shrine_chained_steered_by_velocity(void) {
     assert(obj_is_chained("DgnObj_BoardIron_E", 1u) && obj_is_chained("DgnObj_HangedLamp_A", 2u));
@@ -867,6 +968,8 @@ int main(void) {
     test_shrine_hazard_stale_pit_pose_rejected();
     test_socket_drop_and_recent_motion_no_pingpong();
     test_creeping_barrel_claimed_from_afar("CDungeon/Dungeon005");
+    test_moving_socket_seating_dungeon061();
+    test_hostauth_floating_chest_no_pingpong_and_guest_can_interact();
     test_shrine_chained_steered_by_velocity();
     test_magnesis_takes_over();
     puts("ALL OBJECTS TESTS PASSED");

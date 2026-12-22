@@ -1,5 +1,26 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.2 (2026-12-22)
+
+For Savage Wind 0.7.2-beta.1 (the co-op's own number is the same by chance). The co-op protocol stays 129: 0.7.2 plays with
+0.7.1, but these fixes work best when everyone updates.
+
+#### Fixed
+- **Saves that stop working (#126, reported by hj496126528-code; PR #168 by Jesswjj, with follow-ups)**: when the game's saving gets stuck, the co-op
+  notices after about 25 seconds and frees it, so saving works again. Shared progress that arrives while the game is
+  saving now waits for the save to end and is then written, instead of going in halfway through. Tested with a stuck save
+  made by hand: what causes it for players is not known yet, so please keep reporting it.
+- **Ball sockets on moving platforms in shrines (PR #169 by Jesswjj, with follow-ups)**: a ball lying in its socket stays
+  still on the other player's screen instead of shaking up and down.
+- **Shrine objects (PR #169)**: the host decides more clearly who moves a shared object, burning covers are passed on
+  (this part was not tried in a game yet), and seesaws now move by themselves in each player's game.
+- **Your partner's old picture stayed behind** when they teleported far away while standing in your view.
+- **Mac split screen (#132, reported by emiyl)**: no strip of wallpaper beside the camera notch, and no shadow between the
+  two halves. Tested on a Mac without a notch, not on one with it yet.
+
+#### Known
+- PRs #153 and #166 are not included.
+
 ## 0.7.1 (2026-12-22)
 
 For Savage Wind 0.7.2-beta.1. **The co-op protocol is now 129: everyone in the room needs 0.7.1** (it does not connect to

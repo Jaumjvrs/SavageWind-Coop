@@ -81,7 +81,7 @@
 
 The full player guide, with hosting help and fixes for common problems, is **[COOP-HOWTO.md](Co-op/COOP-HOWTO.md)**.
 On **Linux x86-64** (experimental), see **[docs/coop-linux.md](docs/coop-linux.md)**. On a **Mac with Apple Silicon**
-(experimental, not played on a real Mac yet), see **[docs/coop-macos.md](docs/coop-macos.md)**.
+(experimental, tried by a few players), see **[docs/coop-macos.md](docs/coop-macos.md)**.
 
 ### Hosting online
 
@@ -203,7 +203,7 @@ Code contributed through pull requests (thank you!):
   save and shrine fixes, Game Over reload guard, duplicate Korok seed fix, unstable connections (PRs #139-#142, #155,
   #156, #165).
 - [@Jesswjj](https://github.com/Jesswjj): carried orbs, ice, snow and skeleton heads, Live world in menus, safer voice
-  and spawning, chained shrine objects (PRs #158, #161-#164).
+  and spawning, chained shrine objects, stuck saves, moving ball sockets (PRs #158, #161-#164, #168, #169).
 
 Built on [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) by Revivedx and contributors. MIT license (see
 [LICENSE](LICENSE)). *The Legend of Zelda: Breath of the Wild* is © Nintendo. This project is not affiliated with or

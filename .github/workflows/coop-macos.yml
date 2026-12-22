@@ -22,6 +22,8 @@ jobs:
       - run: for m in "" guest sim events; do ./test_coop_net $m || exit 1; done
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian && ./test_coop_guardian
       - run: for t in test_coop_downed test_coop_downed_die; do clang -O1 -Wall -Wno-unused-function -Iruntime tests/$t.c -o $t && ./$t || exit 1; done
+      - name: The black strip over the camera notch stays at the top
+        run: clang++ -fobjc-arc -framework AppKit tests/test_coop_mac_strip.mm runtime/ui/coop_mac.mm -o test_coop_mac_strip && SAVAGEWIND_COOP_NOTCH=32 ./test_coop_mac_strip
 
   scripts:
     runs-on: macos-15

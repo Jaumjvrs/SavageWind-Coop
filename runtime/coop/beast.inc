@@ -33,6 +33,36 @@ static bool event_running(void) {
     return in_guest(mgr) && in_guest(LD64(mgr + 0x1d2b8));
 }
 
+// (GDTQ, 2026-12-22, on GitHub PR #168 by Jesswjj, #126) A game flag the co-op writes while the game saves waits here
+// and is written once the save is done (gdtq_frame). Dropping it lost things for good: many callers write once (a tower,
+// the flags given back after a reload, "carrying is forbidden" taken off again). Until then gdt_get_bool / gdt_get_s32
+// answer with the waiting value, so nobody writes or counts twice. Same flag again: the newer value replaces it. Full, or
+// a save longer than coop_save_busy's 15 s: written at once, as before.
+#define GDTQ_MAX 256
+static struct GdtQ { char name[96]; int32_t val; bool s32; } gdtq[GDTQ_MAX];
+static int gdtq_n;
+static bool coop_save_busy(void);  // (hostsave.inc)
+static struct GdtQ *gdtq_find(const char *name, bool s32) {
+    for (int i = 0; i < gdtq_n; i++)
+        if (gdtq[i].s32 == s32 && !strcmp(gdtq[i].name, name)) return &gdtq[i];
+    return NULL;
+}
+static bool gdtq_put(const char *name, bool s32, int32_t val) {  // false: write it now
+    struct GdtQ *q = gdtq_find(name, s32);
+    if (!coop_save_busy()) {
+        if (q) *q = gdtq[--gdtq_n];  // (the direct write is the newer one)
+        return false;
+    }
+    if (!q) {
+        if (gdtq_n >= GDTQ_MAX || strlen(name) >= sizeof gdtq[0].name) return false;
+        q = &gdtq[gdtq_n++];
+        q->s32 = s32;
+        snprintf(q->name, sizeof q->name, "%s", name);
+    }
+    q->val = val;
+    return true;
+}
+
 // A bool flag's value by name (-1: no such flag). Same store as world_flags: mgr+0xc00, bools count +0x08, ptrs +0x10.
 static int gdt_get_bool(const char *name) {
     uint64_t mgr = LD64(A_GDT_MGR), tp = in_guest(mgr) ? LD64(mgr + 0xc00) : 0;
@@ -41,7 +71,10 @@ static int gdt_get_bool(const char *name) {
     uint64_t ptrs = LD64(tp + 0x10);
     for (uint32_t i = 0; i < count && i < FLAG_MAX && in_guest(ptrs); i++) {
         uint64_t f = LD64(ptrs + 8ull * i);
-        if (in_guest(f) && LD32(f + 0xc) == crc) return LD8(f + 0xb) & 1;
+        if (in_guest(f) && LD32(f + 0xc) == crc) {
+            const struct GdtQ *q = gdtq_n ? gdtq_find(name, false) : NULL;
+            return q ? q->val : LD8(f + 0xb) & 1;
+        }
     }
     return -1;
 }
@@ -62,12 +95,15 @@ static uint64_t gdt_s32_obj(const char *name) {
 static bool gdt_get_s32(const char *name, int32_t *out) {
     uint64_t f = gdt_s32_obj(name);
     if (!f) return false;
-    *out = (int32_t)LD32(f + GDT_S32_VALUE);
+    const struct GdtQ *q = gdtq_n ? gdtq_find(name, true) : NULL;
+    *out = q ? q->val : (int32_t)LD32(f + GDT_S32_VALUE);
     return true;
 }
 // GameDataMgr setS32 internal helper (0x7000d3b46c, the s32 twin of A_GDT_SET_BOOL_EX: same arguments).
 #define A_GDT_SET_S32_EX 0x7000d3b46cull
 static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
+    // (the wallet and the hearts change by themselves meanwhile: a waiting value would be old, so they are written at once)
+    if (strcmp(name, "CurrentRupee") && strcmp(name, "CurrentHart") && gdt_s32_obj(name) && gdtq_put(name, true, val)) return true;
     uint64_t mgr = LD64(A_GDT_MGR), s = world_safestring(name);
     if (!in_guest(mgr) || !s) return false;
     Cpu saved = *c;
@@ -80,6 +116,18 @@ static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
     bool ok = (c->x[0] & 1) != 0;
     *c = saved;
     return ok;
+}
+
+// Every co-op frame: the waiting writes, once the game has finished saving (coop.c, before the other flag work).
+static void gdtq_frame(Cpu *c) {
+    if (!gdtq_n || coop_save_busy()) return;
+    int n = gdtq_n, ok = 0;
+    static struct GdtQ now_q[GDTQ_MAX];
+    memcpy(now_q, gdtq, (size_t)n * sizeof *gdtq);
+    gdtq_n = 0;
+    for (int i = 0; i < n; i++)
+        ok += now_q[i].s32 ? gdt_set_s32(c, now_q[i].name, now_q[i].val) : gdt_set_bool(c, now_q[i].name, now_q[i].val != 0);
+    LOG("[coop] gdtq: the game's save is done: %d of %d waiting flags written (first %s)\n", ok, n, now_q[0].name);
 }
 
 // (PLATEAUKING, 2026-12-10, GitHub #82 / #107) The old man's next scenes wait for Dungeon_Clear_1 and Dungeon_Clear_4

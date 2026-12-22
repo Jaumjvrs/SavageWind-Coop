@@ -448,6 +448,10 @@ void winsize_apply(void *win) {
         SDL_SetWindowSize(w, sr.w, sr.h);
         SDL_SetWindowPosition(w, sr.x, sr.y);
         SDL_SyncWindow(w);
+#ifdef __APPLE__
+        if (coop_mac_full_on())  // (no shadow on the other player's half)
+            coop_mac_window_flat(SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL), true);
+#endif
         LOG("[window] split screen: %dx%d at %d,%d\n", sr.w, sr.h, sr.x, sr.y);
         pthread_mutex_lock(&g_m);
         g_virtual = (WinSize){0, 0};

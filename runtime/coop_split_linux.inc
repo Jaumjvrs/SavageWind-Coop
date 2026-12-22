@@ -481,6 +481,10 @@ void restore_window(SDL_Window *window) {
         coop_mac_bars_hide(false, false);  // (MACFULL)
 #endif
         SDL_SetWindowBordered(window, true);
+#ifdef __APPLE__
+        coop_mac_window_flat(
+            SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr), false);
+#endif
         if (g_host_saved[2]) {
             SDL_SetWindowSize(window, g_host_saved[2], g_host_saved[3]);
             SDL_SetWindowPosition(window, g_host_saved[0], g_host_saved[1]);

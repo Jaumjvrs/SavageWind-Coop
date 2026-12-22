@@ -330,6 +330,7 @@ static bool fruitzone_on(void) { return false; }
 static bool fardeath_on(void) { return false; }
 static void fardead_add(uint32_t h) { (void)h; }
 static bool coop_save_busy(void) { return false; }
+static bool gdtq_put(const char *n, bool s, int32_t v) { (void)n, (void)s, (void)v; return false; }
 static bool event_running(void) { return fake_in_event; }
 static bool beast_appear_from_partner(const char *f, uint32_t a) { (void)f, (void)a; return false; }
 static bool event_start(Cpu *c, uint64_t a, const char *f, const char *e) { (void)c, (void)a, (void)f, (void)e; return false; }

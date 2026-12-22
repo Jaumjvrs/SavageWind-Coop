@@ -796,6 +796,7 @@ void rt_coop_game_frame(void) {
         lightning_frame(gc);
         evcalm_frame();  // (after publish_local: our Link's AS of this frame; before the avatars)
         evanim_frame();  // (coop/evcalm.inc: avatars keep animating while an event runs here)
+        jumpwake_frame(gc);  // (coop/evcalm.inc: a partner's model left behind out of view)
         evanim_dev_frame(gc);
         horse_publish(gc);  // (the horse we ride, sent with the state packet)
         avatar_frame(gc);
@@ -868,6 +869,7 @@ void rt_coop_game_frame(void) {
         world_frame(gc);
         arrow_fly_frame(gc);  // (protocol 74) partner's flying arrows (after world_frame: same-frame spawn)
         revive_frame(gc, plat_now_ns());
+        gdtq_frame(gc);  // (GDTQ, beast.inc: game flags that waited for a save)
         sk_frame(gc);  // (SESSIONKILLS, gate.inc: enemy kills after a reload / for a late joiner)
         tpbuddy_frame(gc);
         leave_watch();

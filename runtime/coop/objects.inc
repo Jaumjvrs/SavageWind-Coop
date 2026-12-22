@@ -166,6 +166,14 @@ static struct Obj {
     bool life_tried, hit;
     uint64_t drop_settle_ns;  // socket-ball +0.4 m drop: keep o->rest updated until it lands
     bool drop_settled;        // matched after our own +0.4 m socket drop (tolerate small landing offset from ro.pos)
+    // Moving / stationary AncientBallSwitch* socket seating (2026-12-22, Dungeon061 Shoda Sah):
+    // when a followed socket ball rides inside a moving RailLift socket, world-space rb_set_transform every frame
+    // jams it into the stone slab because the two RailLifts differ by 0.2-0.4 m. Seat it once in our local socket
+    // and let local physics carry it cleanly until the owner lifts/knocks it out.
+    float sock_dy;            // the seated ball's height over that actor (it is the socket's light, 3.2 m under the ball)
+    uint64_t sock_actor;      // local AncientBallSwitch* actor this followed ball is seated in (0: none)
+    uint64_t sock_cand_ns;    // since when ro.pos/ro.vel matched a local socket (0: not matching)
+    uint64_t sock_left_ns;    // since when ro.pos drifted away from sock_actor (grace before un-seating)
     // Stasis (2026-11-14, protocol 43; runes.inc)
     bool stasis;            // our Stasis holds it (we own it and send COOP_OBJ_STASIS)
     bool frozen_there;      // the other player's Stasis holds it: our copy is fixed at their pose
@@ -182,6 +190,14 @@ static int ice_block_near(const float p[3], float r);  // (runes.inc, ICECHEST) 
 static bool icechest_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_ICECHEST", &on);
+}
+// (2026-12-22, HOSTAUTH) Host-authoritative default ownership with active-interaction lease:
+// Passive physics drift (water currents, moving platforms, Havok contact jitter) never lets a non-interacting
+// follower steal ownership; explicit interactions (Carry, Magnesis, Stasis, Tilt, close push, or remote bomb/arrow
+// on a resting object) still claim immediately for any player. SAVAGEWIND_COOP_HOSTAUTH=0: off.
+static bool hostauth_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_HOSTAUTH", &on);
 }
 #define ICECHEST_HOLD_NS 8000000000ull  // a chest stays "at the ice" this long after the last block was near
 #define ICECHEST_R 3.5f
@@ -278,6 +294,12 @@ static bool cratefix_on(void) {
 }
 static bool obj_is_crate(const char *n) {
     return !strncmp(n, "Kibako", 6) || !strncmp(n, "DgnObj_KibakoDungeon", 20) || !strncmp(n, "Obj_BreakBox", 12);
+}
+// (SEESAWLOCAL, PR #169) A seesaw swings by each game's own physics and is only shared while Stasis holds it.
+// SAVAGEWIND_COOP_SEESAWLOCAL=0: shared like any hinged object, as before.
+static bool obj_is_seesaw(const char *n) {
+    static int on = -1;
+    return strstr(n, "Seesaw") != NULL && env_on("SAVAGEWIND_COOP_SEESAWLOCAL", &on);
 }
 // The rigid body wrapper currently held by our local Magnesis rune, or 0. (2026-12-21, dumped during a real grab in
 // Dungeon058: manager +0x318 is a component of the held actor, not its body, so the takeover below never ran for any
@@ -378,9 +400,82 @@ static uint64_t stasis_target(Cpu *c);   // (runes.inc: the actor our Stasis hol
 static bool stasis_fake_holds(uint32_t hash, uint64_t now);  // (runes.inc: `coop stasisfake`)
 static bool stasis_on(void);
 static void stasis_fx(Cpu *c, uint64_t actor, bool start);
-static bool obj_or_brk_name(const char *n) { return obj_name(n) || (brk_on() && brk_only_name(n)); }
+#define SOCK_MAX 16
+static struct BallSock {
+    uint64_t actor, unit;
+    uint32_t unit_id;
+    float pos[3], vel[3];
+    uint64_t last_ns;
+    bool have_pos;
+} socks[SOCK_MAX];
+static int sock_n;
+// SAVAGEWIND_COOP_SOCKSEAT=0: off (the ball is set in place every frame, as before).
+static bool sock_is_name(const char *n) {
+    static int on = -1;
+    return !strncmp(n, "AncientBallSwitch", 17) && env_on("SAVAGEWIND_COOP_SOCKSEAT", &on);
+}
+static bool sock_alive(const struct BallSock *s) {
+    return in_guest(s->actor) && in_guest(s->unit) && LD32(s->unit + UNIT_ID) == s->unit_id &&
+           LD64(s->unit + UNIT_ACTOR) == s->actor && LD8(s->actor + PROC_STATE) != 3;
+}
+static void sock_found(uint64_t a, uint64_t now) {
+    for (int i = 0; i < sock_n; i++)
+        if (socks[i].actor == a) return;
+    if (sock_n >= SOCK_MAX) return;
+    struct BallSock *s = &socks[sock_n++];
+    memset(s, 0, sizeof *s);
+    s->actor = a, s->unit = LD64(a + PROC_UNIT), s->unit_id = LD32(a + PROC_ID);
+    const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
+    s->pos[0] = m[3], s->pos[1] = m[7], s->pos[2] = m[11];
+    s->last_ns = now, s->have_pos = true;
+}
+static void socks_update(uint64_t now) {
+    for (int i = 0; i < sock_n; i++) {
+        struct BallSock *s = &socks[i];
+        if (!sock_alive(s)) { socks[i--] = socks[--sock_n]; continue; }
+        const float *m = (const float *)(uintptr_t)(s->actor + ACTOR_MTX);
+        float p[3] = {m[3], m[7], m[11]};
+        double dt = s->have_pos && now > s->last_ns ? (double)(now - s->last_ns) / 1e9 : 0.0;
+        if (dt > 0.001 && dt < 0.5) {
+            for (int k = 0; k < 3; k++) {
+                float v = (float)((p[k] - s->pos[k]) / dt);
+                s->vel[k] = fabsf(v) <= OBJ_VEL_MAX ? v : 0.0f;
+            }
+        } else if (dt >= 0.5) {
+            memset(s->vel, 0, sizeof s->vel);
+        }
+        memcpy(s->pos, p, 12);
+        s->last_ns = now, s->have_pos = true;
+    }
+}
+static struct BallSock *sock_by_actor(uint64_t actor) {
+    if (!actor) return NULL;
+    for (int i = 0; i < sock_n; i++)
+        if (socks[i].actor == actor) return &socks[i];
+    return NULL;
+}
+static float dist3(const float a[3], const float b[3]);
+static struct BallSock *sock_near_remote(const float ro_pos[3], const float ro_vel[3]) {
+    struct BallSock *best = NULL;
+    float best_d = 0.7f;  // (the two lifts are up to ~0.4 m apart; a ball beside the cup must not be pulled in)
+    for (int i = 0; i < sock_n; i++) {
+        struct BallSock *s = &socks[i];
+        float dy = ro_pos[1] - s->pos[1];
+        if (dy < -0.5f || dy > 4.5f) continue;  // (seen in Dungeon061: a seated ball lies 3.20 m over the light)
+        float dxz = hypotf(ro_pos[0] - s->pos[0], ro_pos[2] - s->pos[2]);
+        if (dxz >= best_d) continue;
+        float dv = dist3(ro_vel, s->vel);
+        if (dv > 0.8f) continue;
+        best = s, best_d = dxz;
+    }
+    return best;
+}
+static bool obj_or_brk_name(const char *n) {
+    return obj_name(n) || sock_is_name(n) || (brk_on() && brk_only_name(n));
+}
 static void obj_found(Cpu *c, uint64_t a, const char *name, void *ctx) {
     struct ObjFind *f = ctx;
+    if (sock_is_name(name)) { sock_found(a, f->now); return; }
     if (brk_only_name(name)) { brk_found(c, a, name, f); return; }
     for (int i = 0; i < obj_n; i++)
         if (objs[i].actor == a) return;
@@ -568,6 +663,7 @@ static void obj_park(Cpu *c, struct Obj *o, const float carrier[3]) {
     rb_set_linvel(c, o->rb, zero);
     rb_fix(c, o->rb, true);
     o->parked = true, o->park_wait_ns = 0, o->matched = false, o->have_put = false, o->free_until_ns = 0;
+    o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
 }
 // Out of the parking spot: at pos (rotation rot) moving at vel.
 static void obj_unpark(Cpu *c, struct Obj *o, const float pos[3], const float rot[4], const float vel[3]) {
@@ -577,6 +673,7 @@ static void obj_unpark(Cpu *c, struct Obj *o, const float pos[3], const float ro
     rb_set_transform(c, o->rb, m);
     rb_set_linvel(c, o->rb, vel);
     o->parked = false, o->park_wait_ns = 0, o->matched = false, o->have_put = false;
+    o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
 }
 static void obj_send_ev(const struct Obj *o, int kind, const float vel[3]) {
     EvObj e;
@@ -637,8 +734,16 @@ static bool stasisfoe_on(void) {
     static int on = -1;
     return env_on("SAVAGEWIND_COOP_STASISFOE", &on);
 }
+static bool brk_is_burn_cover(const char *n) {
+    return !strncmp(n, "DgnObj_IvyBurn", 14) || !strncmp(n, "Obj_Plant_IvyBurn", 17) ||
+           !strncmp(n, "Obj_IcicleMountainThorn", 23);
+}
+// (wooden boards burn away with full life too, but they also move: they stay shared physics objects)
+static bool brk_is_wood_board(const char *n) {
+    return !strncmp(n, "DgnObj_BoardWood", 16) || !strncmp(n, "DgnObj_DLC_BoardWood", 20);
+}
 static bool brk_delete_only(const char *n) {
-    if (!strcmp(n, "IceBlock") || !strcmp(n, "IceWall")) return true;
+    if (!strcmp(n, "IceBlock") || !strcmp(n, "IceWall") || brk_is_burn_cover(n) || brk_is_wood_board(n)) return true;
     // (2026-11-30, CRATEFIX) Kibako* has profile MapDynamicPassive: writing life=0 leaves it sitting indestructible
     // for 1.5 s until BRK_KILL_NS removes it. Delete immediately so crates break right away on both screens.
     if (cratefix_on() && (!strncmp(n, "Kibako", 6) || !strncmp(n, "DgnObj_KibakoDungeon", 20))) return true;
@@ -646,6 +751,7 @@ static bool brk_delete_only(const char *n) {
 }
 static bool brk_only_name(const char *n) {
     if ((!strcmp(n, "IceBlock") || !strcmp(n, "IceWall")) && stasisfoe_on()) return true;
+    if (brk_is_burn_cover(n)) return true;
     if (!strncmp(n, "Obj_Mineral", 11) || !strncmp(n, "BreakableRock", 13) || !strncmp(n, "FldObj_BreakableRock", 20) ||
         !strncmp(n, "Obj_RockCover", 13) || !strncmp(n, "FldObj_ScaffoldWoodBreak", 24) ||
         !strncmp(n, "BlockCrack", 10) ||  // (2026-11-15 play, bomb shrine Dungeon041: cracked walls not shared)
@@ -885,8 +991,8 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
                 b->hit = true;
             float dm = dist3(b->pos, me);
             bool near = dm < BRK_NEAR_M || b->hit;
-            bool unhurt = farbrk_hit_on() && b->life_at && !b->hit && dm >= FB_HIT_M &&
-                          !gone_flag_on(b->name, b->hash);
+            bool unhurt = overworld && !brk_is_burn_cover(b->name) && farbrk_hit_on() && b->life_at && !b->hit &&
+                          dm >= FB_HIT_M && !gone_flag_on(b->name, b->hash);
             if (b->hash && !b->kill_ns && fresh && near) {
                 if (unhurt)
                     LOG("[coop] break: %s %u vanished with its life untouched (%.1f m from us): an unload, not sent\n",
@@ -1204,7 +1310,7 @@ static void objects_frame(Cpu *c) {
     bool together = nr.n > 0 && local_in_world();
     if (here != obj_area || !local_in_world()) {  // (a load: the actors are gone)
         if (obj_n) LOG("[coop] objects: %d forgotten (area change or load)\n", obj_n);
-        obj_n = 0, obj_area = here, brk_n = 0, fbw_n = 0, fb_together = false;
+        obj_n = 0, obj_area = here, brk_n = 0, fbw_n = 0, sock_n = 0, fb_together = false;
         brk_pend_drop("area change or load");
         coop_net_set_objects(NULL, 0);
         return;
@@ -1251,6 +1357,7 @@ static void objects_frame(Cpu *c) {
             obj_logged_max = obj_n;
         }
     }
+    socks_update(now);
     bool host = coop_net_is_host();
     uint64_t frozen_actor = stasis_target(c);  // (what our Stasis holds now, 0: nothing)
     uint64_t mag_held = shrine_calm_on() ? obj_magnesis_held() : 0;  // (what our Magnesis holds now, 0: nothing)
@@ -1288,8 +1395,9 @@ static void objects_frame(Cpu *c) {
                 if (o->life_at && in_guest(o->unit) && LD32(o->unit + UNIT_ID) == o->unit_id &&
                     LD64(o->unit + UNIT_ACTOR) == o->actor && (int32_t)LD32(o->life_at) < o->life_first)
                     o->hit = true;
-                bool unhurt = farbrk_hit_on() && o->life_at && !o->hit && !released && dist3(o->last, me) >= FB_HIT_M &&
-                              !gone_flag_on(o->name, o->hash);
+                // Shrines (!overworld) do not stream-unload props by distance; burning crates vanish with full life.
+                bool unhurt = overworld && farbrk_hit_on() && o->life_at && !o->hit && !released &&
+                              dist3(o->last, me) >= FB_HIT_M && !gone_flag_on(o->name, o->hash);
                 if (unhurt)
                     LOG("[coop] break: %s %u vanished with its life untouched (%.1f m from us): an unload, not sent\n",
                         o->name, o->hash, dist3(o->last, me));
@@ -1375,6 +1483,7 @@ static void objects_frame(Cpu *c) {
             }
             if (!o->carried) LOG("[coop] objects: %s %u carried here\n", o->name, o->hash);
             o->carried = true, o->moved_ns = now, o->have_put = false, o->matched = false, o->free_until_ns = 0;
+            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
             o->release_wait = 0;
         } else if (o->carried) {
             o->carried = false, o->release_wait = 3, o->released_ns = now;
@@ -1400,10 +1509,15 @@ static void objects_frame(Cpu *c) {
                 o->fake_fixed = true;
             }
             o->stasis = true, o->moved_ns = now, o->have_put = false, o->matched = false, o->free_until_ns = 0;
+            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
             if (o->frozen_there) o->frozen_there = false;  // (ours now)
         } else if (o->stasis) {
             o->stasis = false, o->moved_ns = now;
             if (o->fake_fixed) rb_fix(c, o->rb, false), o->fake_fixed = false;
+            if (obj_is_seesaw(o->name) && o->owner == 1) {
+                o->owner = 0, o->have_put = false, o->matched = false, o->changed_ns = now;
+                memcpy(o->rest, pos, 12);
+            }
             LOG("[coop] stasis: %s %u released here (at %.2f %.2f %.2f)\n", o->name, o->hash, pos[0], pos[1], pos[2]);
         }
         bool mag_holding = mag_held && (mag_held == o->rb || mag_held == o->body || mag_held == o->actor);
@@ -1412,6 +1526,7 @@ static void objects_frame(Cpu *c) {
             if (have_ro && (int16_t)(ro.gen - g) > 0) g = ro.gen;
             o->owner = 1, o->gen = (uint16_t)(g + 1), o->changed_ns = o->moved_ns = now;
             o->have_put = o->matched = false, o->free_until_ns = 0;
+            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
             LOG("[coop] objects: %s %u held by our Magnesis: ours (claim %u)\n", o->name, o->hash, o->gen);
         }
         bool gyro_driving = false;
@@ -1433,6 +1548,7 @@ static void objects_frame(Cpu *c) {
                 ro.pid);
             o->owner = 2, o->gen = ro.gen, o->opid = (int8_t)ro.pid, o->have_put = false, o->matched = false;
             o->drop_settle_ns = 0, o->drop_settled = false, o->changed_ns = now;
+            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
         } else if (theirs && o->owner == 2 && ro.pid != (uint8_t)o->opid && (int16_t)(ro.gen - o->gen) >= 0) {
             // (59) More than two players: the copy we follow changed hands between two other players (a newer claim
             // of a third one): the same fresh start and calm period as any change of hands.
@@ -1440,6 +1556,7 @@ static void objects_frame(Cpu *c) {
                 ro.pid, ro.gen);
             o->gen = ro.gen, o->opid = (int8_t)ro.pid, o->have_put = false, o->matched = false;
             o->drop_settle_ns = 0, o->drop_settled = false, o->changed_ns = now;
+            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
         }
         // (no claim of ours right after a change of hands: the copy is still catching up; seen 2026-11-08 without
         // this: two games took a box from each other 100 times a minute and flung it away)
@@ -1593,12 +1710,15 @@ static void objects_frame(Cpu *c) {
         // takes it over as it lies. Rafts (a rider needs the physics), balls and hinged things are left out.
         // SAVAGEWIND_COOP_RIVERFLOAT=0: as before.
         static int river_c = -1;
-        bool river = overworld && !hinged && !obj_is_ball(o->name) && !strstr(o->name, "Raft") && env_on("SAVAGEWIND_COOP_RIVERFLOAT", &river_c);
+        bool river_env = env_on("SAVAGEWIND_COOP_RIVERFLOAT", &river_c);
+        bool float_kind = !hinged && !obj_is_ball(o->name) && !strstr(o->name, "Raft");
+        bool river = overworld && float_kind && river_env;
+        bool shrine_float = hostauth_on() && !overworld && float_kind && river_env;
         {
             static const float zero[3] = {0, 0, 0};
             float sp = theirs && o->owner == 2 ? dist3(ro.vel, zero) : 0;
             if (sp > 0.05f) o->ro_move_ns = now;
-            if (!river || mag_there || !theirs || o->owner != 2 || sp > 1.5f || !o->ro_move_ns || now - o->ro_move_ns > 3000000000ull) o->drift_ns = 0;
+            if (!(river || shrine_float) || mag_there || !theirs || o->owner != 2 || sp > 1.5f || !o->ro_move_ns || now - o->ro_move_ns > 3000000000ull) o->drift_ns = 0;
             else if (!o->drift_ns) o->drift_ns = now;
             bool want = o->drift_ns && now - o->drift_ns > 1000000000ull && !o->parked && !o->free_until_ns && !o->frozen_there;
             if (want && settled && calm && my_d < 2.5f && my_d + 1.0f < owner_d) {
@@ -1625,8 +1745,17 @@ static void objects_frame(Cpu *c) {
                 o->driven_ns = now;
             }
         }
-        if (o->parked || o->free_until_ns || o->frozen_there || o->river_held) {
-            // (handled above)
+        // Seesaw slabs (e.g. DgnObj_BoardSeesaw_A_050): only sync while Stasis-frozen (rb_fix locks
+        // the slab cleanly). Driving a free-swinging seesaw with rb_set_transform every frame without
+        // angular velocity breaks Havok's character controller contact (Link falls straight through the
+        // slab and cannot press it down with weight).
+        bool seesaw_local = obj_is_seesaw(o->name) && !o->frozen_there;
+        if (o->parked || o->free_until_ns || o->frozen_there || o->river_held || seesaw_local) {
+            if (seesaw_local && o->owner == 2 && !theirs) {
+                o->owner = 0, o->have_put = false, o->matched = false, o->changed_ns = now;
+                memcpy(o->rest, pos, 12);
+                LOG("[coop] objects: %s %u let go by the other player\n", o->name, o->hash);
+            }
         } else if (o->owner == 2) {
             static const float zero[3] = {0, 0, 0};
             bool ro_moving = dist3(ro.vel, zero) > 0.15f;
@@ -1651,16 +1780,94 @@ static void objects_frame(Cpu *c) {
             }
             bool chained = !overworld && chained_dev && chained_on() && obj_is_chained(o->name, o->hash);
             float settle_m = chained || (cratefix_on() && obj_is_crate(o->name)) ? 0.12f : 0.03f;
-            if (!theirs) {  // (they stopped sending it: it stays where it is, nobody's)
+            // (2026-12-22, Dungeon061 Shoda Sah) Moving or stationary AncientBallSwitch* socket seating:
+            // When the owner's socket ball rides inside a socket (especially on a moving RailLift), driving our copy
+            // in world space jams it into the stone slab because the two RailLifts differ by 0.2-0.4 m, causing
+            // constant clipping and blue/yellow socket flickering. Seat our copy once into our local socket and let
+            // local physics carry it with the local RailLift until the owner lifts/moves it out.
+            bool handled_socket = false;
+            if (theirs && obj_is_socket_ball(o->name) && !maze_ball && sock_n > 0) {
+                struct BallSock *cur_s = sock_by_actor(o->sock_actor);
+                if (o->sock_actor && !cur_s) o->sock_actor = 0, o->sock_left_ns = 0;
+                if (cur_s) {
+                    float cup[3] = {cur_s->pos[0], cur_s->pos[1] + o->sock_dy, cur_s->pos[2]};
+                    float d_ro = dist3(ro.pos, cup);
+                    if (d_ro > 3.0f) {
+                        o->sock_actor = 0, o->sock_left_ns = 0, o->matched = false, o->changed_ns = now;
+                        LOG("[coop] objects: %s %u left socket (theirs %.2f m away): following again\n", o->name, o->hash, d_ro);
+                    } else if (d_ro > 1.8f) {
+                        if (!o->sock_left_ns) o->sock_left_ns = now;
+                        if (now - o->sock_left_ns > 500000000ull) {
+                            o->sock_actor = 0, o->sock_left_ns = 0, o->matched = false, o->changed_ns = now;
+                            LOG("[coop] objects: %s %u left socket (theirs %.2f m away): following again\n", o->name, o->hash, d_ro);
+                        }
+                    } else {
+                        o->sock_left_ns = 0;
+                    }
+                    if (o->sock_actor) {
+                        if (o->drop_settle_ns && now >= o->drop_settle_ns) o->drop_settle_ns = 0;
+                        if (settled && calm && !o->drop_settle_ns && dist3(pos, cup) > 1.4f && d_ro < 1.3f) {
+                            // Our local player knocked the ball out of our socket (bomb/arrow) while theirs stayed in.
+                            o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = false, o->matched = false;
+                            o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
+                            o->drop_settle_ns = 0, o->drop_settled = false, o->moved_ns = o->changed_ns = now;
+                            LOG("[coop] objects: %s %u knocked out of socket here: taken over (claim %u)\n", o->name, o->hash, o->gen);
+                        } else {
+                            memcpy(o->rest, pos, 12);
+                            o->matched = true, o->have_put = false;
+                        }
+                        handled_socket = true;
+                    }
+                } else {
+                    struct BallSock *cand = sock_near_remote(ro.pos, ro.vel);
+                    if (cand) {
+                        if (!o->sock_cand_ns) o->sock_cand_ns = now;
+                        if (now - o->sock_cand_ns >= 350000000ull) {
+                            if (LD32(o->rb + 0x68) & 0x80000) rb_fix(c, o->rb, false);
+                            o->sock_dy = ro.pos[1] - cand->pos[1];
+                            float drop_y = (ro.pos[1] > cand->pos[1] ? ro.pos[1] : cand->pos[1]) + 0.4f;
+                            float drop_p[3] = {cand->pos[0], drop_y, cand->pos[2]};
+                            float q[4], m[12];
+                            memcpy(q, (void *)(uintptr_t)(o->body + 0x1d0), 16);
+                            quat_mtx(q, drop_p, m);
+                            rb_set_transform(c, o->rb, m);
+                            rb_set_linvel(c, o->rb, cand->vel);
+                            o->sock_actor = cand->actor, o->sock_cand_ns = 0, o->sock_left_ns = 0;
+                            o->matched = true, o->have_put = false, o->changed_ns = now;
+                            o->drop_settle_ns = now + OBJ_CALM_NS, o->drop_settled = true;
+                            memcpy(o->rest, drop_p, 12);
+                            LOG("[coop] objects: %s %u seated in local socket (%llx, at %.2f %.2f %.2f, vel %.2f %.2f %.2f)\n",
+                                o->name, o->hash, (unsigned long long)cand->actor, drop_p[0], drop_p[1], drop_p[2],
+                                cand->vel[0], cand->vel[1], cand->vel[2]);
+                            handled_socket = true;
+                        }
+                    } else {
+                        o->sock_cand_ns = 0;
+                    }
+                }
+            } else {
+                o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
+            }
+            if (handled_socket) {
+                // Local physics carries the ball inside our local socket.
+            } else if (!theirs) {  // (they stopped sending it: it stays where it is, nobody's)
                 o->owner = 0, o->have_put = false, o->matched = false, o->drop_settle_ns = 0, o->drop_settled = false;
+                o->sock_actor = 0, o->sock_cand_ns = 0, o->sock_left_ns = 0;
                 o->changed_ns = now;
                 memcpy(o->rest, pos, 12);
                 LOG("[coop] objects: %s %u let go by the other player\n", o->name, o->hash);
-            } else if (CLAIM_OK(o->have_put && settled && calm && moving_claim_ok && dist3(pos, o->put) > claim_m, false)) {  // our player moved it
+            } else if (CLAIM_OK(o->have_put && settled && calm && moving_claim_ok &&
+                                (!hostauth_on() || overworld || active_interact || (my_d < 2.5f && my_d + near_margin < owner_d)) &&
+                                dist3(pos, o->put) > claim_m, false)) {  // our player moved it
                 o->owner = 1, o->gen = (uint16_t)(ro.gen + 1), o->have_put = false, o->drop_settle_ns = 0, o->drop_settled = false;
                 o->moved_ns = o->changed_ns = now;
                 LOG("[coop] objects: %s %u taken over here (moved %.2f m off; claim %u)\n", o->name, o->hash,
                     dist3(pos, o->put), o->gen);
+            } else if (!overworld && !active_interact && my_d > 3.0f && o->matched && dist3(pos, o->rest) > 10.0f) {
+                // (2026-12-22, Dungeon013) Shrine abyss respawn teleport (e.g. AncientBall_013 reset 55 m back to
+                // spawn while the owner holds/seats it): never steal ownership from a distant shrine reset; un-match
+                // so our copy follows the owner's ball again.
+                o->matched = false, o->drop_settled = false, o->drop_settle_ns = 0;
             } else if (CLAIM_OK(o->matched && settled && calm && match_claim_ok && dist3(pos, o->rest) > move_m, true)) {
                 // We had let go of it (it rested at o->rest, matching theirs) and OUR copy left that spot: our player
                 // moved it. This must not depend on their velocity (2026-11-10: a barrel that still crept on the
@@ -1741,7 +1948,16 @@ static void objects_frame(Cpu *c) {
             driven:;
             }
         } else if (o->owner == 0) {
-            if (CLAIM_OK(settled && calm && dist3(pos, o->rest) > move_m, false)) {  // moved here: ours
+            float d_rest = dist3(pos, o->rest);
+            // (HOSTAUTH) Inside a shrine, passive physics drift on Guest (< 0.65 m with Guest not nearby) yields
+            // default ownership to Host; explicit interactions (Carry/Magnesis/Stasis/Tilt handled above), close
+            // player push, or a large sudden blast (> 0.65 m, e.g. remote bomb/arrow) still claim immediately.
+            bool unowned_ok = !hostauth_on() || host || overworld || active_interact ||
+                              (my_d < 2.5f && my_d + 0.5f < other_d) || d_rest > 0.65f;
+            if (!overworld && !active_interact && my_d > 3.0f && d_rest > 10.0f) {
+                // Shrine abyss respawn teleport on an unowned object: rebase resting spot without claiming.
+                memcpy(o->rest, pos, 12);
+            } else if (CLAIM_OK(settled && calm && unowned_ok && d_rest > move_m, false)) {  // moved here: ours
                 o->owner = 1, o->gen = (uint16_t)(o->gen + 1), o->moved_ns = o->changed_ns = now;
                 LOG("[coop] objects: %s %u moved here: ours (claim %u)\n", o->name, o->hash, o->gen);
             } else if (!settled) {

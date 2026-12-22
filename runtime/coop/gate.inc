@@ -137,7 +137,11 @@ static uint64_t world_safestring(const char *text) {
 #define A_GDT_SET_BOOL_EX 0x7000bc162cull
 static bool gdt_get_s32(const char *name, int32_t *out);  // (coop/beast.inc)
 static bool gdt_set_s32(Cpu *c, const char *name, int32_t val);
+static bool coop_save_busy(void);  // (hostsave.inc: #126 defer co-op GDT writes while BOTW saves)
+static bool gdtq_put(const char *name, bool s32, int32_t val);  // (coop/beast.inc)
 static bool gdt_set_bool(Cpu *c, const char *name, bool val) {
+    // (GDTQ, beast.inc: waits while the game saves; SaveProhibition is the save control itself)
+    if (strcmp(name, "SaveProhibition") && gdt_get_bool(name) >= 0 && gdtq_put(name, false, val)) return true;
     uint64_t mgr = LD64(A_GDT_MGR), s = world_safestring(name);
     if (!in_guest(mgr) || !s) return false;
     Cpu saved = *c;
@@ -874,7 +878,6 @@ static void sk_apply(Cpu *c, const char *why) {
         }
     LOG("[coop] session kills: %s: %d of %d enemy flags were off here, set again\n", why, set, sk_n);
 }
-static bool coop_save_busy(void);  // (hostsave.inc: #126 defer co-op GDT writes while BOTW saves)
 static void sk_frame(Cpu *c) {
     static bool was_in;
     static uint32_t players_was;
@@ -2949,7 +2952,7 @@ static void revive_frame(Cpu *c, uint64_t now) {
         revive.since_ns = now;
         reloadsync_done = false;
     }
-    if (!reloadsync_done) {
+    if (!reloadsync_done && !coop_save_busy()) {  // (all in one go: a poll of the flags follows it)
         reloadsync_done = true;
         reloadsync_apply(c, now);
     }

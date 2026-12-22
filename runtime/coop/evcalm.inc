@@ -126,6 +126,24 @@ static void evanim_add_puppets(uint64_t *list, int *n, const struct Pup *armor, 
     for (int i = 0; i < COOP_HELD_ITEMS; i++) evanim_add_pup(list, n, &held[i]);
     evanim_add_pup(list, n, glidefx);
 }
+// (JUMPWAKE, 2026-12-22) A partner who left our view at once (a teleport) left their old picture behind until we met again: the
+// game does not update the model of an actor out of view, so it (actor+0x4e0, its matrix +0x58) stayed drawn at the old spot.
+// So when a figure's or its gear's model is over 3 m from its actor, the game's own model update (0x7001525f3c: actor matrix
+// -> model, bones) is called once, from our frame hook. (Tried first, no effect: running the un-paused jobs, clearing the
+// out-of-view flags +0x518 0x400 / +0x520 2 and those of the detail-level object +0x598. Calling it at the end of the
+// actor's last job moved the body but left hair, trousers and straps behind: their jobs do not run out of view.)
+// SAVAGEWIND_COOP_JUMPWAKE=0: off.
+#define MODEL_UPDATE 0x7001525f3cull
+#define MODEL_MTX 0x58
+#define JUMPWAKE_M 3.0f
+static int jumpwake_c = -1;
+static float model_off2(uint64_t a) {  // squared distance of an actor's model from the actor (0: no model)
+    uint64_t m = LD64(a + ACTOR_MODEL);
+    if (!in_guest(m)) return 0;
+    const float *am = (const float *)(uintptr_t)(a + ACTOR_MTX), *mm = (const float *)(uintptr_t)(m + MODEL_MTX);
+    float dx = am[3] - mm[3], dy = am[7] - mm[7], dz = am[11] - mm[11];
+    return dx * dx + dy * dy + dz * dz;
+}
 // Game thread, once a frame: the set of actors to keep animating (empty when no event runs here).
 static void evanim_frame(void) {
     static bool init;
@@ -160,6 +178,42 @@ static void evanim_frame(void) {
     __atomic_store_n(&evanim_n, 0, __ATOMIC_SEQ_CST);  // (job threads: never see a half-written list)
     for (int k = 0; k < n; k++) evanim_set[k] = list[k];
     __atomic_store_n(&evanim_n, n, __ATOMIC_SEQ_CST);
+}
+static void jumpwake_frame(Cpu *c) {  // Game thread, once a frame: every partner's figure and gear
+    uint64_t list[EVANIM_MAX];
+    int n = 0;
+    if (local_in_world()) {
+        if (avatar.actor && avatar_alive() && avatar.frames >= 10) {
+            evanim_add(list, &n, avatar.actor);
+            evanim_add_puppets(list, &n, armor_pup, hr.p, gear_pup, held_pup, &glidefx_pup);
+            evanim_add_pup(list, &n, &pouch.p[0]), evanim_add_pup(list, &n, &pouch.p[1]);
+        }
+        for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
+            MultiCtx *m = multi_ctx[k];
+            if (!m || !m->avatar.actor || m->avatar.frames < 10 ||
+                !av_ptr_alive(m->avatar.actor, m->avatar.unit, m->avatar.unit_id)) continue;
+            evanim_add(list, &n, m->avatar.actor);
+            evanim_add_puppets(list, &n, m->armor_pup, m->hr.p, m->gear_pup, m->held_pup, &m->glidefx_pup);
+            evanim_add_pup(list, &n, &m->pouch.p[0]), evanim_add_pup(list, &n, &m->pouch.p[1]);
+        }
+    }
+    // (a model left behind for 10 frames: said once each time, also with the switch off; local/test_jumpwake.sh counts them)
+    static int behind;
+    float worst = 0;
+    if (env_on("SAVAGEWIND_COOP_JUMPWAKE", &jumpwake_c))
+        for (int k = 0; k < n; k++) {
+            if (!(model_off2(list[k]) > JUMPWAKE_M * JUMPWAKE_M)) continue;
+            Cpu keep = *c;
+            c->x[0] = list[k];
+            guest_call(c, MODEL_UPDATE);
+            *c = keep;
+        }
+    for (int k = 0; k < n; k++) {
+        float d = model_off2(list[k]);
+        if (d > worst) worst = d;
+    }
+    behind = worst > JUMPWAKE_M * JUMPWAKE_M ? behind + 1 : 0;
+    if (behind == 10) LOG("[coop] jumpwake: a partner's model is left behind, %.0f m away\n", sqrtf(worst));
 }
 // dev `coop evanim`: the avatar's flags, its 0.0 AS time and the job calls since the last one, to the log
 static volatile int evanim_dev;
