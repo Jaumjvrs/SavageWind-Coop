@@ -367,33 +367,54 @@ static bool coop_save_busy(void) {
 // (SAVESTUCK, GitHub #126: the host's "Saving..." stayed for hours and the Load screen was empty after a memory scene;
 // not reproduced) the game's save manager (GSM +0x3c state, +0x1b68 flags) and save-file worker (KSM +0x38 busy):
 // their last changes are kept, and when a save stays unfinished for 20 s they are logged once (what it waits on).
+static bool hs_is_save_state(uint32_t st) {
+    return (st >= 1 && st <= 3) || (st >= 8 && st <= 12) || st == 28 || st == 29;
+}
+
 static void hs_stuck_watch(uint64_t gsm, uint64_t ksm, uint32_t st, uint32_t kb, uint32_t scene, uint64_t now) {
     static struct { uint64_t ns; uint32_t st, kb, scene; uint16_t fl; } h[12];
     static unsigned n;
-    static uint64_t busy_ns;
+    static uint64_t busy_ns, last_change_ns;
     static bool said;
+    static int rec_c = -1;
     uint16_t fl = *(const uint16_t *)(uintptr_t)(gsm + 0x1b68);
     unsigned i = (n + 11) % 12;
-    if (!n || h[i].st != st || h[i].kb != kb || h[i].fl != fl || h[i].scene != scene)
+    if (!n || h[i].st != st || h[i].kb != kb || h[i].fl != fl || h[i].scene != scene) {
         h[n % 12].ns = now, h[n % 12].st = st, h[n % 12].kb = kb, h[n % 12].fl = fl, h[n % 12].scene = scene, n++;
+        last_change_ns = now;
+    }
     if (st == 0 && kb == 0) { busy_ns = 0; if (said) said = false, LOG("[coop] savestuck: the game's save is idle again\n"); return; }
     if (!busy_ns) busy_ns = now;
-    if (said || now - busy_ns < 20000000000ull) return;
-    said = true;
-    char t[512];
-    int k = 0;
-    for (unsigned j = n > 12 ? n - 12 : 0; j < n && k < (int)sizeof t - 48; j++) {
-        unsigned q = j % 12;
-        k += snprintf(t + k, sizeof t - k, " [-%.1fs st %u ksm %u fl %04x sc %u]", (double)(now - h[q].ns) / 1e9,
-                      h[q].st, h[q].kb, h[q].fl, h[q].scene);
+    if (!said && now - busy_ns >= 20000000000ull) {
+        said = true;
+        char t[512];
+        int k = 0;
+        for (unsigned j = n > 12 ? n - 12 : 0; j < n && k < (int)sizeof t - 48; j++) {
+            unsigned q = j % 12;
+            k += snprintf(t + k, sizeof t - k, " [-%.1fs st %u ksm %u fl %04x sc %u]", (double)(now - h[q].ns) / 1e9,
+                          h[q].st, h[q].kb, h[q].fl, h[q].scene);
+        }
+        uint64_t gdt = LD64(A_GDT_MGR);
+        uint32_t gdt_c18 = in_guest(gdt) ? LD32(gdt + 0xc18) : 0;
+        LOG("[coop] savestuck: the game's save has not finished for 20 s (state %u, save-file worker %u, slot %d / %d, "
+            "flags %04x, gdt c18 %08x, saveProhib %d, event %d); last changes:%s\n", st, kb,
+            (int)LD32(gsm + HS_GSM_SLOT), (int)LD32(ksm + HS_KSM_SLOT), fl, gdt_c18, gdt_get_bool("SaveProhibition"),
+            (int)event_running(), t);
+        kernel_dump_threads_try();
     }
-    uint64_t gdt = LD64(A_GDT_MGR);
-    uint32_t gdt_c18 = in_guest(gdt) ? LD32(gdt + 0xc18) : 0;
-    LOG("[coop] savestuck: the game's save has not finished for 20 s (state %u, save-file worker %u, slot %d / %d, "
-        "flags %04x, gdt c18 %08x, saveProhib %d, event %d); last changes:%s\n", st, kb,
-        (int)LD32(gsm + HS_GSM_SLOT), (int)LD32(ksm + HS_KSM_SLOT), fl, gdt_c18, gdt_get_bool("SaveProhibition"),
-        (int)event_running(), t);
-    kernel_dump_threads_try();
+    // (#126, SAVEREC) Auto-recover a wedged save state (e.g. state 11) when the save-file worker KSM is completely idle
+    // (kb == 0, no disk I/O running) and GSM has made no progress for 25 s in-world. Without recovery, all subsequent
+    // autosaves/manual saves are silently blocked and Game Over reloads freeze permanently. SAVAGEWIND_COOP_SAVEREC=0: off.
+    if (said && env_on("SAVAGEWIND_COOP_SAVEREC", &rec_c) && kb == 0 && scene == 0 && hs_is_save_state(st) &&
+        now - last_change_ns >= 25000000000ull) {
+        uint64_t gdt = LD64(A_GDT_MGR);
+        uint32_t gdt_c18 = in_guest(gdt) ? LD32(gdt + 0xc18) : 0;
+        ST32(gsm + HS_GSM_STATE, 0);
+        hsv.kind = 0, hsv.cur_id = 0, hsv.wrote = false, hsv.saving = false;
+        busy_ns = 0, said = false;
+        LOG("[coop] savestuck: auto-recovered wedged GSM state %u -> 0 (ksm 0, gdt c18 %08x) after %.1f s\n",
+            st, gdt_c18, (double)(now - last_change_ns) / 1e9);
+    }
 }
 
 // Every co-op frame (coop.c rt_coop_game_frame, `active`).

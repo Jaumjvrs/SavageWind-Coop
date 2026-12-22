@@ -137,7 +137,9 @@ static uint64_t world_safestring(const char *text) {
 #define A_GDT_SET_BOOL_EX 0x7000bc162cull
 static bool gdt_get_s32(const char *name, int32_t *out);  // (coop/beast.inc)
 static bool gdt_set_s32(Cpu *c, const char *name, int32_t val);
+static bool coop_save_busy(void);  // (hostsave.inc: #126 defer co-op GDT writes while BOTW saves)
 static bool gdt_set_bool(Cpu *c, const char *name, bool val) {
+    if (name && strcmp(name, "SaveProhibition") != 0 && coop_save_busy()) return false;
     uint64_t mgr = LD64(A_GDT_MGR), s = world_safestring(name);
     if (!in_guest(mgr) || !s) return false;
     Cpu saved = *c;
@@ -874,7 +876,6 @@ static void sk_apply(Cpu *c, const char *why) {
         }
     LOG("[coop] session kills: %s: %d of %d enemy flags were off here, set again\n", why, set, sk_n);
 }
-static bool coop_save_busy(void);  // (hostsave.inc: #126 defer co-op GDT writes while BOTW saves)
 static void sk_frame(Cpu *c) {
     static bool was_in;
     static uint32_t players_was;

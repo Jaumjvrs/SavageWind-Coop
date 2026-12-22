@@ -68,6 +68,7 @@ static bool gdt_get_s32(const char *name, int32_t *out) {
 // GameDataMgr setS32 internal helper (0x7000d3b46c, the s32 twin of A_GDT_SET_BOOL_EX: same arguments).
 #define A_GDT_SET_S32_EX 0x7000d3b46cull
 static bool gdt_set_s32(Cpu *c, const char *name, int32_t val) {
+    if (coop_save_busy()) return false;
     uint64_t mgr = LD64(A_GDT_MGR), s = world_safestring(name);
     if (!in_guest(mgr) || !s) return false;
     Cpu saved = *c;
