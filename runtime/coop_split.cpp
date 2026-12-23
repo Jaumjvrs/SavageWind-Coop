@@ -605,14 +605,23 @@ int split_audio_mode() {
     return mode > SPLIT_AUDIO_OFF && mode < SPLIT_AUDIO_COUNT ? mode : SPLIT_AUDIO_OFF;
 }
 
+// (SPLITJOIN) the running session takes another player of this PC
+bool can_add() {
+    char peer[64], code[64];
+    return coop_net_split_peer(peer, sizeof peer, code, sizeof code);
+}
+
+// peer / code: the room the player joins (coop_net_split_peer)
 // banner: the split banner in pane slot (no game, no co-op, no sound, no controller)
-bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, bool banner = false) {
+bool spawn_guest(const fs::path &data, const char *peer, const char *code, int pad, bool embed, int slot, bool banner = false) {
     const char *control = getenv("SAVAGEWIND_COOP_SPLIT_CONTROL");
     bool scratch = getenv("SAVAGEWIND_CONTROL") && control && *control;
     std::wstring half = !g_screen.empty() ? widen(g_screen.c_str()) : g_layout == COOP_SPLIT_LEFT ? L"right" : L"bottom";
     // (4-player split screen) the sound choice is player 2's; players 3 and 4 play silently
     int audio = slot == 1 ? split_audio_mode() : SPLIT_AUDIO_OFF;
-    std::wstring name = L"Player " + std::to_wstring(slot + 1);
+    char player_name[COOP_NAME_LEN];
+    coop_net_split_name(slot + 1, player_name);
+    std::wstring name = widen_utf8(player_name);
     // (dev) the scratch test control port of player n is SAVAGEWIND_COOP_SPLIT_CONTROL + n - 2
     std::wstring control_port = scratch ? std::to_wstring(atoi(control) + slot - 1) : L"";
     Env env = {
@@ -632,8 +641,9 @@ bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, 
         {L"SAVAGEWIND_HIDDEN", L""}, {L"SAVAGEWIND_WINDOW", L""},
         {L"SAVAGEWIND_SPLIT", half}, {L"SAVAGEWIND_PAD", std::to_wstring(pad)},
         {L"SAVAGEWIND_COOP_PORT", L""}, {L"SAVAGEWIND_COOP_BIND", L""},
-        {L"SAVAGEWIND_COOP_PEER", L"127.0.0.1:" + std::to_wstring(port)},
-        {L"SAVAGEWIND_COOP_CODE", widen(coop_net_room_code())}, {L"SAVAGEWIND_COOP_NAME", name},
+        {L"SAVAGEWIND_COOP_PEER", widen(peer)},
+        {L"SAVAGEWIND_COOP_SPLIT_JOINED", coop_net_on() && !coop_net_is_host() ? L"1" : L""},  // (splitaudio.inc)
+        {L"SAVAGEWIND_COOP_CODE", widen(code)}, {L"SAVAGEWIND_COOP_NAME", name},
         {L"SAVAGEWIND_LAUNCH_FLAGS_APPLIED", L""}, {L"SAVAGEWIND_REEXEC", L""},
         {L"SAVAGEWIND_CONTROL", control_port},
         {L"SAVAGEWIND_COOP_SPLIT_CONTROL", L""},
@@ -769,7 +779,7 @@ void update_banner() {
     publish_panes();
     bool ok = false;
     try {
-        ok = spawn_guest(prepare_banner_data(), 0, -1, true, want, true);
+        ok = spawn_guest(prepare_banner_data(), "", "", -1, true, want, true);
     } catch (const std::exception &e) {
         fprintf(stderr, "[split] banner: %s\n", e.what());
     }
@@ -839,8 +849,8 @@ bool start(SDL_Window *window, int layout, int pad) {
             }
             started_room = true;
         }
-        int port = coop_net_local_join_port();
-        if (port) {
+        char peer[64], code[64];
+        if (coop_net_split_peer(peer, sizeof peer, code, sizeof code)) {
             fs::path data = prepare_data(slot);
             if (first) g_layout = layout;
             bool embed = first ? !env_off("SAVAGEWIND_COOP_SPLITEMBED") && !split_windows() : g_container != nullptr;
@@ -859,7 +869,7 @@ bool start(SDL_Window *window, int layout, int pad) {
             } else {
                 g_panes |= 1 | 1 << slot;
                 publish_panes();
-                launched = spawn_guest(data, port, pad, embed, slot);
+                launched = spawn_guest(data, peer, code, pad, embed, slot);
                 if (launched) {
                     g_pad = host_pad;
                     if (first) fprintf(stderr, "[split] player 1's controller: %d (%s)\n", host_pad,
@@ -877,7 +887,7 @@ bool start(SDL_Window *window, int layout, int pad) {
                 }
             }
         } else {
-            fprintf(stderr, "[split] the current co-op room is not listening on 127.0.0.1\n");
+            fprintf(stderr, "[split] a split-screen player cannot join the current co-op room from this PC\n");
         }
     } catch (const std::exception &e) {
         fprintf(stderr, "[split] %s\n", e.what());
@@ -923,7 +933,7 @@ bool coop_split_available() {
 bool coop_split_request(bool add, int layout, int pad) {
     if (!coop_split_available()) return false;
     if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
-                g_count >= max_guests() || (coop_net_on() && !coop_net_local_join_port()))) return false;
+                g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
     if (!g_request.compare_exchange_strong(idle, add ? pad + 4 * layout : k_remove)) return false;

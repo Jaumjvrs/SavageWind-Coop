@@ -4,9 +4,9 @@ Two players in the same Hyrule: online on two PCs, or split screen on one PC. Th
 mod for [Savage Wind](https://github.com/Revivedx/SavageWindRecomp). Expect bugs. What changed is in
 `CHANGELOG.md`.
 
-**0.7.2 in one line:** stuck saves recover, balls in moving shrine sockets stay still, no leftover picture of a partner who
-teleported away. **Everyone in the room needs 0.7.2 or 0.7.1** (protocol 129; best all 0.7.2) and Savage Wind
-0.7.2-beta.1. (0.7.1: the Hyrule Castle and Ganon fights in step, shared mine carts, the partner's map arrow back.)
+**0.7.3 in one line:** a PC that joins a room can add split-screen players too (two PCs, two players each).
+**Everyone in the room needs 0.7.1, 0.7.2 or 0.7.3** (protocol 129; best all 0.7.3) and Savage Wind 0.7.2-beta.1.
+(0.7.2: stuck saves recover, balls in moving shrine sockets stay still.)
 
 ## Quick start
 
@@ -15,8 +15,8 @@ the game must start and play normally first). **Co-op 0.7.x needs Savage Wind 0.
 0.7.1-beta.1; 0.5.8.2 and older need 0.7.0-beta.1): update normal Savage Wind and start it once before the co-op.
 The co-op files contain no game files: each player's co-op files are built from their own game files.
 
-1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version: **0.7.2** needs Savage
-   Wind 0.7.2-beta.1 and plays with 0.7.2 and 0.7.1).
+1. Download `SavageWind-Coop.zip` (everyone in the room should have the **same** version: **0.7.3** needs Savage
+   Wind 0.7.2-beta.1 and plays with 0.7.3, 0.7.2 and 0.7.1).
 2. Right-click it, **Extract All**, and put its `Co-op` folder inside your Savage Wind folder, next to
    `savagewind.exe`: the result is `Savage Wind\Co-op\Savage Wind Co-op.exe`.
 3. Double-click **`Savage Wind Co-op.exe`**. The first time (and after a newer zip) it prepares the co-op files from
@@ -92,6 +92,10 @@ so save first). Each PC keeps its own saves.
 
 Options > Co-op > **Split screen** tab: choose a layout (top/bottom or side by side) and player 2's controller, then **Add player 2**.
 Both games share one window. Player 2 loads a save in their half (their own copy, in the `split-player2` folder).
+
+**Split screen in an online room:** the PC that hosts and, since 0.7.3, a PC that joined can add players, up to 8 in the
+room. On a PC that joins: **Start** with Mode **Join** first, then **Add player 2** in the Split screen tab (adding a player
+first opens a room of your own instead). It does not work in a room joined over Steam.
 
 - **Split-screen windows:** **One window** (both games in one window, as before), **Two windows** (each player's game
   in its own window, side by side on the main display; try this if one window stutters while it is focused, seen on
@@ -264,7 +268,7 @@ When a player dies (Options > Co-op > "When a player dies", the host's choice co
   message when your partner is already within 10 m, is loading or in another area, when you are in a cutscene, downed or
   on a horse, and for 10 seconds after each use. Teleporting next to a partner counts as being close for shared items
   and progress.
-Every player in a room needs the same co-op protocol (0.7.1 and 0.7.2: **129**; 0.6.9 to 0.7.0: 128; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
+Every player in a room needs the same co-op protocol (0.7.1 to 0.7.3: **129**; 0.6.9 to 0.7.0: 128; 0.6.7 and 0.6.8: 127; 0.6.3 to 0.6.6.1: 126; 0.5.6 to 0.5.8.2: 123).
 
 ## Problems
 

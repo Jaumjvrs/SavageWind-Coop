@@ -1,5 +1,20 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.3 (2026-12-23)
+
+For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.3 plays with 0.7.2 and 0.7.1.
+
+#### New
+- **Split screen on a PC that joins a room (#170, suggested by DrHammer79, whose plan it follows)**: two PCs with two players
+  each can now share one world. Join the room first, then add players in the **Split screen** tab. Only the PC that adds the
+  players needs 0.7.3. Rooms joined by address and room code only, not over Steam: both games would be the same Steam account.
+- Players added that way are named after player 1 ("Anna 2"), so a room never shows two "Player 2".
+- With shared speakers, player 2's sound goes quiet near player 1 of the same PC there, not near the host.
+
+#### Known
+- Tried with three games on one PC, not on two PCs yet.
+- PRs #153 and #166 are not included.
+
 ## 0.7.2 (2026-12-22)
 
 For Savage Wind 0.7.2-beta.1 (the co-op's own number is the same by chance). The co-op protocol stays 129: 0.7.2 plays with

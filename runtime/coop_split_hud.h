@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define SPLIT_HUD_MAGIC 0x44554853u  // "SHUD"
-#define SPLIT_HUD_VERSION 3  // (2: the map markers; 3: each player's activated Sheikah Towers)
+#define SPLIT_HUD_VERSION 4  // (2: the map markers; 3: each player's activated Sheikah Towers; 4: area)
 #define SPLIT_HUD_MARKS 128
 #define SPLIT_HUD_PLAYERS 4
 
@@ -27,6 +27,7 @@ typedef struct {
     float stamina, stamina_max;  // 1000 per stamina wheel
     int32_t where;           // SPLIT_WHERE_*: the overworld, a shrine, a Divine Beast, another area; NONE: loading
     uint32_t towers;         // bit n: MapTower_<n+1> on (that tower's region is revealed); SPLIT_TOWERS_KNOWN: read
+    uint32_t area;           // the area as CoopState.area (0: not in a world); splitaudio.inc: player 2 near player 1
 } SplitHudPlayer;
 #define SPLIT_TOWERS_KNOWN 0x80000000u
 #define SPLIT_TOWERS_ALL 0x7fffu  // (the 15 towers)

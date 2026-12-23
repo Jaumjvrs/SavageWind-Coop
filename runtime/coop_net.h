@@ -272,6 +272,13 @@ void coop_net_stop(void);  // ends the network thread and forgets every player (
 bool coop_net_env_driven(void);  // started from the environment (a launcher / test), not the menu
 const char *coop_net_room_code(void);  // current host code for display, empty for an open room
 int coop_net_local_join_port(void);  // host port reachable at 127.0.0.1, or 0
+// (SPLITJOIN, #170) Where a split-screen player added on this PC joins: our own room when we host, the same remote host
+// when we joined one (its address and the code we used). false: not possible (no session, over Steam, or a guest with
+// SAVAGEWIND_COOP_SPLITJOIN=0).
+bool coop_net_split_peer(char *peer_out, size_t peer_cap, char *code_out, size_t code_cap);
+// The name of split-screen player n (2..4) of this PC: "Player n", or "<our name> n" in a room we joined (its host may
+// have a "Player 2" of its own)
+void coop_net_split_name(int player, char out[COOP_NAME_LEN]);
 bool coop_net_split_room(void);  // room created on demand for split screen
 const char *coop_net_error(void);  // the last start failure ("" none)
 // The co-op menu (title button, Options > Co-op): on unless SAVAGEWIND_COOP_MENU=0

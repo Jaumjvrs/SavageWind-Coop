@@ -1428,6 +1428,32 @@ static int names_main(void) {
     coop_net_stop();
     _putenv("SAVAGEWIND_COOP_OPEN=1");
     assert(coop_net_start(&room) && !*coop_net_room_code());
+    {  // (SPLITJOIN, #170) a host: a player of this PC joins our own room
+        char sp[64], sc[64], want[64], nm[COOP_NAME_LEN];
+        snprintf(want, sizeof want, "127.0.0.1:%d", coop_net_local_join_port());
+        assert(coop_net_split_peer(sp, sizeof sp, sc, sizeof sc) && !strcmp(sp, want) && !*sc);
+        coop_net_split_name(3, nm);
+        assert(!strcmp(nm, "Player 3"));
+        coop_net_stop();
+        assert(!coop_net_split_peer(sp, sizeof sp, sc, sizeof sc) && !*sp && !*sc);  // (no session)
+        // a guest: the same host and code, whatever SAVAGEWIND_COOP_GUESTCODE shows in the menu
+        CoopNetConfig join = {.mode = COOP_MODE_JOIN, .peer = "127.0.0.2:47123", .code = "ROOM42", .name = "Anna"};
+        assert(coop_net_start(&join) && !coop_net_local_join_port());
+        _putenv("SAVAGEWIND_COOP_GUESTCODE=0");
+        assert(coop_net_split_peer(sp, sizeof sp, sc, sizeof sc) && !strcmp(sp, "127.0.0.2:47123") && !strcmp(sc, "ROOM42"));
+        _putenv("SAVAGEWIND_COOP_GUESTCODE=");
+        coop_net_split_name(2, nm);
+        assert(!strcmp(nm, "Anna 2"));
+        char longname[COOP_NAME_LEN];  // (two-byte letters up to the end: cut at a whole one)
+        memset(longname, 0, sizeof longname);
+        for (int i = 0; i + 2 < COOP_NAME_LEN; i += 2) memcpy(longname + i, "\xc3\xab", 2);
+        coop_net_set_name(longname);
+        coop_net_split_name(4, nm);
+        assert(coop_name_ok(nm) && !strcmp(nm + strlen(nm) - 2, " 4"));
+        _putenv("SAVAGEWIND_COOP_SPLITJOIN=0");
+        assert(!coop_net_split_peer(sp, sizeof sp, sc, sizeof sc));
+        _putenv("SAVAGEWIND_COOP_SPLITJOIN=");
+    }
     coop_net_stop();
     _putenv("SAVAGEWIND_COOP_OPEN=");
     _putenv("SAVAGEWIND_COOP_BIND=127.0.0.1");

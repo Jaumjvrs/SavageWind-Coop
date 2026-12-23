@@ -694,11 +694,20 @@ void env_set(Env &env, const char *key, const std::string &value) {
     env.emplace_back(key, value);
 }
 
+// (SPLITJOIN) the running session takes another player of this PC
+bool can_add() {
+    char peer[64], code[64];
+    return coop_net_split_peer(peer, sizeof peer, code, sizeof code);
+}
+
+// peer / code: the room the player joins (coop_net_split_peer)
 // banner: the split banner in pane slot (no game, no co-op, no sound, no controller)
-bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, bool banner = false) {
+bool spawn_guest(const fs::path &data, const char *peer, const char *code, int pad, bool embed, int slot, bool banner = false) {
     const char *control = getenv("SAVAGEWIND_COOP_SPLIT_CONTROL");
     bool scratch = getenv("SAVAGEWIND_CONTROL") && control && *control;
     int audio = slot == 1 ? split_audio_mode() : SPLIT_AUDIO_OFF;
+    char player_name[COOP_NAME_LEN];
+    coop_net_split_name(slot + 1, player_name);
     Env env = {
         {"SAVAGEWIND_NO_AUDIO", audio == SPLIT_AUDIO_OFF ? "1" : ""},
         {"SAVAGEWIND_AUDIO_DEVICE", audio == SPLIT_AUDIO_DEVICE ? g_settings.split_audio_device : ""},
@@ -716,9 +725,10 @@ bool spawn_guest(const fs::path &data, int port, int pad, bool embed, int slot, 
         {"SAVAGEWIND_SPLIT", !g_screen.empty() ? g_screen : g_layout == COOP_SPLIT_LEFT ? "right" : "bottom"},
         {"SAVAGEWIND_PAD", std::to_string(pad)},
         {"SAVAGEWIND_COOP_PORT", ""}, {"SAVAGEWIND_COOP_BIND", ""},
-        {"SAVAGEWIND_COOP_PEER", "127.0.0.1:" + std::to_string(port)},
-        {"SAVAGEWIND_COOP_CODE", coop_net_room_code()},
-        {"SAVAGEWIND_COOP_NAME", "Player " + std::to_string(slot + 1)},
+        {"SAVAGEWIND_COOP_PEER", peer},
+        {"SAVAGEWIND_COOP_SPLIT_JOINED", coop_net_on() && !coop_net_is_host() ? "1" : ""},  // (splitaudio.inc)
+        {"SAVAGEWIND_COOP_CODE", code},
+        {"SAVAGEWIND_COOP_NAME", player_name},
         {"SAVAGEWIND_LAUNCH_FLAGS_APPLIED", ""}, {"SAVAGEWIND_REEXEC", ""},
         {"SAVAGEWIND_CONTROL", scratch ? std::to_string(atoi(control) + slot - 1) : ""},
         {"SAVAGEWIND_COOP_SPLIT_CONTROL", ""},
@@ -860,7 +870,7 @@ void update_banner() {
     publish_panes();
     bool ok = false;
     try {
-        ok = spawn_guest(prepare_banner_data(), 0, -1, true, want, true);
+        ok = spawn_guest(prepare_banner_data(), "", "", -1, true, want, true);
     } catch (const std::exception &e) {
         fprintf(stderr, "[split] banner: %s\n", e.what());
     }
@@ -930,8 +940,8 @@ bool start(SDL_Window *window, int layout, int pad) {
             }
             started_room = true;
         }
-        int port = coop_net_local_join_port();
-        if (port) {
+        char peer[64], code[64];
+        if (coop_net_split_peer(peer, sizeof peer, code, sizeof code)) {
             fs::path data = prepare_data(slot);
             if (first) g_layout = layout;
             bool embed = first ? !env_off("SAVAGEWIND_COOP_SPLITEMBED") && !split_windows() : g_container != 0;
@@ -953,7 +963,7 @@ bool start(SDL_Window *window, int layout, int pad) {
                     SDL_GetWindowPosition(window, &g_host_saved[0], &g_host_saved[1]);
                     SDL_GetWindowSize(window, &g_host_saved[2], &g_host_saved[3]);
                 }
-                launched = spawn_guest(data, port, pad, embed, slot);
+                launched = spawn_guest(data, peer, code, pad, embed, slot);
                 if (launched) {
                     g_pad = host_pad;
                     if (first) fprintf(stderr, "[split] player 1's controller: %d (%s)\n", host_pad,
@@ -968,7 +978,7 @@ bool start(SDL_Window *window, int layout, int pad) {
                 }
             }
         } else {
-            fprintf(stderr, "[split] the current co-op room is not listening on 127.0.0.1\n");
+            fprintf(stderr, "[split] a split-screen player cannot join the current co-op room from this PC\n");
         }
     } catch (const std::exception &e) {
         fprintf(stderr, "[split] %s\n", e.what());
@@ -1014,7 +1024,7 @@ bool coop_split_available() {
 bool coop_split_request(bool add, int layout, int pad) {
     if (!coop_split_available()) return false;
     if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
-                g_count >= max_guests() || (coop_net_on() && !coop_net_local_join_port()))) return false;
+                g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
     if (!g_request.compare_exchange_strong(idle, add ? pad + 4 * layout : k_remove)) return false;

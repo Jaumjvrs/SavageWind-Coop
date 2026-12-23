@@ -88,6 +88,8 @@ static void splithud_frame(void) {
         for (size_t i = 0; i < sizeof check / sizeof *check; i++) sane = sane && isfinite(check[i]);
         v.where = sane && v.life_max > 0 && v.life_max <= 4 * 40 + 4 ? hud_where() : SPLIT_WHERE_NONE;
     }
+    char area[96];
+    if (v.where != SPLIT_WHERE_NONE) v.area = local_area(area, sizeof area);
     v.towers = hud_towers(now);
     SplitHudPlayer *p = &hud->p[slot];
     uint32_t seq = p->seq;

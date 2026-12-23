@@ -625,9 +625,14 @@ static bool setup_variant(int id) { return (id >= R_NAMES && id <= R_PVP) || (id
 static bool lobby_variant(int id) {
     return (id >= R_NAMES_L && id <= R_PVP_L) || (id >= R_SPLIT_LAYOUT_L && id <= R_SPLIT_SHARE_L);
 }
+// (SPLITJOIN) the running session takes another player of this PC: our own room, or one we joined (not over Steam)
+static bool split_can_add(void) {
+    char peer[64], code[64];
+    return coop_net_split_peer(peer, sizeof peer, code, sizeof code);
+}
 static bool split_menu_available(void) {
     const char *enabled = getenv("SAVAGEWIND_COOP_SPLITMENU");
-    return (!enabled || strcmp(enabled, "0")) && coop_split_available() && (!coop_net_on() || coop_net_is_host());
+    return (!enabled || strcmp(enabled, "0")) && coop_split_available() && (!coop_net_on() || coop_net_is_host() || split_can_add());
 }
 
 extern "C" int coop_menu_target(int id) {
@@ -922,7 +927,7 @@ extern "C" void coop_menu_set(int id, int v) {
 extern "C" bool coop_menu_off(int id, int) {
     if (split_action(id) && coop_split_max() == 1 && coop_split_count()) return coop_split_pending();  // (Remove)
     if (split_action(id))
-        return coop_split_pending() || split_full() || (coop_net_on() && !coop_net_local_join_port());
+        return coop_split_pending() || split_full() || (coop_net_on() && !split_can_add());
     if (split_drop(id)) return coop_split_pending() || !coop_split_count();
     if (split_layout(id)) return coop_split_pending() || coop_split_count();
     if (split_pad(id)) return coop_split_pending() || split_full();

@@ -294,5 +294,12 @@ static void multi_report(ControlReply *r) {
         if (n >= (int)sizeof buf) break;
     }
     control_field_str(r, "avatars", buf);
+    char names[COOP_MAX_PLAYERS * (COOP_NAME_LEN + 4)] = "";  // "0:Ann 1:Bob" (test_split_join.sh)
+    for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
+        char one[COOP_NAME_LEN];
+        if ((p == me || (live >> p & 1)) && coop_net_player_name(p, one, sizeof one))
+            snprintf(names + strlen(names), sizeof names - strlen(names), "%s%d:%s", names[0] ? " " : "", p, one);
+    }
+    control_field_str(r, "names", names);
     LOG("[coop] players: me %d, partner %d, heard %02x, avatars %s\n", me, partner, live, buf);
 }

@@ -1,13 +1,32 @@
 // Part of runtime/coop.c (included there, same translation unit).
 // (2026-11-21, coop-splitaudio) Split screen's player 2 on shared speakers (runtime/split_audio.h): both games play on
 // the same speakers, so while the two players are close together (the same sounds twice) this game fades its sound
-// out, and back in once they are apart. Player 1 is the room's host: split screen always joins player 1's own room
-// (runtime/coop_split.cpp start: coop_net_local_join_port), so the host's state is player 1's position and area.
+// out, and back in once they are apart. Usually player 1 is the room's host, so the host's state is player 1's position
+// and area. (SPLITJOIN, #170) On a PC that joined someone else's room the host is another PC's player: player 1's line in
+// the window's shared block (runtime/coop_split_hud.h) is read instead (SAVAGEWIND_COOP_SPLIT_JOINED, coop_split.cpp).
 // Close: the same area and within SPLITAUDIO_NEAR_M; apart again past SPLITAUDIO_FAR_M (the gap keeps it from flapping
 // at the edge). No word from the host for 2 s, or not in a world: apart (audible). Off: SAVAGEWIND_COOP_SPLITAUDIO=0.
 #define SPLITAUDIO_NEAR_M 25.0f
 #define SPLITAUDIO_FAR_M 35.0f
 
+// Player 1's position and area from the shared block; false: no fresh line (2 s), or player 1 is not in a world
+static bool splitaudio_player1(float pos[3], uint32_t *area) {
+    static uint32_t seen;
+    static uint64_t seen_ns;
+    SplitHud *hud = coop_split_hud();
+    if (!hud) return false;
+    uint32_t s = __atomic_load_n(&hud->p[0].seq, __ATOMIC_ACQUIRE);
+    uint64_t now = plat_now_ns();
+    if (s != seen) seen = s, seen_ns = now;
+    if (!s || (s & 1) || now - seen_ns > 2000000000ull) return false;
+    SplitHudPlayer p;
+    memcpy(&p, (void *)&hud->p[0], sizeof p);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&hud->p[0].seq, __ATOMIC_ACQUIRE) != s || p.where == SPLIT_WHERE_NONE || !p.area) return false;
+    memcpy(pos, p.pos, 12);
+    *area = p.area;
+    return true;
+}
 static void splitaudio_frame(void) {
     static int on = -1, gen;
     static bool quiet;
@@ -31,8 +50,13 @@ static void splitaudio_frame(void) {
     double age;
     uint64_t session;
     uint64_t pinfo = player_info_ptr();
-    if (pinfo && local_in_world() && coop_net_get_host(&host, &age, &session) && age < 2.0 &&
-        (host.flags & COOP_FLAG_IN_WORLD)) {
+    static int joined = -1;
+    if (joined < 0) joined = getenv("SAVAGEWIND_COOP_SPLIT_JOINED") && *getenv("SAVAGEWIND_COOP_SPLIT_JOINED");
+    memset(&host, 0, sizeof host);
+    bool known = false;
+    if (joined) known = splitaudio_player1(host.pos, &host.area);
+    else known = coop_net_get_host(&host, &age, &session) && age < 2.0 && (host.flags & COOP_FLAG_IN_WORLD);
+    if (pinfo && local_in_world() && known) {
         float me[3];
         memcpy(me, (void *)(uintptr_t)(pinfo + 0x88), 12);
         char area[96];

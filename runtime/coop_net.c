@@ -4273,6 +4273,34 @@ const char *coop_net_room_code(void) {
 }
 int coop_net_local_join_port(void) { return running && host_mode ? local_join_port : 0; }
 bool coop_net_split_room(void) { return running && split_room; }
+// (SPLITJOIN, GitHub #170 by DrHammer79) Two PCs, two players each: a PC that joined a room adds players that join it too.
+// Not over Steam: both games would be the same Steam account.
+bool coop_net_split_peer(char *peer_out, size_t peer_cap, char *code_out, size_t code_cap) {
+    if (peer_cap) peer_out[0] = 0;
+    if (code_cap) code_out[0] = 0;
+    if (!running) return false;
+    if (host_mode) {
+        if (!local_join_port) return false;
+        snprintf(peer_out, peer_cap, "127.0.0.1:%d", local_join_port);
+    } else {
+        const char *v = getenv("SAVAGEWIND_COOP_SPLITJOIN");
+        char ip[INET_ADDRSTRLEN];
+        if ((v && !strcmp(v, "0")) || steam_on || !have_peer || !inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip)) return false;
+        snprintf(peer_out, peer_cap, "%s:%u", ip, (unsigned)ntohs(peer.sin_port));
+    }
+    snprintf(code_out, code_cap, "%s", room_code);
+    return true;
+}
+void coop_net_split_name(int player, char out[COOP_NAME_LEN]) {
+    int n = (int)strlen(local_name);
+    if (!running || host_mode || !n) {
+        snprintf(out, COOP_NAME_LEN, "Player %d", player);
+        return;
+    }
+    if (n > COOP_NAME_LEN - 4) n = COOP_NAME_LEN - 4;  // (room for the number; never through a UTF-8 character)
+    while (n && ((unsigned char)local_name[n] & 0xc0) == 0x80) n--;
+    snprintf(out, COOP_NAME_LEN, "%.*s %d", n, local_name, player);
+}
 
 static bool random_bytes(void *out, size_t n) {
 #ifdef _WIN32
