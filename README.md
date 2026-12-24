@@ -35,7 +35,7 @@
 |   |   |
 |---|---|
 | 🌍 **Online co-op** | Up to 8 players over the internet. One hosts, the others join with the host's address and a private room code. |
-| 🎮 **Split screen** | Up to 4 players on one PC, in one window (halves for two, quarters for three or four, with a live map in the fourth quarter for three), each with their own controller. A PC that joins an online room can add players too. Player 2 can hear their game on headphones. |
+| 🎮 **Split screen** | Up to 4 players on one PC, in one window (halves for two, quarters for three or four, with a live map in the fourth quarter for three), each with their own controller. A PC that joins an online room can add players too. Each added player can have their own name and hear their game on their own headphones. |
 | 🎙️ **Proximity voice chat** | Optional, off by default. Voices get quieter with distance in the game (push to talk or open mic), with no microphone opened while off. |
 | 🧝 **See each other & mods** | The other Link appears in your world with their gear, armor colors, animations, aim, bow, paraglider, horse and Master Cycle, with a name tag and a marker on your map. Works with mods (Mods tab and SWMM) and per-player looks (e.g. Linkle). |
 | ⚔️ **Fight together** | Enemies are in the same place for everyone, with one shared health bar (and optional extra life per player), and go after whoever is nearer. Bosses work the same way. |
@@ -202,7 +202,8 @@ Code contributed through pull requests (thank you!):
 - [@6576576](https://github.com/6576576): the crash with three or more players, joining a partner in a Divine Beast, Yiga,
   save and shrine fixes, Game Over reload guard, duplicate Korok seed fix, unstable connections (PRs #139-#142, #155,
   #156, #165).
-- [@DrHammer79](https://github.com/DrHammer79): the idea and plan for split screen on a PC that joins a room (#170).
+- [@DrHammer79](https://github.com/DrHammer79): the ideas and plans for split screen on a PC that joins a room (#170)
+  and for names and sound of each split-screen player (#172, #173).
 - [@Jesswjj](https://github.com/Jesswjj): carried orbs, ice, snow and skeleton heads, Live world in menus, safer voice
   and spawning, chained shrine objects, stuck saves, moving ball sockets (PRs #158, #161-#164, #168, #169).
 

@@ -420,6 +420,10 @@ typedef struct {
     bool coop_player_damage; // (111) host: players can hurt each other (on by default)
     int split_audio;     // (coop-splitaudio) split screen player 2's sound: SPLIT_AUDIO_* (runtime/split_audio.h), 0 off
     char split_audio_device[128];  // its output device with SPLIT_AUDIO_DEVICE (UTF-8 name; "": the default)
+    int split_audio34[2];             // (#173) the same for the players 3 and 4 (runtime/split_player.h)
+    char split_audio_device34[2][128];
+    int split_music[3];               // (#173) music of the players 2-4: SPLIT_MUSIC_*, 0 auto
+    char split_name[3][24];           // (#172) names of the players 2-4 ("": automatic)
     int split_layout;    // (0.1.1: the split screen layout did not persist) split screen layout (menu row)
     int split_pad;       // its controller choice for player 2 (menu row index, default 1)
     int split_pad1;      // (#120) player 1's controller: 0 auto (the first one), 1..4 controller n

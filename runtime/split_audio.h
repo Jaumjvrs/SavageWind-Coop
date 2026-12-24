@@ -3,7 +3,8 @@
 // on the output device SAVAGEWIND_AUDIO_DEVICE names (another output, such as headphones). Shared speakers
 // (SAVAGEWIND_SPLIT_AUDIO=shared): the default device at SPLIT_SHARED_VOLUME (SAVAGEWIND_AUDIO_GAIN), the music as
 // silence (SAVAGEWIND_NO_MUSIC=1, runtime/services/fs.c), and faded out while the two players are close together
-// (runtime/coop/splitaudio.inc) so the same sounds do not play twice.
+// (runtime/coop/splitaudio.inc) so the same sounds do not play twice. (#173) Players 3 and 4: Off or Own device, and each
+// player has a music choice (runtime/split_player.h).
 #pragma once
 #include <stdbool.h>
 
@@ -27,14 +28,14 @@ bool split_audio_default_name(char *out, int cap);      // the device the defaul
 void split_audio_duck(bool quiet);
 float split_audio_level(void);
 // (2026-12-04: a changed player 2 sound setting waited for a restart.) Player 2 sound changes live: player 1
-// writes the choice to <data root>/split-player2/split_audio.txt (at player 2's start and whenever the menu changes
+// writes the choice to <data root>/split-player<n>/split_audio.txt (at that player's start and whenever the menu changes
 // it); player 2's game reads it about once a second, sets its own environment as player 1 would have started it, and
 // bumps this number. Whatever read that environment once reads it again when the number moves (the sound output is
 // opened again, on the new device or not at all; its gain, the music, the look voices, the fade near player 1).
 // SAVAGEWIND_COOP_SPLITAUDIOLIVE=0: as before (the next start).
 int split_audio_generation(void);
 void split_audio_guest_poll(void);  // runtime/coop_split.cpp: player 2, each frame
-void split_audio_publish(void);     // runtime/coop_split.cpp: player 1, after the menu changed Player 2 sound
+void split_audio_publish(int slot);  // runtime/coop_split.cpp: player 1, after the menu changed the sound of player slot + 1
 // runtime/services/audio.c: the game's output gain now (volume setting x SAVAGEWIND_AUDIO_GAIN x the fade above, 0
 // while muted unfocused). Sound we play outside the game's mixer (co-op look voices) is scaled by it.
 float audio_output_gain(void);

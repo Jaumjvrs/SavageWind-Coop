@@ -1062,6 +1062,14 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_player_damage")) g_settings.coop_player_damage = atoi(val) != 0;
         else if (!strcmp(key, "coop_tint")) g_settings.coop_tint = atoi(val) >= 0 && atoi(val) < 8 ? atoi(val) : 0;
         else if (!strcmp(key, "split_audio")) g_settings.split_audio = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strncmp(key, "split_audio_device", 18) && (key[18] == '3' || key[18] == '4') && !key[19])  // (#173)
+            snprintf(g_settings.split_audio_device34[key[18] - '3'], sizeof g_settings.split_audio_device34[0], "%s", val);
+        else if (!strncmp(key, "split_audio", 11) && (key[11] == '3' || key[11] == '4') && !key[12])
+            g_settings.split_audio34[key[11] - '3'] = atoi(val) == 1;
+        else if (!strncmp(key, "split_music", 11) && key[11] >= '2' && key[11] <= '4' && !key[12])
+            g_settings.split_music[key[11] - '2'] = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
+        else if (!strncmp(key, "split_name", 10) && key[10] >= '2' && key[10] <= '4' && !key[11])  // (#172)
+            snprintf(g_settings.split_name[key[10] - '2'], sizeof g_settings.split_name[0], "%s", val);
         else if (!strcmp(key, "split_layout")) g_settings.split_layout = atoi(val) == 1;
         else if (!strcmp(key, "split_pad")) g_settings.split_pad = atoi(val) >= 0 && atoi(val) < 4 ? atoi(val) : 1;
         else if (!strcmp(key, "split_pad1")) g_settings.split_pad1 = atoi(val) >= 0 && atoi(val) <= 4 ? atoi(val) : 0;
@@ -1516,6 +1524,14 @@ bool settings_save_to(const char *path) {
     fprintf(f, "split_map_zoom = %d\n", g_settings.split_map_zoom);
     fprintf(f, "split_share_settings = %d\n", g_settings.split_share_settings);
     if (g_settings.split_audio_device[0]) fprintf(f, "split_audio_device = %s\n", g_settings.split_audio_device);
+    for (int i = 0; i < 2; i++) {
+        fprintf(f, "split_audio%d = %d\n", i + 3, g_settings.split_audio34[i]);
+        if (g_settings.split_audio_device34[i][0]) fprintf(f, "split_audio_device%d = %s\n", i + 3, g_settings.split_audio_device34[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        fprintf(f, "split_music%d = %d\n", i + 2, g_settings.split_music[i]);
+        if (g_settings.split_name[i][0]) fprintf(f, "split_name%d = %s\n", i + 2, g_settings.split_name[i]);
+    }
     fprintf(f, "camera_keep_stealth = %d\n", g_settings.camera_keep_stealth);
     bind_settings_save(f);
     fclose(f);

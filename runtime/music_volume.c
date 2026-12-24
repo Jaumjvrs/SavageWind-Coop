@@ -164,7 +164,18 @@ float music_gain(int volume_pct) {
 // (2026-12-04) split screen's player 2 on shared speakers: player 1's game plays the music, so none here. Player 2's
 // game started that way also reads the music files as silence (services/fs.c SAVAGEWIND_NO_MUSIC); this gain is what
 // mutes it when Player 2 sound is switched to shared speakers while it plays (runtime/split_audio.h).
-static float music_gain_now(void) { return split_audio_shared() ? 0.0f : music_gain(g_settings.music_volume); }
+// (#173) The music is a choice of its own now, so this follows SAVAGEWIND_NO_MUSIC and not the shared speakers.
+static float music_gain_now(void) {
+    static int gen = -1;
+    static bool none;
+    int now = split_audio_generation();
+    if (gen != now) {
+        const char *v = getenv("SAVAGEWIND_NO_MUSIC");
+        none = v && *v && strcmp(v, "0");
+        gen = now;
+    }
+    return none ? 0.0f : music_gain(g_settings.music_volume);
+}
 
 // ------------------------------------------------------------------ music voices
 // Every ADPCM voice the game acquires is kept with its coefficient table's hash, music or not: a stream's voices can be
@@ -255,7 +266,7 @@ int music_voice_changed(uint64_t *voice, float *vol, int max) {
     int changed = g != g_seen_gain;
     g_seen_gain = g;
     pthread_mutex_unlock(&g_lock);
-    if (changed) LOG("[music] volume %d%%: %d music voice(s) set again\n", g_settings.music_volume, n);
+    if (changed) LOG("[music] volume %d%%, gain %.2f: %d music voice(s) set again\n", g_settings.music_volume, g, n);
     return n;
 }
 

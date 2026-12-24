@@ -1,5 +1,23 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.4 (2026-12-24)
+
+For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.4 plays with 0.7.3, 0.7.2 and 0.7.1. Only a PC with
+split-screen players needs it.
+
+#### New
+- **Names for split-screen players (#172, requested by DrHammer79)**: the **Split screen** tab has a name for each of the
+  players 2-4. It is remembered; empty means the automatic name, as before. A change applies the next time the player is added.
+- **Sound for every split-screen player (#173, requested by DrHammer79)**: players 3 and 4 can now play with sound on their
+  **own device** (before, they were always silent). Shared speakers stay player 2's choice only, so the same sounds do not
+  play twice.
+- **Music on or off for each of them (#173)**: **Auto** is as before (on with an own device, off on shared speakers).
+- Sound and music changes apply at once to a player who is playing.
+
+#### Known
+- Music switched back on while playing can stay silent for tracks the game has already loaded, until it loads them again.
+- PRs #153 and #166 are not included.
+
 ## 0.7.3 (2026-12-23)
 
 For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.3 plays with 0.7.2 and 0.7.1.

@@ -218,9 +218,21 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
                     snprintf(name + strlen(name), sizeof name - strlen(name), "%s%s", i > 4 ? " " : "", argv[i]);
                 snprintf(g_settings.split_audio_device, sizeof g_settings.split_audio_device, "%s", name);
             }
-            split_audio_publish();  // (2026-12-04: a player 2 who plays gets it at once)
+            split_audio_publish(1);  // (2026-12-04: a player 2 who plays gets it at once)
             control_field_int(r, "audio", mode);
             control_field_str(r, "audio_device", g_settings.split_audio_device);
+            return;
+        }
+        // (#172, dev) coop split name <2-4> [text...]: the name as the menu's row sets it (nothing: automatic)
+        if (argc >= 4 && !strcmp(argv[2], "name")) {
+            int p = atoi(argv[3]);
+            if (p < 2 || p > 4) { control_fail(r, "Usage: coop split name 2|3|4 [text...]"); return; }
+            char t[96] = "";
+            for (int i = 4; i < argc; i++)
+                snprintf(t + strlen(t), sizeof t - strlen(t), "%s%s", i > 4 ? " " : "", argv[i]);
+            snprintf(g_settings.split_name[p - 2], sizeof g_settings.split_name[0], "%s", t);
+            settings_save();
+            control_field_str(r, "name", g_settings.split_name[p - 2]);
             return;
         }
         // (dev, 2026-12-04) this game quits as its menus' Quit to Desktop does (an SDL quit event)
