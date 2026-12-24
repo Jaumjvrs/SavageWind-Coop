@@ -21,15 +21,15 @@ static const CoopEnemyDamage *ep_find(const CoopEnemyPacket *p, uint32_t hash) {
 }
 // the next enemy packet to socket s whose entry `hash` passes `ok` (keeps the guest's link fresh meanwhile)
 static const CoopEnemyDamage *wait_enemy(SOCKET s, CoopEnemyPacket *p, uint32_t hash, int (*ok)(const CoopEnemyDamage *)) {
-    for (int i = 0; i < 80; i++) {
+    for (uint64_t until = plat_now_ns() + 10000000000ull; plat_now_ns() < until;) {
         if (!recv_kind(s,p,sizeof *p,COOP_ENEMY_MAGIC,NULL)) return NULL;
         const CoopEnemyDamage *e = ep_find(p,hash);
         if (e && (!ok || ok(e))) return e;
     }
     return NULL;
 }
-static int ev_has(SOCKET s, uint16_t type_with_origin, int tries) {
-    for (int i = 0; i < tries; i++) {
+static int ev_has(SOCKET s, uint16_t type_with_origin, int secs) {
+    for (uint64_t until = plat_now_ns() + (uint64_t)secs * 1000000000ull; plat_now_ns() < until;) {
         CoopEventPacket vp;
         if (!recv_events(s,&vp,1)) continue;  // (older datagrams may fill the socket first)
         for (int k = 0; k < vp.count; k++)
@@ -73,7 +73,7 @@ static int multiworld_main(void) {
     assert(count()==3 && coop_net_partner_id()==1);
     CoopPacket r;
     assert(recv_kind(ga,&r,sizeof r,COOP_MAGIC,from_host) && r.your_id==1 && r.role==(COOP_ROLE_PARTNER|COOP_ROLE_WORLD));
-    { int seen=0; for (int i=0;i<20 && !seen;i++) { if (!recv_kind(gb,&r,sizeof r,COOP_MAGIC,from_host)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { if (!recv_kind(gb,&r,sizeof r,COOP_MAGIC,from_host)) break;
         seen = r.your_id==2 && r.role==COOP_ROLE_WORLD; } assert(seen); }
     assert(coop_net_world_players(2.0)==((1u<<1)|(1u<<2)|(1u<<3)));
     // (every guest keeps sending its state: a guest silent for 5 s loses the partner role, 30 s its place)
@@ -117,7 +117,7 @@ static int multiworld_main(void) {
     for (int i=0;i<4;i++) enemy_send(gb,&target,502,40+i,both,2,&nm);
     { char out[48]; assert(coop_net_remote_spawn_name(sid,out,sizeof out) && !strcmp(out,"Enemy_Bokoblin_Junior")); }
     { int names=0, spawn=0;
-      for (int i=0;i<60 && !(names && spawn);i++) {
+      int i=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !(names && spawn);i++) {
           enemy_send(gb,&target,502,50+i,both,2,&nm);
           if (!recv_kind(gc,&ep,sizeof ep,COOP_ENEMY_MAGIC,NULL)) break;
           const CoopEnemyDamage *e = ep_find(&ep,sid);
@@ -133,7 +133,7 @@ static int multiworld_main(void) {
     while (coop_net_next_event(&type,data,&n)) {}
     ev_send(gb,&target,502,0,1,20,"hello",6);
     assert(coop_net_next_event_from(&type,data,&n,&origin) && type==20 && origin==2 && !strcmp((char *)data,"hello"));
-    { int hc=ev_has(gc,(uint16_t)(20|(2<<8)),40), ha=ev_has(ga,(uint16_t)(20|(2<<8)),40);
+    { int hc=ev_has(gc,(uint16_t)(20|(2<<8)),10), ha=ev_has(ga,(uint16_t)(20|(2<<8)),10);
       if (!hc || !ha) fprintf(stderr,"relay: C %d A %d; queues A %d B %d C %d; world %d %d %d\n",hc,ha,wl[1].out_count,wl[2].out_count,
                              wl[3].out_count,link_world(1),link_world(2),link_world(3));
       assert(hc && ha); }
@@ -142,15 +142,15 @@ static int multiworld_main(void) {
     assert(coop_net_next_event_from(&type,data,&n,&origin) && type==COOP_EV_AREAFX && origin==2);
     // (C keeps receiving B's first event until it acknowledges it: acknowledge, then no area effect may come)
     ev_send(gc,&target,503,1,0,0,"",0);  // (count 1 with id 0: an empty event that is ignored)
-    { int bad=0; for (int i=0;i<8;i++) { CoopEventPacket vp; if (!recv_events(gc,&vp,1)) break;
+    { int bad=0; for (int i=0;i<8;i++) { CoopEventPacket vp; if (!recv_events_soon(gc,&vp,1)) break;
         for (int k=0;k<vp.count;k++) if ((vp.e[k].type & 0xff)==COOP_EV_AREAFX) bad=1; } assert(!bad); }
     ALIVE();
     // the host's own: an ordinary event to everyone, a pairwise one to the partner (A) only
     assert(coop_net_send_event(21,"x",2));
-    assert(ev_has(gb,21,40) && ev_has(gc,21,40) && ev_has(ga,21,40));
+    assert(ev_has(gb,21,10) && ev_has(gc,21,10) && ev_has(ga,21,10));
     assert(coop_net_send_event(COOP_EV_AREAFX,arrow,sizeof arrow));
-    assert(ev_has(ga,COOP_EV_AREAFX,40));
-    { int bad=0; for (int i=0;i<10;i++) { CoopEventPacket vp; if (!recv_events(gb,&vp,1)) break;
+    assert(ev_has(ga,COOP_EV_AREAFX,10));
+    { int bad=0; for (int i=0;i<10;i++) { CoopEventPacket vp; if (!recv_events_soon(gb,&vp,1)) break;
         for (int k=0;k<vp.count;k++) if ((vp.e[k].type & 0xff)==COOP_EV_AREAFX) bad=1; } assert(!bad); }
     // (white box: no pairwise event waits in B's or C's queue)
     for (int L=2;L<=3;L++) for (int k=0;k<wl[L].out_count;k++) assert((wl[L].out[k].type & 0xff)!=COOP_EV_AREAFX);
@@ -320,7 +320,7 @@ static int multiobj_main(void) {
     unsigned char evo[48]={0};
     ev_send(gc,&target,503,0,1,8,evo,sizeof evo);
     assert(coop_net_next_event_from(&type,data,&n,&origin) && type==8 && origin==3);
-    assert(ev_has(ga,(uint16_t)(8|(3<<8)),40) && ev_has(gb,(uint16_t)(8|(3<<8)),40));
+    assert(ev_has(ga,(uint16_t)(8|(3<<8)),10) && ev_has(gb,(uint16_t)(8|(3<<8)),10));
     printf("PASS multi-objects: claims from every guest, merged views with the owner's id, own claim not sent back, "
            "ties to the lower id (host first), host's objects to all, EV_OBJ relayed with origin, owner id validated\n");
     closesocket(ga); closesocket(gb); closesocket(gc);

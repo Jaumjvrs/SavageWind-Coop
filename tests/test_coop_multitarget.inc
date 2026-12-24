@@ -25,7 +25,7 @@ static int states_from(SOCKET s, int origin, int ms) {
 static int no_areafx(SOCKET s, int tries) {
     for (int i = 0; i < tries; i++) {
         CoopEventPacket vp;
-        if (!recv_events(s,&vp,1)) break;
+        if (!recv_events_soon(s,&vp,1)) break;
         for (int k = 0; k < vp.count; k++) if ((vp.e[k].type & 0xff) == COOP_EV_AREAFX) return 0;
     }
     return 1;
@@ -55,7 +55,7 @@ static int multitarget_main(void) {
 
     // 1. the host's hit on C's avatar: C only
     assert(coop_net_send_event_to(3,COOP_EV_AREAFX,arrow,sizeof arrow));
-    assert(ev_has(gc,COOP_EV_AREAFX,40));
+    assert(ev_has(gc,COOP_EV_AREAFX,10));
     for (int L=1;L<=2;L++) for (int k=0;k<wl[L].out_count;k++) assert((wl[L].out[k].type & 0xff)!=COOP_EV_AREAFX);
     assert(!coop_net_send_event_to(0,COOP_EV_AREAFX,arrow,sizeof arrow));  // (the host itself)
     assert(!coop_net_send_event_to(9,COOP_EV_AREAFX,arrow,sizeof arrow));  // (no such player)
@@ -64,7 +64,7 @@ static int multitarget_main(void) {
     // 2. B's hit on C's avatar: passed on to C with origin 2; the host does not apply it, A does not get it
     ev_send(gb,&target,702,0,1,(uint16_t)(COOP_EV_AREAFX|(3<<8)),arrow,sizeof arrow);
     assert(!coop_net_next_event_from(&type,data,&n,&origin));
-    assert(ev_has(gc,(uint16_t)(COOP_EV_AREAFX|(2<<8)),40));
+    assert(ev_has(gc,(uint16_t)(COOP_EV_AREAFX|(2<<8)),10));
     for (int k=0;k<wl[1].out_count;k++) assert((wl[1].out[k].type & 0xff)!=COOP_EV_AREAFX);
     assert(no_areafx(ga,6));
 
@@ -129,7 +129,7 @@ static int multitarget_guest_main(void) {
     assert(coop_net_send_event_to(2,COOP_EV_AREAFX,arrow,sizeof arrow));
     { CoopEventPacket vp; assert(recv_events(host,&vp,1) && vp.e[0].type==(uint16_t)(COOP_EV_AREAFX|(2<<8))); }
     assert(coop_net_send_event_to(0,COOP_EV_AREAFX,arrow,sizeof arrow));
-    { int seen=0; for (int i=0;i<10 && !seen;i++) { CoopEventPacket vp; if (!recv_events(host,&vp,1)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { CoopEventPacket vp; if (!recv_events(host,&vp,1)) break;
         for (int k=0;k<vp.count;k++) if (vp.e[k].type==COOP_EV_AREAFX) seen=1; } assert(seen); }
     printf("PASS multi-target-guest: a hit for player 2 carries 2 in the type's high byte, one for the host 0, none to ourselves\n");
     closesocket(host);

@@ -14,7 +14,7 @@ static int ho_guest_runs(const CoopEnemyPacket *p) {  // a guest's rule (enemies
 static int ho_has(const void *v) { return ep_find(v, HO_ENEMY) != NULL; }
 // the next enemy packet to s (the guests' reports kept fresh meanwhile by `keep`)
 static int ho_next(SOCKET s, CoopEnemyPacket *p, void (*keep)(void)) {
-    for (int i = 0; i < 40; i++) {
+    for (uint64_t until = plat_now_ns() + 10000000000ull; plat_now_ns() < until;) {
         keep();
         if (recv_kind(s, p, sizeof *p, COOP_ENEMY_MAGIC, NULL)) return 1;
     }
@@ -74,7 +74,7 @@ static int multihandover_main(void) {
     for (int i = 0; i < 4; i++) ho_keep();
     assert(ho_one_runner(1, "A runs it"));
     { CoopEnemyPacket pb; int pos = 0;  // (B follows A's position)
-      for (int i = 0; i < 10 && !pos; i++) if (ho_next(ho_b, &pb, ho_keep)) {
+      for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !pos;) if (ho_next(ho_b, &pb, ho_keep)) {
           const CoopEnemyDamage *e = ep_find(&pb, HO_ENEMY);
           pos = e && (e->flags & COOP_ENEMY_POS) && e->pos[0] == 55; }
       assert(pos); }

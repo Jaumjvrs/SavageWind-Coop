@@ -310,7 +310,7 @@ static uint64_t request_challenge(SOCKET sender, struct sockaddr_in *target, con
     assert(coop_sendto(sender, p, sizeof *p, target) == sizeof *p);
     DWORD timeout = 1000;
     assert(!setsockopt(sender, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof timeout));
-    for (int i = 0; i < 100; i++) {
+    for (uint64_t until = plat_now_ns() + 10000000000ull; plat_now_ns() < until;) {
         int n = recv(sender, (char *)wire, sizeof wire, 0);
         assert(n > 0);
         if (tag_check(wire, n) != sizeof(CoopChallenge)) continue;
@@ -429,16 +429,19 @@ static int sim_main(void) {
 // `test_coop_net events`: reliable events (in order, once, resent until acknowledged) and run-time enemy names.
 // (limited by time, not by packets: the game's other packets pile up in the socket while the test sleeps, more of them on a
 // slow machine; 40 packets were not enough on GitHub under the thread checker, 2026-12-24)
-static bool recv_events(SOCKET s, CoopEventPacket *out, int min_count) {
-    for (uint64_t end = plat_now_ns() + 3000000000ull; plat_now_ns() < end;) {
+static bool recv_events_ms(SOCKET s, CoopEventPacket *out, int min_count, int ms) {
+    for (uint64_t end = plat_now_ns() + (uint64_t)ms * 1000000ull; plat_now_ns() < end;) {
         unsigned char wire[MAX_DATAGRAM + COOP_TAG + 1];
-        DWORD tmo = 200; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char *)&tmo,sizeof tmo);
+        DWORD tmo = 50; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char *)&tmo,sizeof tmo);
         int n = recv(s,(char *)wire,sizeof wire,0);
         if (n > 0) n = tag_check(wire,n);  // (protocol 53: the sender's join-code tag)
         if (n == (int)sizeof *out) { memcpy(out,wire,sizeof *out); if (out->magic==COOP_EVENT_MAGIC && out->count>=min_count) return true; }
     }
     return false;
 }
+static bool recv_events(SOCKET s, CoopEventPacket *out, int min_count) { return recv_events_ms(s,out,min_count,3000); }
+// for "nothing (more) may come": a short wait, or the players count as gone (5 s) and old packets pile up for the next check
+static bool recv_events_soon(SOCKET s, CoopEventPacket *out, int min_count) { return recv_events_ms(s,out,min_count,600); }
 static int events_main(void) {
     WSADATA w; assert(!WSAStartup(MAKEWORD(2,2),&w));
     SOCKET sender = socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
@@ -458,7 +461,7 @@ static int events_main(void) {
     // The peer acknowledges the first: only the second is resent.
     CoopEventPacket in={0}; in.magic=COOP_EVENT_MAGIC; in.version=COOP_VERSION; in.session=301; in.echo=local_session;
     in.ack=1; sendto(sender,(char *)&in,sizeof in,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
-    { bool seen=false; for (int i=0;i<40 && !seen;i++) seen=recv_events(sender,&vp,1) && vp.count==1 && vp.e[0].id==2;
+    { bool seen=false; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) seen=recv_events(sender,&vp,1) && vp.count==1 && vp.e[0].id==2;
       assert(seen); }
     // Its events: a gap waits; then in order, once.
     in.ack=2; in.count=1; in.e[0]=(CoopEvent){.id=2,.type=21,.len=1};
@@ -471,7 +474,7 @@ static int events_main(void) {
     assert(coop_net_next_event(&type,data,&n) && type==20 && n==2);
     assert(coop_net_next_event(&type,data,&n) && type==21 && n==1);
     assert(!coop_net_next_event(&type,data,&n));
-    { bool seen=false; for (int i=0;i<40 && !seen;i++) seen=recv_events(sender,&vp,0) && vp.ack==2 && vp.count==0;
+    { bool seen=false; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) seen=recv_events(sender,&vp,0) && vp.ack==2 && vp.count==0;
       assert(seen); }  // (our ack; ours all delivered. Older packets may still be queued in the socket first.)
     in.e[0].len=COOP_EVENT_DATA+1; in.e[0].id=3; in.count=1;  // too long: dropped
     sendto(sender,(char *)&in,sizeof in,0,(struct sockaddr *)&target,sizeof target); Sleep(150);
@@ -829,7 +832,7 @@ static int events_main(void) {
       p.seq++; deliver(sender,&target,&p,0);
       assert(coop_net_send_event_to(partner_pid,COOP_EV_SHRINE_RIDE,&e,sizeof e));
       bool seen=false;
-      for (int i=0;i<40 && !seen;i++) seen=recv_events(sender,&vp,1) && vp.e[0].type==COOP_EV_SHRINE_RIDE;
+      for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) seen=recv_events(sender,&vp,1) && vp.e[0].type==COOP_EV_SHRINE_RIDE;
       assert(seen && vp.e[0].len==sizeof e);
       memcpy(&got,vp.e[0].data,sizeof got); assert(!memcmp(&got,&e,sizeof e));
       assert(!shrine_payload_ok(COOP_EV_SHRINE_RIDE,&e,sizeof e - 1));
@@ -1162,7 +1165,7 @@ static int events_main(void) {
       result.accepted=1; assert(!coop_net_send_event(COOP_EV_DISH_RESULT,&result,sizeof result));
       assert(coop_net_send_event_to(partner_pid,COOP_EV_DISH_RESULT,&result,sizeof result));
       bool seen=false;
-      for (int i=0;i<40 && !seen;i++) {
+      for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) {
           if (!recv_events(sender,&vp,1)) continue;
           for (int j=0;j<vp.count;j++)
               if (vp.e[j].type==COOP_EV_DISH_RESULT && vp.e[j].len==sizeof result && !memcmp(vp.e[j].data,&result,sizeof result))
@@ -1249,7 +1252,7 @@ static int events_main(void) {
 // tree to the other guest with its id, world data only from the partner, per-player views, the partner hand-over.
 // `test_coop_net multi-guest`: a guest told it is an extra player: no partner, views by origin, no events.
 static int recv_kind(SOCKET s, void *out, int size, uint32_t magic, int (*want)(const void *)) {
-    for (int tries = 0; tries < 60; tries++) {
+    for (uint64_t until = plat_now_ns() + 3000000000ull; plat_now_ns() < until;) {
         unsigned char wire[MAX_DATAGRAM + COOP_TAG + 1];
         DWORD tmo = 200; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char *)&tmo,sizeof tmo);
         int n = recv(s,(char *)wire,sizeof wire,0);
@@ -1303,12 +1306,12 @@ static int multi_main(void) {
     b.stasisfx=(CoopStasisFx){.hash=830217036, .serial=7, .foe_ticks=45, .direction={0,0,-127}, .charge=25,
                              .flags=COOP_STASISFX_ARROW|COOP_STASISFX_VISIBLE};
     deliver(gb,&target,&b,0);
-    { int seen=0; for (int i=0;i<10 && !seen;i++) seen=recv_kind(ga,&r,sizeof r,COOP_MAGIC,from_guest2) && r.seq==2;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) seen=recv_kind(ga,&r,sizeof r,COOP_MAGIC,from_guest2) && r.seq==2;
       assert(seen && r.pos[0]==223 && r.session==local_session && r.echo==201 && r.your_id==1 && r.role==0);
       assert((r.flags & COOP_FLAG_MAGBEAM) && r.magbeam_tip[0]==229.5f);
       assert(!memcmp(&r.stasisfx,&b.stasisfx,sizeof r.stasisfx)); }
     a.seq=3; a.pos[0]=112; deliver(ga,&target,&a,0);
-    { int seen=0; for (int i=0;i<60 && !seen;i++) { CoopPacket q; if (!recv_kind(gb,&q,sizeof q,COOP_MAGIC,NULL)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { CoopPacket q; if (!recv_kind(gb,&q,sizeof q,COOP_MAGIC,NULL)) break;
         seen = q.origin==1 && q.pos[0]==112 && q.echo==202; } assert(seen); }
     // B's AS tree is relayed to A with B's id
     { CoopAsTreePacket ap={0}; ap.magic=COOP_ASTREE_MAGIC; ap.version=COOP_VERSION; ap.session=202; ap.echo=local_session;
@@ -1356,9 +1359,9 @@ static int multi_main(void) {
     assert(coop_net_partner_id()==2);
     assert(coop_net_get_remote(&rs,&age) && rs.pos[0]==223);
     a.seq++; deliver(ga,&target,&a,0); assert(coop_net_partner_id()==2);
-    { int seen=0; for (int i=0;i<200 && !seen;i++) { if (!recv_kind(gb,&r,sizeof r,COOP_MAGIC,from_host)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { if (!recv_kind(gb,&r,sizeof r,COOP_MAGIC,from_host)) break;
         seen = r.your_id==2 && r.role==COOP_ROLE_PARTNER; } assert(seen); }
-    { int seen=0; for (int i=0;i<200 && !seen;i++) { if (!recv_kind(ga,&r,sizeof r,COOP_MAGIC,from_host)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { if (!recv_kind(ga,&r,sizeof r,COOP_MAGIC,from_host)) break;
         seen = r.your_id==1 && r.role==0; } assert(seen); }
     printf("PASS multi: ids, partner role, relay of state and tree with the sender's id, views, world data from the "
            "partner only, id validation, third guest, partner hand-over\n");
@@ -1403,7 +1406,7 @@ static int multi_guest_main(void) {
     assert(coop_net_players(2.0)==((1u<<0)|(1u<<1)));
     // our own state carries our id
     CoopPacket r; CoopState me={0}; me.pos[0]=5; me.flags=COOP_FLAG_IN_WORLD; coop_net_set_local(&me);
-    { int seen=0; for (int i=0;i<20 && !seen;i++) { if (!recv_kind(host,&r,sizeof r,COOP_MAGIC,NULL)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { if (!recv_kind(host,&r,sizeof r,COOP_MAGIC,NULL)) break;
         seen = r.origin==2 && r.pos[0]==5; } assert(seen); }
     // promoted to partner: the partner calls see the host again
     h.seq=2; h.role=COOP_ROLE_PARTNER; deliver(host,&target,&h,0);
@@ -1504,7 +1507,7 @@ static int names_main(void) {
     np.e[0].tint=COOP_TINT_BLUE|(2<<4); SENDN(np);  // (multi-look) a second look, same colour
     assert(coop_net_player_look(1)==2 && coop_net_player_tint(1)==COOP_TINT_BLUE);
     coop_net_set_look(2);
-    { bool seen=false; for (int i=0;i<10 && !seen;i++) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,names_has)) continue;
+    { bool seen=false; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,names_has)) continue;
         seen = q.e[0].tint==(COOP_TINT_RED|(2<<4)) && q.e[1].tint==(COOP_TINT_BLUE|(2<<4)); } assert(seen); }
     coop_net_set_look(0); np.e[0].tint=COOP_TINT_BLUE; SENDN(np); assert(coop_net_player_look(1)==0);
     assert(r.enemy_hp==0+1);  // (101) the host's enemy life (default 0: off) to its guests
@@ -1525,7 +1528,7 @@ static int names_main(void) {
     assert(coop_net_start(&c) && coop_net_on() && !coop_net_env_driven() && !coop_net_is_host() && local_session!=old);
     getsockname(sock,(struct sockaddr *)&target,&len); target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     // the "host" (ga) answers the guest's state; then its name list arrives and the guest's name goes out
-    { int seen=0; for (int i=0;i<20 && !seen;i++) { CoopPacket g; if (!recv_kind(ga,&g,sizeof g,COOP_MAGIC,NULL)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { CoopPacket g; if (!recv_kind(ga,&g,sizeof g,COOP_MAGIC,NULL)) break;
         seen = g.session==local_session; } assert(seen); }  // (older ones from the stopped host may still be queued)
     CoopPacket h={0}; h.magic=COOP_MAGIC; h.version=COOP_VERSION; h.session=401; h.echo=local_session; h.seq=1;
     h.your_id=1; h.role=COOP_ROLE_PARTNER; h.players=7; deliver(ga,&target,&h,0); assert(coop_net_my_id()==1);
@@ -1565,7 +1568,7 @@ static int names_main(void) {
     assert(coop_net_player_session(1)==local_session && coop_net_player_session(0)==401 && coop_net_player_session(2)==0);  // (108)
     assert(!strcmp(names[0],"Host") && !strcmp(names[2],"Third") && names[1][0]==0 && pings[2]==42);
     assert(coop_net_player_tint(2)==COOP_TINT_PURPLE && coop_net_player_tint(0)==COOP_TINT_GREEN && coop_net_player_tint(1)==COOP_TINT_YELLOW);
-    { int seen=0; for (int i=0;i<20 && !seen;i++) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,NULL)) break;
+    { int seen=0; for (uint64_t until=plat_now_ns()+10000000000ull; plat_now_ns()<until && !seen;) { CoopNamePacket q; if (!recv_kind(ga,&q,sizeof q,COOP_NAME_MAGIC,NULL)) break;
         seen = q.count==1 && q.e[0].pid==1 && !strcmp(q.e[0].name,"Joiner") && q.e[0].tint==COOP_TINT_YELLOW && q.echo==401 && q.echo_t_ns==777; } assert(seen); }
     n=coop_net_lobby(le,8);
     assert(n==3 && le[0].me && le[0].pid==1 && le[1].pid==0 && le[1].host && !strcmp(le[1].name,"Host") &&

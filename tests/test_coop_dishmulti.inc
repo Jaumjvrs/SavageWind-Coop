@@ -12,8 +12,8 @@ static CoopDishOffer dm_offer(uint64_t from, uint64_t to, int from_pid, int to_p
     return o;
 }
 // the next dish event on s with that type|origin<<8; its payload in out
-static int dm_take(SOCKET s, uint16_t type_with_origin, void *out, int len, int tries) {
-    for (int i = 0; i < tries; i++) {
+static int dm_take(SOCKET s, uint16_t type_with_origin, void *out, int len, int secs) {
+    for (uint64_t until = plat_now_ns() + (uint64_t)secs * 1000000000ull; plat_now_ns() < until;) {
         CoopEventPacket vp;
         if (!recv_events(s, &vp, 1)) continue;
         for (int k = 0; k < vp.count; k++)
@@ -29,7 +29,7 @@ static int dm_ids(SOCKET s, uint16_t type_with_origin, int tries) {
     uint32_t ids[16]; int n = 0;
     for (int i = 0; i < tries; i++) {
         CoopEventPacket vp;
-        if (!recv_events(s, &vp, 1)) break;
+        if (!recv_events_soon(s, &vp, 1)) break;
         for (int k = 0; k < vp.count; k++) {
             if (vp.e[k].type != type_with_origin) continue;
             int j = 0; while (j < n && ids[j] != vp.e[k].id) j++;
@@ -41,7 +41,7 @@ static int dm_ids(SOCKET s, uint16_t type_with_origin, int tries) {
 static int dm_none(SOCKET s, int tries) {
     for (int i = 0; i < tries; i++) {
         CoopEventPacket vp;
-        if (!recv_events(s, &vp, 1)) break;
+        if (!recv_events_soon(s, &vp, 1)) break;
         for (int k = 0; k < vp.count; k++) {
             int t = vp.e[k].type & 0xff;
             if (t == COOP_EV_DISH || t == COOP_EV_DISH_RESULT) return 0;
@@ -85,7 +85,7 @@ static int multidish_main(void) {
     assert(coop_dish_offer_ok(&o));
     ev_send(gb,&target,902,0,1,(uint16_t)(COOP_EV_DISH|(3<<8)),&o,sizeof o);
     assert(!coop_net_next_event_from(&type,data,&n,&origin));
-    assert(dm_take(gc,(uint16_t)(COOP_EV_DISH|(2<<8)),&got,sizeof got,40));
+    assert(dm_take(gc,(uint16_t)(COOP_EV_DISH|(2<<8)),&got,sizeof got,10));
     assert(got.to==903 && got.from==902 && got.from_pid==2 && got.to_pid==3 && !memcmp(&got.dish,&o.dish,sizeof o.dish));
     assert(dm_none(ga,6));
     // 2. bad ones from B: another sender's session, C's wrong session, a wrong sender / receiver id: all dropped
@@ -105,7 +105,7 @@ static int multidish_main(void) {
     CoopDishResult rbad = r; rbad.to = 901;
     ev_send(gc,&target,903,0,1,(uint16_t)(COOP_EV_DISH_RESULT|(2<<8)),&rbad,sizeof rbad);
     ev_send(gc,&target,903,0,2,(uint16_t)(COOP_EV_DISH_RESULT|(2<<8)),&r,sizeof r);
-    assert(dm_take(gb,(uint16_t)(COOP_EV_DISH_RESULT|(3<<8)),&rgot,sizeof rgot,40) && !memcmp(&rgot,&r,sizeof r));
+    assert(dm_take(gb,(uint16_t)(COOP_EV_DISH_RESULT|(3<<8)),&rgot,sizeof rgot,10) && !memcmp(&rgot,&r,sizeof r));
     assert(!coop_net_next_event_from(&type,data,&n,&origin));
     // 4. B's offer for the host (target 0): ours, origin 2; one naming player 3 as receiver is not ours
     CoopDishOffer h = dm_offer(902,local_session,2,0,2);
@@ -124,7 +124,7 @@ static int multidish_main(void) {
     wrong = mine; wrong.from_pid = 1; assert(!coop_net_send_event_to(3,COOP_EV_DISH,&wrong,sizeof wrong));
     dm_drain(gc);
     assert(coop_net_send_event_to(3,COOP_EV_DISH,&mine,sizeof mine));
-    assert(dm_take(gc,COOP_EV_DISH,&got,sizeof got,40) && !memcmp(&got,&mine,sizeof mine));
+    assert(dm_take(gc,COOP_EV_DISH,&got,sizeof got,10) && !memcmp(&got,&mine,sizeof mine));
     assert(dm_none(ga,4) && dm_ids(gb,COOP_EV_DISH,4)==0);
     printf("PASS multi-dish: guest -> guest offer passed on with the receiver's session (origin, not applied, nobody "
            "else), bad sessions / ids dropped, the answer goes back the same way, the host's offer to one guest only\n");
@@ -152,12 +152,12 @@ static int multidish_guest_main(void) {
     CoopDishOffer o = dm_offer(local_session,0,3,2,1), got;
     CoopDishOffer wrong = o; wrong.to = 555; assert(!coop_net_send_event_to(2,COOP_EV_DISH,&wrong,sizeof wrong));
     assert(coop_net_send_event_to(2,COOP_EV_DISH,&o,sizeof o));
-    assert(dm_take(host,(uint16_t)(COOP_EV_DISH|(2<<8)),&got,sizeof got,40) && !memcmp(&got,&o,sizeof o));
+    assert(dm_take(host,(uint16_t)(COOP_EV_DISH|(2<<8)),&got,sizeof got,10) && !memcmp(&got,&o,sizeof o));
     // to the host: its session
     CoopDishOffer oh = dm_offer(local_session,801,3,0,2);
     wrong = oh; wrong.to = 0; assert(!coop_net_send_event_to(0,COOP_EV_DISH,&wrong,sizeof wrong));
     assert(coop_net_send_event_to(0,COOP_EV_DISH,&oh,sizeof oh));
-    assert(dm_take(host,COOP_EV_DISH,&got,sizeof got,40) && !memcmp(&got,&oh,sizeof oh));
+    assert(dm_take(host,COOP_EV_DISH,&got,sizeof got,10) && !memcmp(&got,&oh,sizeof oh));
     // an offer of player 2 passed on by the host (origin 2): ours only when it names us (id 3, our session)
     uint16_t type; int n, origin; unsigned char data[COOP_EVENT_DATA];
     while (coop_net_next_event(&type,data,&n)) {}
