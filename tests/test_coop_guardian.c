@@ -9,6 +9,9 @@
 #include <string.h>
 
 #include "coop_net.h"
+#include "coop_switch.h"
+#define COOP_COMMON_MATH_ONLY
+#include "coop/coop_common.h"
 
 #define RT_ON_RESET(fn) static void fn(void)
 #define LOG(...) ((void)0)
@@ -54,17 +57,6 @@ static void ST64(uint64_t a, uint64_t v) { memcpy((void *)(uintptr_t)a, &v, 8); 
 static float LDF32(uint64_t a) { float v; memcpy(&v, (const void *)(uintptr_t)a, 4); return v; }
 static void STF32(uint64_t a, float v) { memcpy((void *)(uintptr_t)a, &v, 4); }
 
-static float dist3(const float a[3], const float b[3]) {
-    float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-static bool env_on(const char *name, int *cache) {
-    if (*cache < 0) {
-        const char *v = getenv(name);
-        *cache = !(v && !strcmp(v, "0"));
-    }
-    return *cache != 0;
-}
 
 static uint64_t fake_now_ns = 10000000000ull;
 uint64_t plat_now_ns(void) { return fake_now_ns; }

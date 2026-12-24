@@ -30,7 +30,7 @@ static uint32_t hud_towers(uint64_t now) {
     static uint64_t next_ns;
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_MAPFOG");
+        on = sw_on(MAPFOG);
         for (int t = 0; t < 15; t++) {
             char n[16];
             snprintf(n, sizeof n, "MapTower_%02d", t + 1);
@@ -61,7 +61,7 @@ static uint32_t hud_towers(uint64_t now) {
 static void splithud_frame(void) {
     static int on = -1;
     static uint64_t next_ns;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPLITMAP") && !strcmp(getenv("SAVAGEWIND_COOP_SPLITMAP"), "0"));
+    if (on < 0) on = sw_on(SPLITMAP);
     uint64_t now = plat_now_ns();
     if (!on || now < next_ns) return;
     next_ns = now + 50000000ull;  // (20 a second; the banner glides the dots between lines)
@@ -71,7 +71,7 @@ static void splithud_frame(void) {
     if (!slot) hud->zoom = g_settings.split_map_zoom;
     SplitHudPlayer v;
     memset(&v, 0, sizeof v);
-    const char *env_name = getenv("SAVAGEWIND_COOP_NAME");
+    const char *env_name = sw_text(NAME);
     snprintf(v.name, sizeof v.name, "%s", env_name && *env_name ? env_name : g_settings.coop_name[0] ? g_settings.coop_name : "Player 1");
     uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
     if (pinfo && in_guest(pa) && local_in_world()) {

@@ -40,7 +40,7 @@ static bool sw_probe;  // (`coop switch` was used: look for switches even when p
 static struct { uint32_t hash; uint64_t until; } sw_remote[SW_MAX];  // pressed in their game (by hash)
 static bool switch_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SWITCH") && !strcmp(getenv("SAVAGEWIND_COOP_SWITCH"), "0"));
+    if (on < 0) on = sw_on(SWITCH);
     return on;
 }
 // Hit switches (crystals: SwitchHit, SwitchHitOnce; arrow targets DgnObj_SwitchTarget*) have no plate. The Dungeon034
@@ -263,7 +263,7 @@ static uint64_t sw_windmill_action(uint64_t actor) {
 }
 static bool sw_spin_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_PINSPIN") && !strcmp(getenv("SAVAGEWIND_COOP_PINSPIN"), "0"));
+    if (on < 0) on = sw_on(PINSPIN);
     return on;
 }
 // true: this switch is a pinwheel copy we spin (its action found, PINSPIN on)

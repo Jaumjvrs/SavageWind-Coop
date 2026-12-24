@@ -17,6 +17,7 @@
 // Co-op > Map zoom (Near / Normal / Far: the user's girlfriend's idea).
 #include <SDL3/SDL.h>
 #include "imgui.h"
+#include "../coop_switch.h"
 #include "i18n.h"
 #include <float.h>
 #include <math.h>
@@ -318,11 +319,11 @@ static std::vector<uint8_t> load_hearts(std::vector<uint8_t> &stamps, std::vecto
 
 // (runtime/nvn/vulkan/device.c boot_splash_banner; the main thread) the game files' folder
 extern "C" void coop_banner_init(const char *root) {
-    const char *off = getenv("SAVAGEWIND_COOP_SPLITMAP");
+    const char *off = sw_text(SPLITMAP);
     if (off && !strcmp(off, "0")) return;
     snprintf(g_romfs, sizeof g_romfs, "%s/romfs", root && *root ? root : "extracted");
     snprintf(g_dir, sizeof g_dir, "%s/UI/MapTex/MainField", g_romfs);
-    const char *fog = getenv("SAVAGEWIND_COOP_MAPFOG");
+    const char *fog = sw_text(MAPFOG);
     if (fog && !strcmp(fog, "0")) g_towers = SPLIT_TOWERS_ALL, g_towers_known = true;
     g_on = true;
 }
@@ -483,7 +484,7 @@ extern "C" bool coop_banner_draw(ImDrawList *dl, ImVec2 ds, float s, ImFont *fon
 
     // the layout: the map over the whole window (2026-11-27: map only); the old party panel
     // (hearts, stamina, where) on the left with SAVAGEWIND_COOP_SPLITPANEL=1
-    const char *pv = getenv("SAVAGEWIND_COOP_SPLITPANEL");
+    const char *pv = sw_text(SPLITPANEL);
     bool panel = pv && pv[0] == '1';
     float panel_w = panel ? ds.x * 0.34f : 0;
     ImVec2 m0(panel_w, 0), m1(ds.x, ds.y);
@@ -596,7 +597,7 @@ extern "C" bool coop_banner_draw(ImDrawList *dl, ImVec2 ds, float s, ImFont *fon
     // Players standing together would print their names on one spot ("Plaμm 2"): a name that would overlap one already
     // drawn moves down a line (SAVAGEWIND_COOP_MAPLABELSTACK=0: off).
     static int stack_on = -1;
-    if (stack_on < 0) { const char *e = getenv("SAVAGEWIND_COOP_MAPLABELSTACK"); stack_on = !(e && !strcmp(e, "0")); }
+    if (stack_on < 0) { const char *e = sw_text(MAPLABELSTACK); stack_on = !(e && !strcmp(e, "0")); }
     ImVec2 lab_a[SPLIT_HUD_PLAYERS], lab_b[SPLIT_HUD_PLAYERS];
     int nlab = 0;
     for (int i = SPLIT_HUD_PLAYERS - 1; i >= 0; i--) {

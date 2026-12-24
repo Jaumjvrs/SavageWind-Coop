@@ -26,7 +26,7 @@ static const char *const arrow_names[COOP_ARROW_TYPES] = {"NormalArrow", "BombAr
                                                           "FireArrow",   "IceArrow",    "ElectricArrow"};
 static bool arrows_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ARROWS") && !strcmp(getenv("SAVAGEWIND_COOP_ARROWS"), "0"));
+    if (on < 0) on = sw_on(ARROWS);
     return on;
 }
 static struct Arrow {
@@ -49,7 +49,7 @@ static struct Arrow {
 // it. Receivers fly a physics-free Dm_CoopW_*Arrow puppet along the ballistic arc (never deals damage or doubles the
 // hit). SAVAGEWIND_COOP_ARROWFLY=0 turns it off.
 static int arrow_fly_c = -1;
-static bool arrow_fly_on(void) { return env_on("SAVAGEWIND_COOP_ARROWFLY", &arrow_fly_c); }
+static bool arrow_fly_on(void) { return sw_on_c(ARROWFLY, &arrow_fly_c); }
 static float arrow_bow_gravity(const char *bow) {
     if (!strcmp(bow, "Weapon_Bow_014")) return -7.0f;  // Phrenic Bow
     if (!strcmp(bow, "Weapon_Bow_023")) return -2.8f;  // Ancient Bow
@@ -100,7 +100,7 @@ static void arrow_fly_send_stop(struct Arrow *r, const float pos[3]) {
 #define ARROW_FOE_DMG 4
 #define ARROW_FOE_IDLE_NS 6000000000ull  // an enemy's arrow that has not flown after this long is let go
 static int foe_arrows_c = -1;
-static bool foe_arrows_on(void) { return env_on("SAVAGEWIND_COOP_FOE_ARROWS", &foe_arrows_c); }
+static bool foe_arrows_on(void) { return sw_on_c(FOE_ARROWS, &foe_arrows_c); }
 static int foe_arrow_hits;  // (tests)
 static int arrows_hits;  // (tests: hits told the other game since start)
 
@@ -231,7 +231,7 @@ static uint64_t arrow_on_string(void) {
 // avatar nearest to it, and a hit on an extra player's avatar goes to that player only (coop_net_send_event_to,
 // protocol 60). SAVAGEWIND_COOP_MULTIHITS=0: only the partner's avatar is hit (as before).
 static int multihits_c = -1;
-static bool multihits_on(void) { return env_on("SAVAGEWIND_COOP_MULTIHITS", &multihits_c); }
+static bool multihits_on(void) { return sw_on_c(MULTIHITS, &multihits_c); }
 static const struct RemoteAv *arrow_target;  // (arrows_frame) the avatar the arrow is tested against now
 
 static void arrow_hit_send(struct Arrow *r, const float p[3], const float dir_in[3], float dist, float v, const char *how) {
@@ -254,7 +254,7 @@ static void arrow_hit_send(struct Arrow *r, const float p[3], const float dir_in
 static void arrows_frame(Cpu *c) {
     (void)c;
     static bool trace_read, trace;
-    if (!trace_read) trace_read = true, trace = getenv("SAVAGEWIND_COOP_ARROWTRACE") && strcmp(getenv("SAVAGEWIND_COOP_ARROWTRACE"), "0");
+    if (!trace_read) trace_read = true, trace = sw_text(ARROWTRACE) && strcmp(sw_text(ARROWTRACE), "0");
     bool ours_hit = arrows_on() && pvp_on(), ours_fly = arrow_fly_on();
     bool ours_track = ours_hit || ours_fly, foes_ok = foe_arrows_on();
     if (!ours_track && !foes_ok) return;
@@ -425,7 +425,7 @@ static void arrows_ev(Cpu *c, const CoopAreaFx *e) {
 #define ARROW_FLY_STUCK_NS 6000000000ull
 static int arrow_stuck_c = -1;
 static bool arrow_stuck_on(int kind) {
-    return kind != 1 && kind != 2 && env_on("SAVAGEWIND_COOP_ARROWSTUCK", &arrow_stuck_c);
+    return kind != 1 && kind != 2 && sw_on_c(ARROWSTUCK, &arrow_stuck_c);
 }
 static const char *const arrow_fly_pup_names[COOP_ARROW_TYPES] = {
     "Dm_CoopW_NormalArrow", "Dm_CoopW_BombArrow_A", "Dm_CoopW_AncientArrow",

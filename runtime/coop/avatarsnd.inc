@@ -46,7 +46,7 @@
 static struct Pup step_pup;
 static bool avsteps_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_AVSTEPS");
+    if (on < 0) on = sw_on(AVSTEPS);
     return on;
 }
 static struct FxMap snd_avatar_map;
@@ -64,7 +64,7 @@ static void snd_mute_log(void) {
 
 static bool snd_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SOUNDS");
+    if (on < 0) on = sw_on(SOUNDS);
     return on;
 }
 // Receiver: the sent effect properties whose names the avatar's sound set has too (each frame, and after the NPC's
@@ -83,7 +83,7 @@ static struct { int n; int32_t e[SND_ENUM_MAX], s[SND_ENUM_MAX]; } snd_enum[COOP
 static struct FxMap snd_player_map, snd_step_map;
 static bool snd_enum_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SNDENUM"), LOG("[coop] snd: effect -> sound enum values: %s\n", on ? "translated" : "raw");
+    if (on < 0) on = sw_on(SNDENUM), LOG("[coop] snd: effect -> sound enum values: %s\n", on ? "translated" : "raw");
     return on;
 }
 static bool snd_ground_prop(int i) {
@@ -334,7 +334,7 @@ static void steps_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     const char *want = avsteps_on() ? STEP_ACTOR_VANILLA : STEP_ACTOR;
     if (on < 0) {
-        on = snd_on() && look_on("SAVAGEWIND_COOP_STEPS") && (avsteps_on() || pack_exists(STEP_ACTOR));
+        on = snd_on() && sw_on(STEPS) && (avsteps_on() || pack_exists(STEP_ACTOR));
         LOG("[coop] snd: the other player's footsteps: %s (%s)\n", on ? "on" : "off (switched off, or no Dm_CoopStep in the overlay)",
             want);
     }
@@ -438,7 +438,7 @@ static bool swing_fire(Cpu *c, const char *key) {
 }
 static void swings_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
-    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_SWINGSND"),
+    if (on < 0) on = snd_on() && sw_on(SWINGSND),
                 LOG("[coop] snd: sword swing sounds on the weapon puppet: %s\n", on ? "on" : "off");
     // (coop-multi: static uint16_t was[2]; -> per avatar, avl)
     // (coop-multi: static uint8_t was_seq[2]; -> per avatar, avl)
@@ -489,7 +489,7 @@ static bool slink_live_sound(uint64_t h);                                 // (be
 static struct { uint64_t ev, t0; uint32_t id; char key[24]; } sndw[SNDW_N];
 static bool sndw_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_SNDWATCH") && !strcmp(getenv("SAVAGEWIND_COOP_SNDWATCH"), "1");
+    if (on < 0) on = sw_on(SNDWATCH);
     return on;
 }
 static void snd_watch_add(const char *key, uint64_t h) {
@@ -515,7 +515,7 @@ static void snd_watch_tick(void) {
 static uint64_t gearsnd_h;
 static bool gearsnd_on(void) {
     static int on = -1;
-    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_GEARSND"),
+    if (on < 0) on = snd_on() && sw_on(GEARSND),
                 LOG("[coop] snd: the partner's bow and shield sounds: %s\n", on ? "on" : "off");
     return on;
 }
@@ -594,7 +594,7 @@ static uint64_t actsnd_h;
 static void status_effect_stop(Cpu *c, uint64_t h);  // (below)
 static bool actsnd_on(void) {
     static int on = -1;
-    if (on < 0) on = snd_on() && look_on("SAVAGEWIND_COOP_ACTSND"),
+    if (on < 0) on = snd_on() && sw_on(ACTSND),
                 LOG("[coop] snd: the partner's climbing, paraglider and pickup sounds: %s\n", on ? "on" : "off");
     return on;
 }
@@ -642,7 +642,7 @@ static void actsnd_frame(Cpu *c, const CoopState *rs, bool have) {
     // figure does not have). Open / close sounds stay. SAVAGEWIND_COOP_GLIDELOOP=1: on.
     static int gl_c = -1;
     if (gl_c < 0) {
-        const char *v = getenv("SAVAGEWIND_COOP_GLIDELOOP");
+        const char *v = sw_text(GLIDELOOP);
         gl_c = v && v[0] == '1';
     }
     if (!gl_c) glide = false;
@@ -726,7 +726,7 @@ static bool snd_helper_fire(Cpu *c, struct Pup *p, const char *key, uint64_t h) 
 static void magne_snd_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1, helper = -1;
     if (on < 0) {
-        on = snd_on() && look_on("SAVAGEWIND_COOP_MAGNESND");
+        on = snd_on() && sw_on(MAGNESND);
         helper = pack_exists("Dm_CoopMagneSnd");
         LOG("[coop] snd: the partner's Magnesis sounds: %s (hold hum helper %s)\n", on ? "on" : "off", helper ? "in the overlay" : "missing: old overlay");
     }
@@ -787,7 +787,7 @@ static const struct { int frame; const char *key; } eat_snd_keys[COOP_EAT_MAX + 
 static void eat_snd_frame(Cpu *c) {
     static int on = -1;
     if (on < 0) {
-        on = snd_on() && look_on("SAVAGEWIND_COOP_EATSND") && pack_exists("Dm_CoopEatSnd");
+        on = snd_on() && sw_on(EATSND) && pack_exists("Dm_CoopEatSnd");
         LOG("[coop] snd: the partner's eating sounds: %s\n", on ? "on" : "off (switched off, or no Dm_CoopEatSnd in the overlay)");
     }
     static unsigned said;
@@ -844,8 +844,8 @@ static void actor_ice_material(Cpu *c, uint64_t actor, bool show);
 static void status_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1, frozen_fx = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_STATUSFX");
-        frozen_fx = getenv("SAVAGEWIND_COOP_FROZENFX") && !strcmp(getenv("SAVAGEWIND_COOP_FROZENFX"), "1");
+        on = sw_on(STATUSFX);
+        frozen_fx = sw_on(FROZENFX);
         LOG("[coop] snd: status effects on the avatar (shock, ice break): %s; ice effect while frozen: %s\n",
             on ? "on" : "off", frozen_fx ? "on" : "off");
     }
@@ -899,7 +899,7 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
     // a handle and stopped when the partner's shock ends, at the latest SHOCK_FX_MAX_NS after it began. Before, the
     // avatar kept sparking long after one shock. SAVAGEWIND_COOP_SHOCKSTOP=0: the old one-shot event.
     static int shock_stop_c = -1;
-    bool shock_stop = env_on("SAVAGEWIND_COOP_SHOCKSTOP", &shock_stop_c);
+    bool shock_stop = sw_on_c(SHOCKSTOP, &shock_stop_c);
     uint64_t tnow = plat_now_ns();
     if (avl.shock_end_ns && (now != 1 || tnow >= avl.shock_end_ns)) {
         bool snd_was = slink_live_sound(avl.shock_h);
@@ -920,7 +920,7 @@ static void status_frame(Cpu *c, const CoopState *rs, bool have) {
         // fired together with one handle, as the game does for its own Link (mode 2 with a handle, FUN_71009f8b4c),
         // and status_effect_stop ends both halves. SAVAGEWIND_COOP_SHOCKSND=0: the sound fired on its own, as before.
         static int shock_snd_c = -1;
-        if (env_on("SAVAGEWIND_COOP_SHOCKSND", &shock_snd_c)) {
+        if (sw_on_c(SHOCKSND, &shock_snd_c)) {
             ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_BOTH, avl.shock_h);
         } else {
             ok = xl_event_h(c, avatar.actor, "ElectricShock", XL_EV_ELINK, avl.shock_h);

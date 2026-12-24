@@ -48,12 +48,12 @@ static struct {
 
 static bool fik_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FOOTIK");
+    if (on < 0) on = sw_on(FOOTIK);
     return on;
 }
 static bool fik_log_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("SAVAGEWIND_COOP_FOOTIK_LOG"); on = e && *e == '1'; }
+    if (on < 0) { const char *e = sw_text(FOOTIK_LOG); on = e && *e == '1'; }
     return on;
 }
 static bool fik_anim_ok(unsigned a) {

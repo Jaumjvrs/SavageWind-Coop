@@ -67,7 +67,7 @@ static void lightning_element(Cpu *c, GuestFn original, bool shock) {
     int mode = __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE);
     bool replay = lightning_replaying;
     bool own = false;
-    if (mode == LIGHTNING_FOLLOW && !replay && shock && env_on("SAVAGEWIND_COOP_GUESTBOLT", &guestbolt_on_c)) {
+    if (mode == LIGHTNING_FOLLOW && !replay && shock && sw_on_c(GUESTBOLT, &guestbolt_on_c)) {
         const float *p = (const float *)(uintptr_t)(c->x[0] + LIGHTNING_POS);
         float dx = p[0] - last_local.pos[0], dy = p[1] - last_local.pos[1], dz = p[2] - last_local.pos[2];
         own = lightning_guest_alone || dx * dx + dy * dy + dz * dz <= LIGHTNING_OWN * LIGHTNING_OWN;
@@ -117,7 +117,7 @@ static void lightning_fire_create(Cpu *c) { lightning_element(c, lightning_fire_
 
 static void swordbolt_hooks_init(void);  // (swordbolt.inc)
 static void lightning_hooks_init(void) {
-    if (!env_on("SAVAGEWIND_COOP_LIGHTNING", &lightning_on_c)) return;
+    if (!sw_on_c(LIGHTNING, &lightning_on_c)) return;
     lightning_shock_orig = dispatch_lookup(A_LIGHTNING_SHOCK_CREATE);
     lightning_fire_orig = dispatch_lookup(A_LIGHTNING_FIRE_CREATE);
     if (!lightning_shock_orig || !lightning_fire_orig || !dispatch_lookup(A_LIGHTNING_SHOCK_REQUEST) ||
@@ -294,7 +294,7 @@ static struct {
 static uint8_t weather_for_local_temperature(Cpu *c, uint64_t wm, uint8_t type);
 
 static void weather_hold_frame(Cpu *c) {
-    if (!env_on("SAVAGEWIND_COOP_WEATHERHOLD", &whold_on_c)) return;
+    if (!sw_on_c(WEATHERHOLD, &whold_on_c)) return;
     uint64_t now = plat_now_ns();
     if (!strncmp(framepace_event_name(), "Demo006_", 8)) {
         if (whold.state != 1) {
@@ -317,7 +317,7 @@ static void weather_hold_frame(Cpu *c) {
     }
     if (whold.state == 2) {
         if (!local_in_world() || hour < 0) return;
-        if (whold.hour >= 0 && env_on("SAVAGEWIND_COOP_TIMEHOLD", &thold_on_c)) {
+        if (whold.hour >= 0 && sw_on_c(TIMEHOLD, &thold_on_c)) {
             LOG("[coop] time: host back after the game over: clock %.2f -> %.2f h (the time of the death, TIMEHOLD)\n", hour, whold.hour);
             test_warp_set_hour(whold.hour);
             hour = whold.hour;
@@ -341,7 +341,7 @@ static void environment_publish(Cpu *c, CoopState *s) {
     if (!coop_net_is_host()) return;
     s->bloodmoon = bloodmoon_serial;
     s->moon_day = bloodmoon_host_day(c);
-    if (!env_on("SAVAGEWIND_COOP_WEATHER", &weather_on_c)) return;
+    if (!sw_on_c(WEATHER, &weather_on_c)) return;
     // Keep the last overworld weather while the host is indoors or a demo owns its weather.
     s->weather = weather_published;
     if (!(s->flags & COOP_FLAG_IN_WORLD) || !weather_overworld()) return;
@@ -359,7 +359,7 @@ static void environment_publish(Cpu *c, CoopState *s) {
 
 static void coop_weather_frame(Cpu *c) {
     static int wetlog_c = -1;
-    if (wetlog_c < 0) wetlog_c = getenv("SAVAGEWIND_COOP_WETLOG") && atoi(getenv("SAVAGEWIND_COOP_WETLOG")) == 1;
+    if (wetlog_c < 0) wetlog_c = sw_num(WETLOG, 0) == 1;
     if (wetlog_c) {  // (dev RE, #31 rain late on the guest)
         static unsigned n;
         uint64_t wm = coop_world_mgr();
@@ -380,7 +380,7 @@ static void coop_weather_frame(Cpu *c) {
                 LDF32(0x700167b050ull), LDF32(0x700167b054ull));
         }
     }
-    if (!env_on("SAVAGEWIND_COOP_WEATHER", &weather_on_c)) return;
+    if (!sw_on_c(WEATHER, &weather_on_c)) return;
     if (coop_net_is_host()) { weather_hold_frame(c); return; }
     uint64_t wm = coop_world_mgr();
     CoopState host;
@@ -399,7 +399,7 @@ static void coop_weather_frame(Cpu *c) {
         // the host's own forecast change eases into it. Snap only when we start following (join, back outdoors),
         // then ease like the host. SAVAGEWIND_COOP_WEATHERBLEND=0: always snap (before).
         static int blend_c = -1;
-        bool ease = weather_followed && env_on("SAVAGEWIND_COOP_WEATHERBLEND", &blend_c);
+        bool ease = weather_followed && sw_on_c(WEATHERBLEND, &blend_c);
         *(volatile uint8_t *)(uintptr_t)(wm + WORLD_WEATHER_BLEND) = ease ? 1 : 0;
         ST32(wm + WORLD_WEATHER_TIMER, 4);
         if (want != weather_followed || host.weather != weather_source)
@@ -456,7 +456,7 @@ static bool bloodmoon_day_get(Cpu *c, uint64_t tm) {
 }
 
 static uint8_t bloodmoon_host_day(Cpu *c) {
-    if (!env_on("SAVAGEWIND_COOP_BLOODMOON", &bloodmoon_on_c)) return COOP_MOON_DAY_UNKNOWN;
+    if (!sw_on_c(BLOODMOON, &bloodmoon_on_c)) return COOP_MOON_DAY_UNKNOWN;
     uint64_t tm = bloodmoon_time_mgr();
     if (!tm || !in_guest(LD64(A_GDT_MGR)) || LD32(tm + MOON_DAY_HANDLE) == UINT32_MAX)
         return COOP_MOON_DAY_UNKNOWN;
@@ -508,7 +508,7 @@ static void bloodmoon_release_day(Cpu *c) {
 }
 
 static void bloodmoon_frame(Cpu *c) {
-    bool on = env_on("SAVAGEWIND_COOP_BLOODMOON", &bloodmoon_on_c);
+    bool on = sw_on_c(BLOODMOON, &bloodmoon_on_c);
     bool host = coop_net_is_host();
     bool active = !strcmp(framepace_event_name(), "Demo011_0");
     if (active && !bloodmoon.active) {

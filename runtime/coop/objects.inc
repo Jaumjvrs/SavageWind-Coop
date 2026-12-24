@@ -189,7 +189,7 @@ static struct Obj {
 static int ice_block_near(const float p[3], float r);  // (runes.inc, ICECHEST) 0 none, 1 our real block, 2 a copy only
 static bool icechest_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_ICECHEST", &on);
+    return sw_on_c(ICECHEST, &on);
 }
 // (2026-12-22, HOSTAUTH) Host-authoritative default ownership with active-interaction lease:
 // Passive physics drift (water currents, moving platforms, Havok contact jitter) never lets a non-interacting
@@ -197,7 +197,7 @@ static bool icechest_on(void) {
 // on a resting object) still claim immediately for any player. SAVAGEWIND_COOP_HOSTAUTH=0: off.
 static bool hostauth_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_HOSTAUTH", &on);
+    return sw_on_c(HOSTAUTH, &on);
 }
 #define ICECHEST_HOLD_NS 8000000000ull  // a chest stays "at the ice" this long after the last block was near
 #define ICECHEST_R 3.5f
@@ -206,7 +206,7 @@ static int obj_n;
 static uint32_t obj_area;
 static bool objects_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_OBJECTS") && !strcmp(getenv("SAVAGEWIND_COOP_OBJECTS"), "0"));
+    if (on < 0) on = sw_on(OBJECTS);
     return on;
 }
 // (2026-11-16, worker world2; play log play-night1116.log, Cryonis shrine Dungeon065: DgnObj_Seesaw_B and
@@ -225,7 +225,7 @@ static bool objects_on(void) {
 static volatile int hinge_dev = 1;  // (dev: `coop hinge 0|1`)
 static bool hinge_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HINGE") && !strcmp(getenv("SAVAGEWIND_COOP_HINGE"), "0"));
+    if (on < 0) on = sw_on(HINGE);
     return on;
 }
 static bool obj_is_hinged(const char *n) {
@@ -240,7 +240,7 @@ static bool obj_is_hinged(const char *n) {
 // ping-pong over internet RTT. SAVAGEWIND_COOP_SHRINE_CALM=0: off (old passive claim rules).
 static bool shrine_calm_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SHRINE_CALM", &on);
+    return sw_on_c(SHRINE_CALM, &on);
 }
 static bool obj_is_shrine_hazard(const char *n) {
     static const char *const parts[] = {"HangedLamp", "SpikeBall", "SliderBlock", "IronDoor", "DoorIron",
@@ -262,7 +262,7 @@ static bool obj_is_shrine_hazard(const char *n) {
 static volatile int chained_dev = 1;  // (dev: `coop chained 0|1`)
 static bool chained_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_CHAINED", &on);
+    return sw_on_c(CHAINED, &on);
 }
 static bool obj_is_chained(const char *n, uint32_t hash) {
     if (!strcmp(n, "DgnObj_BoardIron_E") || !strncmp(n, "DgnObj_HangedLamp_", 18)) return true;
@@ -290,7 +290,7 @@ static void quat_steer(const float from[4], const float to[4], float gain, float
 // remove Kibako* immediately on remote break (MapDynamicPassive ignores life=0 for 1.5 s). SAVAGEWIND_COOP_CRATEFIX=0: off.
 static bool cratefix_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_CRATEFIX", &on);
+    return sw_on_c(CRATEFIX, &on);
 }
 static bool obj_is_crate(const char *n) {
     return !strncmp(n, "Kibako", 6) || !strncmp(n, "DgnObj_KibakoDungeon", 20) || !strncmp(n, "Obj_BreakBox", 12);
@@ -299,7 +299,7 @@ static bool obj_is_crate(const char *n) {
 // SAVAGEWIND_COOP_SEESAWLOCAL=0: shared like any hinged object, as before.
 static bool obj_is_seesaw(const char *n) {
     static int on = -1;
-    return strstr(n, "Seesaw") != NULL && env_on("SAVAGEWIND_COOP_SEESAWLOCAL", &on);
+    return strstr(n, "Seesaw") != NULL && sw_on_c(SEESAWLOCAL, &on);
 }
 // The rigid body wrapper currently held by our local Magnesis rune, or 0. (2026-12-21, dumped during a real grab in
 // Dungeon058: manager +0x318 is a component of the held actor, not its body, so the takeover below never ran for any
@@ -319,7 +319,7 @@ static uint64_t obj_magnesis_held(void) {
     comp = now_comp;
     if (now_comp && now_body) body = now_body;
     static int keep = -1;
-    return !now_comp ? 0 : env_on("SAVAGEWIND_COOP_MAGKEEP", &keep) ? body : now_body;
+    return !now_comp ? 0 : sw_on_c(MAGKEEP, &keep) ? body : now_body;
 }
 static bool obj_is_ball(const char *n) {
     return !strncmp(n, "AncientBall", 11) || !strncmp(n, "StoneBall", 9) || !strncmp(n, "IronBall", 8) ||
@@ -342,7 +342,7 @@ static bool obj_name(const char *n) {
     // TBox_* actors; shared like any physics object, the owner moves it. SAVAGEWIND_COOP_CHESTOBJ=0: off.)
     if (!strncmp(n, "TBox_", 5)) {
         static int on = -1;
-        if (on < 0) on = look_on("SAVAGEWIND_COOP_CHESTOBJ");
+        if (on < 0) on = sw_on(CHESTOBJ);
         return on;
     }
     if (!strncmp(n, "AncientBall", 11) || !strncmp(n, "StoneBall", 9) || !strncmp(n, "IronBall", 8) ||
@@ -354,7 +354,7 @@ static bool obj_name(const char *n) {
     // Magnesis like any loose object, but no name above covers them. SAVAGEWIND_COOP_MINECART=0: off.
     if (!strncmp(n, "FldObj_DeathMtArtifactTrain", 27)) {
         static int on = -1;
-        if (on < 0) on = look_on("SAVAGEWIND_COOP_MINECART");
+        if (on < 0) on = sw_on(MINECART);
         return on;
     }
     // (2026-11-19, play report: wooden crates broken by one player stayed whole for the other. Crates are Kibako*
@@ -362,7 +362,7 @@ static bool obj_name(const char *n) {
     // KibakoDungeon); they were not shared at all. SAVAGEWIND_COOP_CRATES=0: off.)
     if (!strncmp(n, "Kibako", 6)) {
         static int on = -1;
-        if (on < 0) on = look_on("SAVAGEWIND_COOP_CRATES");
+        if (on < 0) on = sw_on(CRATES);
         return on;
     }
     if (strncmp(n, "Obj_", 4) && strncmp(n, "DgnObj_", 7)) return false;
@@ -412,7 +412,7 @@ static int sock_n;
 // SAVAGEWIND_COOP_SOCKSEAT=0: off (the ball is set in place every frame, as before).
 static bool sock_is_name(const char *n) {
     static int on = -1;
-    return !strncmp(n, "AncientBallSwitch", 17) && env_on("SAVAGEWIND_COOP_SOCKSEAT", &on);
+    return !strncmp(n, "AncientBallSwitch", 17) && sw_on_c(SOCKSEAT, &on);
 }
 static bool sock_alive(const struct BallSock *s) {
     return in_guest(s->actor) && in_guest(s->unit) && LD32(s->unit + UNIT_ID) == s->unit_id &&
@@ -454,7 +454,6 @@ static struct BallSock *sock_by_actor(uint64_t actor) {
         if (socks[i].actor == actor) return &socks[i];
     return NULL;
 }
-static float dist3(const float a[3], const float b[3]);
 static struct BallSock *sock_near_remote(const float ro_pos[3], const float ro_vel[3]) {
     struct BallSock *best = NULL;
     float best_d = 0.7f;  // (the two lifts are up to ~0.4 m apart; a ball beside the cup must not be pulled in)
@@ -498,17 +497,6 @@ static void obj_found(Cpu *c, uint64_t a, const char *name, void *ctx) {
     memcpy(o->rest, (void *)(uintptr_t)(o->body + 0x1a0), 12);
     memcpy(o->last, o->rest, 12);
     o->found_ns = o->last_ns = f->now;
-}
-static void quat_mtx(const float q[4], const float p[3], float m[12]) {
-    float x = q[0], y = q[1], z = q[2], w = q[3];
-    float r[12] = {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), p[0],
-                   2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), p[1],
-                   2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), p[2]};
-    memcpy(m, r, sizeof r);
-}
-static float dist3(const float a[3], const float b[3]) {
-    float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 // (59, coop-n3) More than two players: objects are shared with every world player near us (in the world, our area,
 // and in the overworld within 120 m), not only with the partner. Their ids and positions; with two players (or
@@ -556,7 +544,7 @@ static const float *obj_player_pos(const struct ObjNear *nr, int pid) {
 #define OBJ_MAGKEEP_R 4.0f  // (the beam ends on the surface; the cart is ~5 m long)
 static bool obj_mag_there(const struct ObjNear *nr, int pid, const float p[3]) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_MAGKEEP", &on)) return false;
+    if (!sw_on_c(MAGKEEP, &on)) return false;
     for (int i = 0; i < nr->n; i++)
         if (nr->pid[i] == pid) return nr->mag[i] && dist3(p, nr->tip[i]) < OBJ_MAGKEEP_R;
     return false;
@@ -589,7 +577,7 @@ _Static_assert(sizeof(EvObj) == 48, "EvObj layout");
 #define OBJ_GONE_NS 8000000000ull        // a break this soon after the release is shared
 static bool carry_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_CARRY") && !strcmp(getenv("SAVAGEWIND_COOP_CARRY"), "0"));
+    if (on < 0) on = sw_on(CARRY);
     return on;
 }
 static uint64_t local_held(void) {  // what our Link holds overhead, or 0
@@ -611,10 +599,10 @@ static void rb_fix(Cpu *c, uint64_t rb, bool fixed) {
 #define RAFT_GUST_V 3.0f
 static int raft_gust(Cpu *c, const float from[3], const float f[2]) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_RAFTGUST", &on)) return 0;
+    if (!sw_on_c(RAFTGUST, &on)) return 0;
     static float v_add = -1;
     if (v_add < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_RAFTGUST_V");
+        const char *e = sw_text(RAFTGUST_V);
         v_add = e && atof(e) > 0 ? (float)atof(e) : RAFT_GUST_V;
     }
     int n = 0;
@@ -641,7 +629,7 @@ static int raft_gust(Cpu *c, const float from[3], const float f[2]) {
 // (pvp.inc pvp_wind). SAVAGEWIND_COOP_RAFTCALM=0: knocked down as anywhere else.
 static bool raft_shared_ride(const float me[3], const float other[3]) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_RAFTCALM", &on)) return false;
+    if (!sw_on_c(RAFTCALM, &on)) return false;
     for (int i = 0; i < obj_n; i++) {
         struct Obj *o = &objs[i];
         if (!o->body || !strstr(o->name, "Raft") || strstr(o->name, "Sail")) continue;
@@ -714,12 +702,12 @@ static void obj_send_ev(const struct Obj *o, int kind, const float vel[3]) {
 #define BRK_MAX 128
 static bool brk_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_BREAK") && !strcmp(getenv("SAVAGEWIND_COOP_BREAK"), "0"));
+    if (on < 0) on = sw_on(BREAK);
     return on;
 }
 static bool brk_loot_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_BREAK_LOOT") && !strcmp(getenv("SAVAGEWIND_COOP_BREAK_LOOT"), "0"));
+    if (on < 0) on = sw_on(BREAK_LOOT);
     return on;
 }
 // Shared physics objects (objs[]) that break: pots, barrels (also BarrelBomb*, Barrel_CDungeon), old barrels,
@@ -733,7 +721,7 @@ static bool obj_breakable(const char *n) {
 // covers, town pots (TwnObj_*Pot*_Act_*), wooden scaffolds.
 static bool stasisfoe_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_STASISFOE", &on);
+    return sw_on_c(STASISFOE, &on);
 }
 static bool brk_is_burn_cover(const char *n) {
     return !strncmp(n, "DgnObj_IvyBurn", 14) || !strncmp(n, "Obj_Plant_IvyBurn", 17) ||
@@ -1018,7 +1006,7 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
             // effect and drops) once we have been near for 1.5 s. SAVAGEWIND_COOP_BREAKFAR=0: off (deleted at any distance).
             static int far_c = -1;
             float kd = dist3(b->pos, me);
-            if (overworld && !b->kill_despawn && now >= b->kill_ns && env_on("SAVAGEWIND_COOP_BREAKFAR", &far_c)) {
+            if (overworld && !b->kill_despawn && now >= b->kill_ns && sw_on_c(BREAKFAR, &far_c)) {
                 if (kd > BRK_FAR_M) {
                     if (!b->far_wait) {
                         uint64_t la = brk_life_addr(c, b->actor);
@@ -1093,7 +1081,7 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
 #define FB_TTL_NS (3600ull * 1000000000ull)
 static bool farbrk_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARBREAK") && !strcmp(getenv("SAVAGEWIND_COOP_FARBREAK"), "0"));
+    if (on < 0) on = sw_on(FARBREAK);
     return on;
 }
 static struct { uint32_t hash; uint64_t at_ns; } fb_set[FB_SET];
@@ -1132,7 +1120,7 @@ static struct FbW {
 // SAVAGEWIND_COOP_FARBREAK_HIT=0: every vanish near us counts (as before).
 static bool farbrk_hit_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARBREAK_HIT") && !strcmp(getenv("SAVAGEWIND_COOP_FARBREAK_HIT"), "0"));
+    if (on < 0) on = sw_on(FARBREAK_HIT);
     return on;
 }
 static int fbw_n;
@@ -1605,7 +1593,7 @@ static void objects_frame(Cpu *c) {
         static int raft_c = -1;
         // (2026-11-21 RAFTGUST) Both on it: it stays with its owner (no claim of ours while it is theirs and their
         // player is on it); our Leaf gusts reach their copy through our avatar's swing (raft_gust in their game).
-        if (calm && strstr(o->name, "Raft") && env_on("SAVAGEWIND_COOP_RAFTRIDER", &raft_c) && col_near_avatar(pos, 3.5f) &&
+        if (calm && strstr(o->name, "Raft") && sw_on_c(RAFTRIDER, &raft_c) && col_near_avatar(pos, 3.5f) &&
             (dist3(pos, me) > 3.5f || o->owner == 2))
             calm = false;
         if (calm && hinged && col_near_avatar(pos, OBJ_HINGE_AVATAR_M) && dist3(pos, me) > OBJ_HINGE_AVATAR_M) calm = false;
@@ -1745,7 +1733,7 @@ static void objects_frame(Cpu *c) {
         // takes it over as it lies. Rafts (a rider needs the physics), balls and hinged things are left out.
         // SAVAGEWIND_COOP_RIVERFLOAT=0: as before.
         static int river_c = -1;
-        bool river_env = env_on("SAVAGEWIND_COOP_RIVERFLOAT", &river_c);
+        bool river_env = sw_on_c(RIVERFLOAT, &river_c);
         bool float_kind = !hinged && !obj_is_ball(o->name) && !strstr(o->name, "Raft");
         bool river = overworld && float_kind && river_env;
         bool shrine_float = hostauth_on() && !overworld && float_kind && river_env;
@@ -1799,7 +1787,7 @@ static void objects_frame(Cpu *c) {
             // the closer player" flipped every few frames and so did the owner. With the owner's player within 3 m
             // too, ours must be clearly closer (1 m) to take it. SAVAGEWIND_COOP_BOTHNEAR=0: as before.
             static int bothnear_c = -1;
-            float near_margin = owner_d < 3.0f && env_on("SAVAGEWIND_COOP_BOTHNEAR", &bothnear_c) ? 1.0f : 0.0f;
+            float near_margin = owner_d < 3.0f && sw_on_c(BOTHNEAR, &bothnear_c) ? 1.0f : 0.0f;
             // (RIVERFLOAT / SHRINE_CALM) their velocity reads 0 now and then (bounces, velocity clamp, dt jitter):
             // what moved in the last 3 s still counts as moving so a distant follower does not hijack it. Only what rolls
             // by itself in a shrine (hazards, socket balls): a barrel or crate that creeps on their side must stay
@@ -2079,7 +2067,7 @@ static bool ice_mine_near(const float p[3]);  // (runes.inc, n6)
 static bool evcalm_held(void);  // (coop/evcalm.inc)
 static bool collide_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_COLLIDE") && !strcmp(getenv("SAVAGEWIND_COOP_COLLIDE"), "0"));
+    if (on < 0) on = sw_on(COLLIDE);
     return on;
 }
 // States where the partner's body is not a standing capsule (or moves on things the local game does not have).
@@ -2102,7 +2090,7 @@ static bool collide_state_off(int anim) {
 #define COL_SOFT_NS 500000000ull
 static bool jumpsoft_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_JUMPSOFT");
+    if (on < 0) on = sw_on(JUMPSOFT);
     return on;
 }
 static bool col_soft_attack(int anim, float flat, float dy) {
@@ -2230,7 +2218,7 @@ static void collide_frame(Cpu *c) {
         // feet down to y 0, a metal-like physics material) scraping the ground.) The body rides COL_LIFT_M higher: its
         // round bottom clears the ground, Link still bumps into it. SAVAGEWIND_COOP_BODYLIFT=0: off (on the ground).
         static int lift = -1;
-        if (lift < 0) lift = look_on("SAVAGEWIND_COOP_BODYLIFT"), LOG("[coop] collide: body lifted off the ground: %s\n", lift ? "on" : "off");
+        if (lift < 0) lift = sw_on(BODYLIFT), LOG("[coop] collide: body lifted off the ground: %s\n", lift ? "on" : "off");
         if (lift) m[7] += COL_LIFT_M;
         if (LD32(col.rb + 0x68) & 0x80000) rb_fix(c, col.rb, false);
         rb_set_transform(c, col.rb, m);
@@ -2272,7 +2260,7 @@ static float hcol_axis_dist(const float m[12], const float p[3]) {
 static void horse_body_frame(Cpu *c) {
     uint64_t now = plat_now_ns();
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HORSECOLLIDE");
+    if (on < 0) on = sw_on(HORSECOLLIDE);
     // (coop-horse2: only a horse; a seal, Sidon, the Master Cycle or a wild deer / bear puppet stays without a body)
     uint64_t horse = hr.have && hr.kind == MOUNT_HORSE && horse_target_alive(&hr.p[0], hr.targets[0]) ? hr.targets[0] : 0;
     if (!on || !horse || !avatar.actor || !avatar_alive() || !local_in_world()) {

@@ -24,7 +24,7 @@ void coop_lookapply_restart(void) {
     if (net) coop_net_stop();
     // (2026-12-02, user report, paraphrased: it automatically clicked continue and loaded my last save) the restart now stops at the
     // title screen, so the player picks Continue or Load; SAVAGEWIND_COOP_LOOKAPPLY_CONTINUE=1 brings the old Continue back
-    { const char *e = getenv("SAVAGEWIND_COOP_LOOKAPPLY_CONTINUE"); if (e && *e == '1') input_auto_continue_once(); }
+    { const char *e = sw_text(LOOKAPPLY_CONTINUE); if (e && *e == '1') input_auto_continue_once(); }
     rt_request_reboot(1);
 }
 

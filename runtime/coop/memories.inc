@@ -23,7 +23,7 @@
 // SAVAGEWIND_COOP_MEMORIES=0 turns this off (the old behaviour: only the called Demo309_2 scene is sent).
 static bool memories_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_MEMORIES") && !strcmp(getenv("SAVAGEWIND_COOP_MEMORIES"), "0"));
+    if (on < 0) on = sw_on(MEMORIES);
     return on;
 }
 // The 13 RememberTag actors in MainField (UniqueName Demo<NNN>_0, map HashId; read from the map units).
@@ -71,7 +71,7 @@ static uint64_t memories_actor(Cpu *c, const char *flow, const char *entry, uint
     // AppendUniqueNameToEntryPointName, unknown whether the event manager appends it again to a named start; a start
     // that fails with the tag is retried from our Link in story.inc)
     static int tag = -1;
-    if (tag < 0) tag = !(getenv("SAVAGEWIND_COOP_MEMORYTAG") && !strcmp(getenv("SAVAGEWIND_COOP_MEMORYTAG"), "0"));
+    if (tag < 0) tag = sw_on(MEMORYTAG);
     if (!memories_on() || !tag || strcmp(flow, "RememberTag")) return def;
     int n = memory_entry_demo(entry);
     for (size_t i = 0; n && i < sizeof memory_tags / sizeof *memory_tags; i++) {

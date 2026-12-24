@@ -14,6 +14,7 @@
 #endif
 
 #include "game_files.h"
+#include "coop_switch.h"
 #include "imageload.h"
 #include "paths.h"
 #include "platform.h"
@@ -263,7 +264,7 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     }
 #elif defined(__linux__)
     if (name) {
-        const char *off = getenv("SAVAGEWIND_COOP_UPSCALERS");
+        const char *off = sw_text(UPSCALERS);
         if (!off || strcmp(off, "0")) {
             char dirs[3][1024] = {{0}};
             int nd = 0;

@@ -5,6 +5,7 @@
 //   clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_reload.c -o test_coop_reload.exe
 //   ./test_coop_reload.exe
 
+#include "coop_switch.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,11 +17,6 @@
 static uint64_t fake_now_ns = 10000000000ull;
 static uint64_t plat_now_ns(void) { return fake_now_ns; }
 
-static bool env_on(const char *name, int *cache) {
-    (void)name;
-    if (*cache < 0) *cache = 1;
-    return *cache != 0;
-}
 
 static bool fake_in_event;
 static const char *fake_ev_name = "";

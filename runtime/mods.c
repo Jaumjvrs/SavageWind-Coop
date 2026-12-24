@@ -1,4 +1,5 @@
 #include "mods.h"
+#include "coop_switch.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1171,7 +1172,7 @@ void mods_session_begin(const char *root) {
     // Off switch: SAVAGEWIND_COOP_MODSTAB=0 restores upstream layer loading.
     bool skip_modstab = false;
     if (has_env) {
-        const char *off = getenv("SAVAGEWIND_COOP_MODSTAB");
+        const char *off = sw_text(MODSTAB);
         if (!off || strcmp(off, "0") != 0) {
             char mark[MOD_PATH_CAP];
             if (mod_join_path(mark, sizeof mark, env_dir, "coop_overlay_version.txt") && mod_is_reg(mark)) {

@@ -9,7 +9,6 @@
 // action sounds the player's AS start; coop/avatarsnd.inc). SAVAGEWIND_COOP_SOUNDS=0: Dm_CoopLinkF (no avatar sounds).
 #define AVATAR_ACTOR_SND "Dm_CoopLinkS"
 static bool pack_exists(const char *actor);
-static bool look_on(const char *env);
 static uint64_t boltwarn_ns;     // (BOLTWARN, defined with boltfx_frame below; set by avatarbolt.inc)
 static bool boltwarn_on(void);
 static void fire_held_publish(Cpu *c, CoopState *s);  // (fire.inc)
@@ -19,8 +18,8 @@ static int multi_in_pid(void);  // (coop/looks.inc: the player whose avatar is b
 static const char *avatar_actor_base(void) {
     static const char *name;
     if (!name) {
-        bool fx = look_on("SAVAGEWIND_COOP_AVATARFX");
-        name = fx && look_on("SAVAGEWIND_COOP_SOUNDS") && pack_exists(AVATAR_ACTOR_SND) ? AVATAR_ACTOR_SND
+        bool fx = sw_on(AVATARFX);
+        name = fx && sw_on(SOUNDS) && pack_exists(AVATAR_ACTOR_SND) ? AVATAR_ACTOR_SND
              : fx && pack_exists(AVATAR_ACTOR_FX)                                       ? AVATAR_ACTOR_FX
                                                                                         : AVATAR_ACTOR_PLAIN;
         LOG("[coop] avatar actor: %s (%s)\n", name,
@@ -89,28 +88,14 @@ static struct {
     float mtx_prev[12];  // its matrix before this frame's move (the one its bones were last computed with)
     bool have_prev;
 } avatar;
-// world_since_ns: avatar spawning may start 3 s after it (reset by deaths and avatar deletions too).
-// placed_since_ns: only the player's own placement (load done), for the shared enemies.
-static struct { float pos[3]; uint64_t at_ns; bool have; uint64_t world_since_ns, placed_since_ns; float ground, vertical, lateral; } last_local;
 // SAVAGEWIND_COOP_LOOK_LOG=1: log every AS slot change and the gear found (tuning the avatar's states)
 static volatile int aim_diag_dev;  // `coop aimdiag` (dev): aim diagnostic + look log on without environment variables
 static bool coop_look_log(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_LOOK_LOG") && !strcmp(getenv("SAVAGEWIND_COOP_LOOK_LOG"), "1");
+    if (on < 0) on = sw_on(LOOK_LOG);
     return on || aim_diag_dev;
 }
 
-// A world counts as loaded once the player has a position away from the origin (during a load PlayerInfo exists
-// with 0,0,0) and a player actor, for 3 seconds without a break: no actor is created during a stage load.
-static bool local_in_world(void) {
-    return last_local.world_since_ns && plat_now_ns() - last_local.world_since_ns > 3000000000ull;
-}
-
-static bool in_guest(uint64_t a) { return a >= GUEST_LO && a < GUEST_HI; }
-static uint64_t player_info_ptr(void) {
-    uint64_t p = g_site.player_info ? LD64(g_site.player_info) : 0;
-    return in_guest(p) ? p : 0;
-}
 
 // The AS the player plays in slot 0 ("Wait", "Move", "SwimMove", "ParashawlGlide", ...): 0x70014a0040(as, slot, 0)
 // returns the slot's current AS, a SafeString-like object whose +8 is the name (what the AI's play helper compares).
@@ -169,7 +154,6 @@ static void as_list(Cpu *c, uint64_t actor, char *out, size_t cap) {
     }
 }
 
-static bool starts(const char *s, const char *p) { return !strncmp(s, p, strlen(p)); }
 
 // ---- death rule (2026-11-08): when our player dies, the game's own Game Over / Continue runs as usual (reload of
 // the last save point here). Once we are back in the world, if the other player is alive, standing on the ground
@@ -184,7 +168,7 @@ static bool rag_active_pose(void);   // (ragdoll.inc; (108) a fresh ragdoll pose
 static struct { bool pending; uint64_t died_ns, since_ns; } revive;
 static bool revive_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_REVIVE") && !strcmp(getenv("SAVAGEWIND_COOP_REVIVE"), "0"));
+    if (on < 0) on = sw_on(REVIVE);
     return on;
 }
 static void revive_died(uint64_t now) {
@@ -194,7 +178,7 @@ static void revive_died(uint64_t now) {
 
 static bool coop_anim_expanded_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ANIMATIONS") && !strcmp(getenv("SAVAGEWIND_COOP_ANIMATIONS"), "0"));
+    if (on < 0) on = sw_on(ANIMATIONS);
     return on;
 }
 
@@ -209,7 +193,7 @@ static bool coop_anim_expanded_on(void) {
 _Static_assert(sizeof coop_face_as / sizeof coop_face_as[0] == COOP_FACE_COUNT, "face table");
 static bool face_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FACE") && !strcmp(getenv("SAVAGEWIND_COOP_FACE"), "0"));
+    if (on < 0) on = sw_on(FACE);
     return on;
 }
 static int look_dev_face = -1;  // `coop look face <n|off>` (dev)
@@ -375,7 +359,7 @@ static int classify(const char *as, const char *all, float ground, float vertica
         // GetTreasurebox_Kick_Damage, which counted as damage: nobody locked the chest early. The chest AS go to the
         // chest kinds below. SAVAGEWIND_COOP_CHESTHURT=0: a hurt opening counts as damage, as before.)
         static int chesthurt = -1;
-        if (chesthurt < 0) chesthurt = look_on("SAVAGEWIND_COOP_CHESTHURT");
+        if (chesthurt < 0) chesthurt = sw_on(CHESTHURT);
         bool chest_as = chesthurt && starts(as, "GetTreasurebox");
         if (!chest_as && (strstr(as, "Damage") || strstr(as, "Blow") || strstr(as, "Freeze"))) return COOP_ANIM_DAMAGE;
         if (strstr(as, "BackJumpLand") || strstr(as, "StepLand") || starts(as, "Land")) return COOP_ANIM_LAND;
@@ -644,7 +628,7 @@ static void astree_publish(Cpu *c, uint64_t pa);  // (protocol 29, coop/astree.i
 #define HURT_FLASH_FRAMES 24.0f
 static bool hurt_flash_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HURT_FLASH") && !strcmp(getenv("SAVAGEWIND_COOP_HURT_FLASH"), "0"));
+    if (on < 0) on = sw_on(HURT_FLASH);
     return on;
 }
 static float LDF32(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
@@ -660,7 +644,7 @@ static uint64_t local_chest_open_ns;    // when our Link last played the chest-o
 // 4 m distance rule). SAVAGEWIND_COOP_CHESTEVENT=0: the AS time only (as before).
 static bool local_chest_opening(uint64_t window_ns) {
     static int ev_on = -1;
-    if (ev_on < 0) ev_on = !(getenv("SAVAGEWIND_COOP_CHESTEVENT") && !strcmp(getenv("SAVAGEWIND_COOP_CHESTEVENT"), "0"));
+    if (ev_on < 0) ev_on = sw_on(CHESTEVENT);
     if (local_chest_open_ns && plat_now_ns() - local_chest_open_ns < window_ns) return true;
     return ev_on && framepace_in_event();
 }
@@ -810,7 +794,7 @@ static void publish_local(Cpu *c) {
     look_sent = s;
     // (gate.inc: a chest opened by both. 2026-11-17: big iron chests are only kicked - GetTreasurebox_Kick, no Unlock
     // before it - so the kick counts as opening a chest too; SAVAGEWIND_COOP_CHESTKICK=0: Unlock only, as before.)
-    if (s.anim == COOP_ANIM_CHEST_OPEN || (s.anim == COOP_ANIM_CHEST_KICK && look_on("SAVAGEWIND_COOP_CHESTKICK")))
+    if (s.anim == COOP_ANIM_CHEST_OPEN || (s.anim == COOP_ANIM_CHEST_KICK && sw_on(CHESTKICK)))
         local_chest_open_ns = plat_now_ns();
     local_anim_now = s.anim;
     magbeam_publish(&s);
@@ -898,12 +882,11 @@ static bool pack_exists(const char *actor) {
 // Dm_CoopGlider<tag> (M for look 1, A for look 2, ...; build_overlay.py GLIDER_VARIANTS) with a renamed copy of the
 // look's model: before, every partner flew the glider of this PC's own look. Link's figure (and a look without its own
 // glider) keeps Dm_CoopGlider. SAVAGEWIND_COOP_LOOKGLIDER=0: Dm_CoopGlider for everyone.
-static bool look_on(const char *env);
 static const char *glider_actor(void) {
     static int on = -1;
     static signed char have[16];  // per look: 0 unknown, 1 the overlay has its puppet, -1 not
     static char name[16][24];
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_LOOKGLIDER");
+    if (on < 0) on = sw_on(LOOKGLIDER);
     int look = avatar.look;
     if (!on || look <= 0 || look >= 16) return GLIDER_ACTOR;
     if (!have[look]) {
@@ -931,7 +914,7 @@ static void gear_puppet(int kind, const char *name, char out[48]) {
         // for carriable barrels, pots, crates); the family prop only when there is none (an older overlay).
         // SAVAGEWIND_COOP_HELDSTATE=0: the family props only, as before.
         static int exact = -1;
-        if (exact < 0) exact = look_on("SAVAGEWIND_COOP_HELDSTATE");
+        if (exact < 0) exact = sw_on(HELDSTATE);
         static char last_name[32];
         static bool last_have;
         snprintf(p, sizeof p, "Dm_CoopW_%.31s", name);
@@ -1025,7 +1008,7 @@ static bool local_surfing;
 #define LONG_NEAR_M 1.25f
 static bool longback_name(const char *n) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_LONGBACK");
+    if (on < 0) on = sw_on(LONGBACK);
     return on && (!strncmp(n, "Weapon_Spear_", 13) || !strncmp(n, "Weapon_Lsword_", 14));
 }
 static float gear_near_m(int k) {
@@ -1090,11 +1073,10 @@ static bool bone_have[COOP_BONE_COUNT];
 // - receiver ("aimdiag avatar"): where gear_world put the gear's hand last frame vs where the hand was really drawn
 //   (the bone read now); large while walking = our one-frame carry is wrong. Also the slot 1 layer weights.
 static uint64_t as_layer_rec(uint64_t actor, int s, int l);  // (coop/astree.inc)
-static bool env_on(const char *name, int *cache);  // (coop/enemies.inc)
 static const char *as_layer_name(uint64_t rec);
 static bool aim_diag_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_AIMDIAG") && !strcmp(getenv("SAVAGEWIND_COOP_AIMDIAG"), "1");
+    if (on < 0) on = sw_on(AIMDIAG);
     return on || aim_diag_dev;
 }
 static void gear_diag_send(uint64_t pa, const CoopState *s, int k, uint64_t actor, int b, const float m[12]) {
@@ -1132,7 +1114,7 @@ static void gear_diag_send(uint64_t pa, const CoopState *s, int k, uint64_t acto
 // SAVAGEWIND_COOP_PODDIAG=1 (dev): every 3 s, Pod_A / Pod_B in Spine_2 space on our Link and on the avatar.
 static bool backspine_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_BACKSPINE") && !strcmp(getenv("SAVAGEWIND_COOP_BACKSPINE"), "0"));
+    if (on < 0) on = sw_on(BACKSPINE);
     return on;
 }
 static int back_bone(int k, int b) {
@@ -1149,7 +1131,7 @@ static int back_bone(int k, int b) {
 // players need protocol 72 for the new bone).
 static int held_arm_bone(int k, const char *name, int b, const float m[12]) {
     static int on = -1, offwide = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HOLDARM") && !strcmp(getenv("SAVAGEWIND_COOP_HOLDARM"), "0"));  // (on by default since 2026-11-18 23:20, by design; =0 off)
+    if (on < 0) on = sw_on(HOLDARM);  // (on by default since 2026-11-18 23:20, by design; =0 off)
     if (!on || k != COOP_GEAR_WEAPON || b != COOP_BONE_WEAPON_R || !bone_have[COOP_BONE_ARM_R]) return b;
     if (strncmp(name, "Weapon_Lsword_", 14)) return b;
     // (HOLDWIDE, 2026-12-13, user video: the partner's hands missed the Korok Leaf's stalk) The Korok Leaf sits 90 deg
@@ -1158,7 +1140,7 @@ static int held_arm_bone(int k, const char *name, int b, const float m[12]) {
     // hand no longer closed on the stalk. A held weapon more than 70 deg off Weapon_R is sent on Weapon_R as it is (the
     // wrist keeps the animation's angle). SAVAGEWIND_COOP_HOLDWIDE=0: off.
     // Decided once per item while it is in the hand (no flipping between the two bones during a swing).
-    if (offwide < 0) offwide = look_on("SAVAGEWIND_COOP_HOLDWIDE");
+    if (offwide < 0) offwide = sw_on(HOLDWIDE);
     static char wide_name[32];
     static bool wide;
     float wi[12], gw[12];
@@ -1186,7 +1168,7 @@ static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
     static uint64_t until_ns[2];
     static unsigned said[2];
     // (=2, 2026-12-13: the same trace around a draw / sheathe, to time the avatar against our Link)
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_CLIMBTRACE") ? atoi(getenv("SAVAGEWIND_COOP_CLIMBTRACE")) : 0;
+    if (on < 0) on = sw_num(CLIMBTRACE, 0);
     if (!on || !actor) return;
     int w = who[0] == 'a';
     const char *n0 = as_layer_name(as_layer_rec(actor, 0, 0));
@@ -1246,7 +1228,7 @@ static void climb_diag(Cpu *c, const char *who, uint64_t actor) {
 // Skl_Root space) on our Link ("own") and on the avatar, with the time, to compare a draw on both screens.
 static void arm_diag(Cpu *c, const char *who, uint64_t actor) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_ARMDIAG") && !strcmp(getenv("SAVAGEWIND_COOP_ARMDIAG"), "1");
+    if (on < 0) on = sw_on(ARMDIAG);
     float root[12], inv[12], m[12], r[12];
     if (!on || !actor || !bone_matrix(c, actor, "Skl_Root", root) || !mtx_inv(root, inv)) return;
     static const char *const bones[] = {"Spine_2", "Head", "Arm_2_L", "Wrist_L", "Wrist_R"};
@@ -1281,7 +1263,7 @@ static void pod_diag(Cpu *c, const char *who, uint64_t actor) {
     arm_diag(c, who, actor);
     climb_diag(c, who, actor);
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_PODDIAG") && !strcmp(getenv("SAVAGEWIND_COOP_PODDIAG"), "1");
+    if (on < 0) on = sw_on(PODDIAG);
     static uint64_t next_ns[2];
     int w = who[0] == 'a';
     if (!on || !actor || plat_now_ns() < next_ns[w]) return;
@@ -1312,7 +1294,7 @@ static bool held_alive(const struct Held *h) {
 #define HAND_HOLD_M 0.02f
 static bool hand_hold_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HANDHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_HANDHOLD"), "0"));
+    if (on < 0) on = sw_on(HANDHOLD);
     return on;
 }
 static bool hand_bone(int b) { return b == COOP_BONE_WEAPON_R || b == COOP_BONE_WEAPON_L; }
@@ -1376,7 +1358,6 @@ static void gear_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
 static int walk_actors(Cpu *c, bool (*want)(const char *name), void (*fn)(Cpu *, uint64_t, const char *, void *),
                        void *ctx);
 static uint64_t look_scan_ns;
-static bool look_on(const char *env);
 #define ARMOR_STAIN_COLOR 0x858  // (an armor actor's StainColor: the dye it shows, 0-15)
 // (protocol 49, 2026-11-15: held items, like apples, did not show on the other player's screen, only when
 // dropped). probe 2026-11-15: items held from the inventory are their own actors
@@ -1384,7 +1365,6 @@ static bool look_on(const char *env);
 // holds them; it was sent as the carried gear, but no puppet has that name, so nothing showed. Now each item near the
 // box is sent with its position in box space; the other game shows a model of each (Dm_CoopW_<item>, build_overlay.py).
 // SAVAGEWIND_COOP_HELDITEMS=0: off.
-static void mtx_quat(const float m[12], float q[4]);                  // (coop/enemies.inc)
 static void quat_mtx(const float q[4], const float p[3], float m[12]);  // (coop/objects.inc)
 static struct Held held_items[COOP_HELD_ITEMS];
 static uint64_t held_items_box, held_items_scan_ns;
@@ -1407,7 +1387,7 @@ static void held_item_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
 // Every frame while the CarryBox is the carried actor: the items in it (actor scan every 0.3 s), in box space.
 static void held_items_fill(Cpu *c, uint64_t box, CoopState *s) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HELDITEMS");
+    if (on < 0) on = sw_on(HELDITEMS);
     if (!on) return;
     uint64_t now = plat_now_ns();
     if (box != held_items_box || now >= held_items_scan_ns) {
@@ -1452,7 +1432,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
     // (ParaEquipOn, and while closing); opening or gliding without a known paraglider actor: scan again at once
     // (at most every 100 ms) instead of waiting up to 0.5 s. SAVAGEWIND_COOP_GLIDER_EARLY=0: only while gliding.
     static int glider_early = -1;
-    if (glider_early < 0) glider_early = look_on("SAVAGEWIND_COOP_GLIDER_EARLY");
+    if (glider_early < 0) glider_early = sw_on(GLIDER_EARLY);
     bool para = s->anim == COOP_ANIM_GLIDE || (glider_early && (s->anim == COOP_ANIM_PARA_ON || s->anim == COOP_ANIM_PARA_OFF));
     static uint64_t glider_rescan_ns;
     if (glider_early && para && (!held[COOP_GEAR_GLIDER].name[0] || !held_alive(&held[COOP_GEAR_GLIDER])) &&
@@ -1474,7 +1454,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         // every actor within 1.5 m of our Link, to find what the game shows on him (strap, scabbard, pouch...)
         static int nl = -1;
         static uint64_t nl_ns;
-        if (nl < 0) nl = getenv("SAVAGEWIND_COOP_NEARLOG") && atoi(getenv("SAVAGEWIND_COOP_NEARLOG")) > 0;
+        if (nl < 0) nl = sw_num(NEARLOG, 0) > 0;
         if (nl && now >= nl_ns) {
             nl_ns = now + 2000000000ull;
             near_log_pa = pa;
@@ -1556,7 +1536,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         // stiffer copy. Sent relative to the hips (ROOT = Skl_Root) instead, the swing arrives as it is: no new packet
         // field, and older versions place a ROOT item the same way. SAVAGEWIND_COOP_SLATESWAY=0: back to SLATEPOD.
         static int slatesway = -1;
-        if (slatesway < 0) slatesway = look_on("SAVAGEWIND_COOP_SLATESWAY");
+        if (slatesway < 0) slatesway = sw_on(SLATESWAY);
         if (k == COOP_GEAR_SLATE && slatesway && !hand_bone(b) && b != COOP_BONE_ARM_R && bone_have[COOP_BONE_ROOT])
             b = COOP_BONE_ROOT;
         if (!mtx_inv(bone_now[b], inv)) continue;
@@ -1595,7 +1575,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         // is sent on: the bone it really hangs from keeps a constant place while the body moves
         static int st = -1;
         static unsigned sn, ssaid;
-        if (st < 0) st = getenv("SAVAGEWIND_COOP_SLATETRACE") && atoi(getenv("SAVAGEWIND_COOP_SLATETRACE")) > 0;
+        if (st < 0) st = sw_num(SLATETRACE, 0) > 0;
         if (st && k == COOP_GEAR_SLATE && sn++ % 2 == 0 && ssaid++ < 3000) {
             static const char *const cb[] = {"Spine_2", "Spine_1", "Skl_Root", "Waist", "Pod_B", "Pod_C", "Leg_1_L", "Leg_1_R"};
             char sl[1000];
@@ -1639,7 +1619,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
             // space of each candidate bone: the one it hangs from keeps a constant place while the body moves
             static int qt = -1;
             static unsigned qn, qsaid;
-            if (qt < 0) qt = getenv("SAVAGEWIND_COOP_QUIVERTRACE") && atoi(getenv("SAVAGEWIND_COOP_QUIVERTRACE")) > 0;
+            if (qt < 0) qt = sw_num(QUIVERTRACE, 0) > 0;
             if (qt && qn++ % 15 == 0 && qsaid++ < 400) {
                 static const char *const cb[] = {"Spine_2", "Spine_1", "Skl_Root", "Waist", "Pod_B", "Pod_C", "Leg_1_R"};
                 char s[900];
@@ -1710,7 +1690,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         // SAVAGEWIND_COOP_PADSTOW=0: off.
         static int stow_on = -1;
         static CoopGear stowed[3];
-        if (stow_on < 0) stow_on = look_on("SAVAGEWIND_COOP_PADSTOW");
+        if (stow_on < 0) stow_on = sw_on(PADSTOW);
         for (int k = COOP_GEAR_WEAPON; stow_on && k <= COOP_GEAR_BOW; k++) {
             CoopGear *w = &s->gear[k];
             if (!w->name[0]) continue;
@@ -1737,7 +1717,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
     static unsigned put_said;
     // (default ON since 2026-11-20: seen in a two-instance test run - the guest put a lifted rock down,
     // the host's burst shows the rock still in the avatar's lowering hands, then on the floor; =0 turns it off)
-    if (put_hold < 0) put_hold = !(getenv("SAVAGEWIND_COOP_PUTHOLD") && getenv("SAVAGEWIND_COOP_PUTHOLD")[0] == '0');
+    if (put_hold < 0) put_hold = sw_on(PUTHOLD);
     uint64_t carried = in_guest(pa) ? LD64(pa + 0x88) : 0;
     // (protocol 30: a shared object - objects.inc - flies as the real object in the other game from its release on;
     // keeping its prop on the avatar for the throw would show it twice)
@@ -1785,7 +1765,7 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
         last_carried_name[0] = '\0';
         // (2026-11-14) nothing carried: the arrow on our bow string, on the right hand (SAVAGEWIND_COOP_ARROWSHOW=0: off)
         static int arrow_show = -1;
-        if (arrow_show < 0) arrow_show = look_on("SAVAGEWIND_COOP_ARROWSHOW");
+        if (arrow_show < 0) arrow_show = sw_on(ARROWSHOW);
         uint64_t ar = arrow_show && now - arrows_bow_ns < 1000000000ull ? arrow_on_string() : 0;
         float inv[12];
         if (ar && bone_have[COOP_BONE_WEAPON_R] && mtx_inv(bone_now[COOP_BONE_WEAPON_R], inv)) {
@@ -1833,7 +1813,7 @@ static void pup_drop(Cpu *c, struct Pup *p) {
     // SAVAGEWIND_COOP_PUPDEL=0: off (forgotten only when not in the world, as before).
     char area[96];
     static int pupdel_c = -1;
-    bool del = a && pup_alive(p) && (local_in_world() || (env_on("SAVAGEWIND_COOP_PUPDEL", &pupdel_c) &&
+    bool del = a && pup_alive(p) && (local_in_world() || (sw_on_c(PUPDEL, &pupdel_c) &&
                                                           p->area == local_area(area, sizeof area)));
     forget_actor(a);
     if (p->bind) ST64(p->bind + 0x20, 0);  // (HAIRBINDREQ: no stale body pointer)
@@ -1875,10 +1855,6 @@ static bool pup_need(Cpu *c, struct Pup *p, const char *want) {
     return true;
 }
 
-static bool look_on(const char *env) {
-    return !(getenv(env) && !strcmp(getenv(env), "0"));
-}
-
 // The paraglider puppet (2026-11-12, user: it appears late on the avatar, and the little wind trails at the wing tips
 // are missing).
 // - It waits: created as soon as the avatar is ready and kept, parked GLIDER_PARK_M under the avatar, while the other
@@ -1895,7 +1871,7 @@ static bool look_on(const char *env) {
 #define GLIDER_PARK_M 60.0f
 static void glider_trail(uint64_t actor, bool moving) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_GLIDERTRAIL");
+    if (on < 0) on = sw_on(GLIDERTRAIL);
     if (!on || !in_guest(actor)) return;
     float v[3] = {0, 0, 0};
     if (moving && avatar.have_prev) {
@@ -1925,7 +1901,7 @@ static struct { uint64_t actor; uint32_t id; int frames; bool fired; } gtail;
 static void glider_tail_key(Cpu *c, struct Pup *p, bool gliding) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_GLIDERTAILKEY") && !memcmp((const void *)(uintptr_t)S_XLINK_TAIL, "Tail", 5);
+        on = sw_on(GLIDERTAILKEY) && !memcmp((const void *)(uintptr_t)S_XLINK_TAIL, "Tail", 5);
         LOG("[coop] look: paraglider wing-tip trails (effect key Tail on the glider puppet): %s\n", on ? "on" : "off");
     }
     if (!on || !p->actor) return;
@@ -1975,7 +1951,7 @@ static void xprobe_dump(const char *tag, uint64_t a) {
 }
 static void xprobe_frame(uint64_t glider_pup) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_XPROBE") && !strcmp(getenv("SAVAGEWIND_COOP_XPROBE"), "1");
+    if (on < 0) on = sw_on(XPROBE);
     if (!on) return;
     static uint64_t last;
     uint64_t now = plat_now_ns();
@@ -1989,7 +1965,7 @@ static void xprobe_frame(uint64_t glider_pup) {
 static bool glider_wait_frame(Cpu *c, struct Pup *p, const char *want) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_GLIDERWAIT") && look_on("SAVAGEWIND_COOP_SWORD");
+        on = sw_on(GLIDERWAIT) && sw_on(SWORD);
         LOG("[coop] look: paraglider puppet waits under the avatar: %s\n", on ? "on" : "off");
     }
     if (want[0] || !on) return false;
@@ -2029,7 +2005,7 @@ static bool avatar_bone_now(Cpu *c, const char *bone, float b[12]) {
 // Receiver side only (no protocol change). SAVAGEWIND_COOP_HOLDGRIP=0: the whole place from the forearm as before.
 static bool hold_grip_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HOLDGRIP") && !strcmp(getenv("SAVAGEWIND_COOP_HOLDGRIP"), "0"));
+    if (on < 0) on = sw_on(HOLDGRIP);
     return on;
 }
 // (WBIND, dev probe 2026-12-14, #122 weapon one frame behind the hand) The game's own
@@ -2044,12 +2020,12 @@ static bool hold_grip_on(void) {
 // at all turns on the dev measurement and calc-order log lines.
 static int wbind_mode(void) {
     static int m = -1;
-    if (m < 0) { const char *e = getenv("SAVAGEWIND_COOP_WBIND"); m = e && *e ? atoi(e) : 4; }
+    if (m < 0) { const char *e = sw_text(WBIND); m = e && *e ? atoi(e) : 4; }
     return m;
 }
 static bool wbind_dev(void) {
     static int d = -1;
-    if (d < 0) d = getenv("SAVAGEWIND_COOP_WBIND") && *getenv("SAVAGEWIND_COOP_WBIND");
+    if (d < 0) d = sw_text(WBIND) && *sw_text(WBIND);
     return d;
 }
 // One per hand item: COOP_GEAR_WEAPON / _SHIELD / _BOW (per avatar: multi.inc MULTI_SWAP wbinds). The code below works
@@ -2118,7 +2094,7 @@ static bool wbind_code_ok(void) {
 // the avatar and that model are still alive; if the model is gone already, only forget it. SAVAGEWIND_COOP_WBKEY=0: off.
 static void wbind_key_drop(Cpu *c, uint64_t mem) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_WBKEY");
+    if (on < 0) on = sw_on(WBKEY);
     if (!on || !c || !mem) return;
     uint64_t model = LD64(mem + 0x48);
     if (!model) return;
@@ -2171,7 +2147,7 @@ static void wbind_forget(uint64_t actor) {
 // Before placing the weapon puppet (p) this frame: measure last frame, then (re)bind. true = bound: do not write its matrix.
 static bool wbind_left_on(void) {  // (2026-12-15) the shield and the bow in the left hand too. SAVAGEWIND_COOP_WBINDLEFT=0: off
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_WBINDLEFT");
+    if (on < 0) on = sw_on(WBINDLEFT);
     return on;
 }
 static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bool held, const char *bone) {
@@ -2394,7 +2370,7 @@ static struct {
 // StainColor 1 (blue); frame 0 (Armor_001_*_Alb.0) is a black hood, red tunic and tan trousers (test_look.sh).
 static bool real_stain_on(void) {  // SAVAGEWIND_COOP_REALDYE=0: the original colour is frame 0 again (before 104)
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_REALDYE");
+    if (on < 0) on = sw_on(REALDYE);
     return on;
 }
 static int armor_real_stain(const char *name) {
@@ -2660,7 +2636,7 @@ static void model_dye_rebind(Cpu *c, uint64_t actor, uint64_t mgr, int slot, int
 // SAVAGEWIND_COOP_PUPPETDYE=0: armor puppets dye the old way (no own textures; wrong colour with the same armor)
 static bool puppet_dye_tex_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_PUPPETDYE");
+    if (on < 0) on = sw_on(PUPPETDYE);
     return on;
 }
 // A puppet actor (profile NPC) gets no texture holder from the loader (FUN_710152d980 makes one only for "Armor"
@@ -2704,7 +2680,7 @@ static uint64_t puppet_dye_holder(Cpu *c, uint64_t actor) {
         dye_call(c, A_DYE_HOLDER_CTOR, holder, 0, 0);
     }
     static uint64_t args;
-    if (!args) args = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    boot_mem(&args, 0x20);
     if (!args) return 0;
     ST64(args, 16); ST64(args + 8, heap); ST64(args + 0x10, cache);
     bool ok = dye_call(c, A_DYE_HOLDER_INIT, holder, args, 0) != 0;
@@ -2751,7 +2727,7 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
     // Also GitHub #115 (write at 0x40, full Fierce Deity set in colour 1; same game function swgame+7533881 here,
     // i115_pair.sh: crash with DYEPART=0, none with it on).
     static int dyepart = -1;
-    if (dyepart < 0) dyepart = look_on("SAVAGEWIND_COOP_DYEPART");
+    if (dyepart < 0) dyepart = sw_on(DYEPART);
     int parts_tried = dyepart && original < 0 && part_hint >= 0 && part_hint < 3 ? 1 : 3;
     for (int k = 0; k < parts_tried; k++) {
         int p = (part_hint + k) % 3;
@@ -2788,7 +2764,7 @@ static bool armor_native_dye(Cpu *c, uint64_t actor, int part_hint, int stain, c
     // on coop since the 2026-11-18 dyefix). Untouched it is right; after a dye, frame 0 brings it back right.
     // (test_look.sh, host without armor: colour 0, red, 0, blue all right). Off: SAVAGEWIND_COOP_DYE0_KEEP=0.
     static int dye0_keep = -1;
-    if (dye0_keep < 0) dye0_keep = look_on("SAVAGEWIND_COOP_DYE0_KEEP");
+    if (dye0_keep < 0) dye0_keep = sw_on(DYE0_KEEP);
     if (!equipped && !stain && !holder && dye0_keep) return true;
     if (own_tex && has_fsp) {
         // Verify that Default can restore the native frame before changing the model.
@@ -2977,7 +2953,7 @@ static void hairdump_frame(Cpu *c) {
 // SAVAGEWIND_COOP_HAIRTEX=0: off (the fallback texture, as before).
 static bool hair_tex_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIRTEX");
+    if (on < 0) on = sw_on(HAIRTEX);
     return on;
 }
 static uint64_t hair_tex_mem;  // archive 0x140, options 0x20, path 0x80, reserve scratch 0x60
@@ -2985,7 +2961,7 @@ static void hair_tex_bind(Cpu *c, struct Pup *p) {
     if (!hair_tex_on() || !avatar.actor || !p->actor) return;
     uint64_t svt = LD64(A_SAFESTRING_VT_PTR);
     if (!in_guest(svt)) return;
-    if (!hair_tex_mem) hair_tex_mem = (uint64_t)(uintptr_t)hle_alloc(0x300);
+    boot_mem(&hair_tex_mem, 0x300);
     if (!hair_tex_mem) return;
     uint64_t archive = hair_tex_mem, options = archive + 0x140, path = options + 0x20, scratch = path + 0x80;
     uint64_t info = scratch + 0x60;  // (A_DYE_MODEL_FILES out, 0xa0 bytes)
@@ -3105,7 +3081,7 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
     } else {
         static const float zero[4] = {0, 0, 0, 0};
         static int def_notint = -1;
-        bool skip_def = env_on("SAVAGEWIND_COOP_DEFAULT_NOTINT", &def_notint);
+        bool skip_def = sw_on_c(DEFAULT_NOTINT, &def_notint);
         int stain = looks_stain_color(tint), native_n = 0, worn = 0;
         for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
             if (!ready_armors[i]) continue;
@@ -3148,7 +3124,7 @@ static bool bow_pose_on(void) {
     if (on < 0) {
         const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY");
         on = 0;
-        if (dir && *dir && look_on("SAVAGEWIND_COOP_BOWPOSE")) {
+        if (dir && *dir && sw_on(BOWPOSE)) {
             char path[600];
             snprintf(path, sizeof path, "%s/coop_bow_anim", dir);
             FILE *f = fopen(path, "rb");
@@ -3188,7 +3164,7 @@ static bool chem_puppet(const char *name) {
     if (state < 0) {
         state = 0;
         const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY");
-        if (dir && *dir && look_on("SAVAGEWIND_COOP_CHEMFX")) {
+        if (dir && *dir && sw_on(CHEMFX)) {
             char path[600];
             snprintf(path, sizeof path, "%s/coop_chem_anim", dir);
             FILE *f = fopen(path, "rb");
@@ -3282,7 +3258,7 @@ static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
 static struct { CoopGear shown[COOP_GEAR_COUNT]; uint8_t held_n[COOP_GEAR_COUNT]; } gearlag;
 static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SWORD");
+    if (on < 0) on = sw_on(SWORD);
     bool av = avatar.actor && avatar_alive();
     bool weapon_placed = false;
     wb_frame_no++;
@@ -3303,7 +3279,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         // with the sword in it.) A move of the same item between two bones (back <-> hand) is shown N frames late, so it
         // lands with the animation. SAVAGEWIND_COOP_GEARLAG=N (default 1; 0 = off).
         static int lag = -1;
-        if (lag < 0) lag = getenv("SAVAGEWIND_COOP_GEARLAG") ? atoi(getenv("SAVAGEWIND_COOP_GEARLAG")) : 1;
+        if (lag < 0) lag = sw_num(GEARLAG, 1);
         CoopGear gd;
         if (lag > 0 && g) {
             if (!strcmp(gearlag.shown[k].name, g->name) && gearlag.shown[k].bone != g->bone &&
@@ -3316,14 +3292,14 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (!gear_world(c, g, m)) continue;
         // (SLATEPOD, see slate_podc_rel) the partner's Slate on the hip: on the avatar's Pod_C where ours hangs
         static int slatepod = -1;
-        if (slatepod < 0) slatepod = look_on("SAVAGEWIND_COOP_SLATEPOD");
+        if (slatepod < 0) slatepod = sw_on(SLATEPOD);
         if (k == COOP_GEAR_SLATE && slatepod && slate_podc_have && g->bone != COOP_BONE_ROOT && g->bone != COOP_BONE_WEAPON_R &&
             g->bone != COOP_BONE_WEAPON_L && g->bone != COOP_BONE_ARM_R) {
             float pc[12];
             if (avatar_bone_now(c, "Pod_C", pc)) mtx_mul(pc, slate_podc_rel, m);
             static int st = -1;
             static unsigned sn, ssaid;
-            if (st < 0) st = getenv("SAVAGEWIND_COOP_SLATETRACE") && atoi(getenv("SAVAGEWIND_COOP_SLATETRACE")) > 0;
+            if (st < 0) st = sw_num(SLATETRACE, 0) > 0;
             float wb[12], wi[12], r[12], rb[12], ri[12], r2[12];
             if (st && sn++ % 2 == 0 && ssaid++ < 3000 && avatar_bone_now(c, "Waist", wb) && mtx_inv(wb, wi) &&
                 avatar_bone_now(c, "Skl_Root", rb) && mtx_inv(rb, ri)) {
@@ -3342,7 +3318,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         // avatar for that one frame. SAVAGEWIND_COOP_SNAPHIDE=0: off. (2026-12-15: the weapon, shield and bow in a hand are now posed by
         // the game itself on the hand bone (WBIND) and skip this; it still covers an item the bind refused.)
         static int snaphide = -1;
-        if (snaphide < 0) snaphide = look_on("SAVAGEWIND_COOP_SNAPHIDE");
+        if (snaphide < 0) snaphide = sw_on(SNAPHIDE);
         bool in_hand = g->bone == COOP_BONE_WEAPON_R || g->bone == COOP_BONE_ARM_R || g->bone == COOP_BONE_WEAPON_L;
         bool wbound = k <= COOP_GEAR_BOW &&
                       wbind_frame(c, k, p->actor, m, in_hand, g->bone == COOP_BONE_WEAPON_L ? "Weapon_L" : "Weapon_R");
@@ -3370,14 +3346,14 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     // (QUIVER, see quiver_rel) the partner has a bow: a quiver on the avatar's back, where ours sits on our Link
     {
         static int q_on = -1;
-        if (q_on < 0) q_on = look_on("SAVAGEWIND_COOP_QUIVER") && pack_exists("Dm_CoopW_Quiver_001");
+        if (q_on < 0) q_on = sw_on(QUIVER) && pack_exists("Dm_CoopW_Quiver_001");
         const CoopGear *bow = have ? &rs->gear[COOP_GEAR_BOW] : NULL;
         bool want = q_on && on && av && bow && bow->name[0] && bow->bone > COOP_BONE_NONE && bow->bone < COOP_BONE_COUNT;
         if (pup_need(c, &quiver_pup, want ? "Dm_CoopW_Quiver_001" : "")) {
             CoopGear q;
             memset(&q, 0, sizeof q);
             static int qpod = -1;
-            if (qpod < 0) qpod = look_on("SAVAGEWIND_COOP_QUIVERPOD");
+            if (qpod < 0) qpod = sw_on(QUIVERPOD);
             q.bone = qpod ? COOP_BONE_POD_B : COOP_BONE_SPINE_2;
             memcpy(q.rel, qpod ? quiver_pod_rel : quiver_rel, sizeof q.rel);
             float m[12];
@@ -3387,7 +3363,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
                 // (dev, QUIVERTRACE) the puppet in the avatar's own frame, to compare with the sender's quiver
                 static int qt = -1;
                 static unsigned qn, qsaid;
-                if (qt < 0) qt = getenv("SAVAGEWIND_COOP_QUIVERTRACE") && atoi(getenv("SAVAGEWIND_COOP_QUIVERTRACE")) > 0;
+                if (qt < 0) qt = sw_num(QUIVERTRACE, 0) > 0;
                 float ai[12], r[12];
                 if (qt && qn++ % 15 == 0 && qsaid++ < 400 && mtx_inv((const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), ai)) {
                     mtx_mul(ai, m, r);
@@ -3400,7 +3376,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     // (NOCK, see nock_rel) the partner draws the bow: an arrow in the avatar's right hand
     {
         static int n_on = -1;
-        if (n_on < 0) n_on = look_on("SAVAGEWIND_COOP_NOCK") && pack_exists("Dm_CoopW_NormalArrow");
+        if (n_on < 0) n_on = sw_on(NOCK) && pack_exists("Dm_CoopW_NormalArrow");
         const CoopGear *bow = have ? &rs->gear[COOP_GEAR_BOW] : NULL;
         bool want = n_on && on && av && bow && bow->name[0] && bow->bone == COOP_BONE_WEAPON_L && astree_avatar_nocking();
         if (pup_need(c, &nock_pup, want ? "Dm_CoopW_NormalArrow" : "")) {
@@ -3470,7 +3446,7 @@ static int beast_here(void);
 static int gdt_get_bool(const char *name);
 static bool armor_boss_fight(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ARMORBOSS");
+    if (on < 0) on = sw_on(ARMORBOSS);
     static const char *const nm[4] = {"Water", "Fire", "Wind", "Electric"};
     int b = on ? beast_here() : -1;
     if (b < 0) return false;
@@ -3493,7 +3469,7 @@ static bool armor_boss_fight(void) {
 #define HAIR_ARMOR "Armor_Default_Head"
 static bool hair_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIR");
+    if (on < 0) on = sw_on(HAIR);
     return on;
 }
 // (2026-11-28: Linkle without trousers had no legs on the partner's figure; Linkle zeroes the lower body in
@@ -3508,19 +3484,19 @@ static bool hair_on(void) {
 #define DEFAULT_UPPER_ARMOR "Armor_Default_Upper"
 static bool default_upper_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DEFAULT_UPPER");
+    if (on < 0) on = sw_on(DEFAULT_UPPER);
     return on;
 }
 static bool default_lower_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DEFAULT_LOWER");
+    if (on < 0) on = sw_on(DEFAULT_LOWER);
     return on;
 }
 
 static bool armor_resync;  // a new armor puppet is ready: replay the avatar's AS on everyone (same phase)
 // (dev, HEADCMP) the hair cloth bone compared: SAVAGEWIND_COOP_HEADCMP_CLOTH (Link: Hair_A_6, Zelda's Ballad: Hair_5_C)
-static const char *hc_cloth(void) { const char *e = getenv("SAVAGEWIND_COOP_HEADCMP_CLOTH"); return e && *e ? e : "Hair_A_6"; }
-static const char *hc_ref(void) { const char *e = getenv("SAVAGEWIND_COOP_HEADCMP_CLOTHREF"); return e && *e ? e : "Hair_Root"; }
+static const char *hc_cloth(void) { const char *e = sw_text(HEADCMP_CLOTH); return e && *e ? e : "Hair_A_6"; }
+static const char *hc_ref(void) { const char *e = sw_text(HEADCMP_CLOTHREF); return e && *e ? e : "Hair_Root"; }
 static void hc_scan(Cpu *c, const char *who, uint64_t actor) {  // (dev) which hair bones an actor has, once each
     static const char *const names[] = {"Hair_Root", "Head", "Hair_A_6", "Hair_1_C", "Hair_2_C", "Hair_3_C", "Hair_4_C",
         "Hair_5_C", "Hair_1_L", "Hair_1_R", "Hair_C_1", "Hair_C_2", "Hair_Help_1", "Necklace_1", "Skirt_1"};
@@ -3580,7 +3556,7 @@ static void hp_layers(Cpu *c, uint64_t a, char *s, size_t cap) {
 #define A_BONEREF_CTOR 0x7000f78e0cull
 static bool hairbind(Cpu *c, struct Pup *p) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_HAIRBIND") && atoi(getenv("SAVAGEWIND_COOP_HAIRBIND")) > 0;
+    if (on < 0) on = sw_num(HAIRBIND, 0) > 0;
     if (!on || !in_guest(avatar.actor) || !in_guest(p->actor)) {
         if (p->bind) ST64(p->bind + 0x20, 0);
         return false;
@@ -3633,7 +3609,7 @@ static bool hairbind(Cpu *c, struct Pup *p) {
     // and puppet are both NPC actors; Link and his hair are not) unless the requester IS the wearer: the requester is
     // bind+0x20 when set (the game's own parent path 0x70012233ac sets it). SAVAGEWIND_COOP_HAIRBINDREQ=0: not set.)
     static int req = -1;
-    if (req < 0) req = !(getenv("SAVAGEWIND_COOP_HAIRBINDREQ") && !strcmp(getenv("SAVAGEWIND_COOP_HAIRBINDREQ"), "0"));
+    if (req < 0) req = sw_on(HAIRBINDREQ);
     if (req) ST64(p->bind + 0x20, avatar.actor);
     static unsigned said;
     if (said < 3 && p->frames > 40 + said * 300)
@@ -3647,7 +3623,7 @@ static bool hairbind(Cpu *c, struct Pup *p) {
     // hair bind is set up the same way (+0x8b0, map 8, state 2)) we call the apply 0x700118f6c0(bind, puppet) ourselves
     // each frame. SAVAGEWIND_COOP_HAIRBINDCALL=0: off.
     static int callit = -1;
-    if (callit < 0) callit = getenv("SAVAGEWIND_COOP_HAIRBINDCALL") && !strcmp(getenv("SAVAGEWIND_COOP_HAIRBINDCALL"), "1");
+    if (callit < 0) callit = sw_on(HAIRBINDCALL);
     if (callit) {
         c->x[0] = p->bind, c->x[1] = pa;
         guest_call(c, 0x700118f6c0ull);
@@ -3664,7 +3640,7 @@ static bool hairbind(Cpu *c, struct Pup *p) {
 static bool hairneck(Cpu *c, struct Pup *p);  // (HAIRNECK, coop/ragdoll.inc)
 static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HEADFIX");
+    if (on < 0) on = sw_on(HEADFIX);
     if (!on) return false;
     float bh[12], ph[12], br[12], pr[12], bri[12], pri[12], hb[12], hp[12], hpi[12], d[12], t[12], corr[12];
     if (!bone_matrix(c, avatar.actor, "Head", bh) || !bone_matrix(c, pup, "Head", ph) ||
@@ -3684,7 +3660,7 @@ static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
         static bool have_prev;
         static uint64_t prev_pup;
         if (lead < 0) {
-            const char *e = getenv("SAVAGEWIND_COOP_HEADFIXLEAD");
+            const char *e = sw_text(HEADFIXLEAD);
             lead = e && *e ? atoi(e) : 1;
             if (lead < 0 || lead > 3) lead = 1;
         }
@@ -3722,7 +3698,7 @@ static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
 
 static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ARMOR");
+    if (on < 0) on = sw_on(ARMOR);
     bool av = avatar.actor && avatar_alive() && !armor_boss_fight(), changed = false;
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
         struct Pup *p = &armor_pup[i];
@@ -3758,7 +3734,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
         // frames, slots 1/2 puppet bones vs the avatar body's same bones in world space (should be ~0)
         static int lc = -1;
         static unsigned lcn;
-        if (lc < 0) { const char *e = getenv("SAVAGEWIND_COOP_LOWERCMP"); lc = e && *e == '1'; }
+        if (lc < 0) { const char *e = sw_text(LOWERCMP); lc = e && *e == '1'; }
         if (lc && i >= 1 && p->frames >= 6 && !(++lcn % 12) && lcn < 60000) {
             static const char *const bn[] = {"Skl_Root", "Waist", "Spine_2", "Knee_L", "Ankle_R"};
             char buf[300]; size_t n = 0;
@@ -3777,7 +3753,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     // avatar body and of the head/hair puppet (slot 0) in world space; they should be the same point.
     static int hc = -1;
     static unsigned hcn, hcf;
-    if (hc < 0) { const char *e = getenv("SAVAGEWIND_COOP_HEADCMP"); hc = e && *e == '1'; }
+    if (hc < 0) { const char *e = sw_text(HEADCMP); hc = e && *e == '1'; }
     // (same) our own Link's hair actor (head slot Armor_Default_Head), for comparison with the puppet's cloth
     static unsigned hcof;
     if (hc && !(++hcof % 6) && hcn < 20000) {
@@ -3811,7 +3787,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     // root moves in steps the real one never makes.
     static int hp = -1;
     static unsigned hpn;
-    if (hp < 0) { const char *e = getenv("SAVAGEWIND_COOP_HEADPATH"); hp = e && *e == '1'; }
+    if (hp < 0) { const char *e = sw_text(HEADPATH); hp = e && *e == '1'; }
     // (dev, same) the cloth wind/drag actions: physinst actor+0x578, cloth set +0xd8, entries
     // at set+0x20 (count +0x18, stride 0x40), entry+0x20 the action: +0x22 enabled, +0x24 wind velocity, +0x30 drag
     extern bool freecam_game_view(float eye[3], float at[3]);
@@ -3921,7 +3897,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     }
     if (hc && av && armor_pup[0].actor && armor_pup[0].frames >= 6 && pup_alive(&armor_pup[0]) && !(++hcf % 6) && hcn < 20000) {
         float a[12], b[12];
-        static const char *hcb; if (!hcb) { hcb = getenv("SAVAGEWIND_COOP_HEADCMP_BONE"); if (!hcb || !*hcb) hcb = "Hair_Root"; }
+        static const char *hcb; if (!hcb) { hcb = sw_text(HEADCMP_BONE); if (!hcb || !*hcb) hcb = "Hair_Root"; }
         {   // the hair cloth: Hair_B_Havok (a cloth-driven bone) in the puppet's Hair_Root frame; constant = no cloth
             float r[12], h[12], ri[12], rel[12];
             static uint64_t scanned_pup;
@@ -4021,7 +3997,7 @@ static struct {
 static bool ears_on(void) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_EARS");
+        on = sw_on(EARS);
         if (LD32(A_BONEACC_CTOR) != 0xa9be7bfdu || LD32(A_BONEACC_NAME) != 0x39402008u || LD32(A_BONEACC_ADD) != 0x2a0203e8u) {
             LOG("[coop] ears: game code differs, off\n");
             on = 0;
@@ -4136,7 +4112,7 @@ static void ears_frame(Cpu *c, const CoopState *rs, bool have) {
 static struct Pup glidefx_pup;
 static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_GLIDEFX") && !strcmp(getenv("SAVAGEWIND_COOP_GLIDEFX"), "1") && pack_exists(GLIDEFX_ACTOR);
+    if (on < 0) on = sw_on(GLIDEFX) && pack_exists(GLIDEFX_ACTOR);
     bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
     bool gliding = on && av && have && rs->anim == COOP_ANIM_GLIDE && rs->gear[COOP_GEAR_GLIDER].name[0];
     if (!pup_need(c, &glidefx_pup, gliding ? GLIDEFX_ACTOR : "")) return;
@@ -4162,7 +4138,7 @@ static struct {
 } pouch;
 static void pouch_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_POUCH") && pack_exists("Dm_CoopPouch_00") && pack_exists("Dm_CoopPouch_01");
+    if (on < 0) on = sw_on(POUCH) && pack_exists("Dm_CoopPouch_00") && pack_exists("Dm_CoopPouch_01");
     bool av = avatar.actor && avatar_alive() && avatar.frames >= 6 && !armor_boss_fight();
     bool want = on && av && have && rs->gear[COOP_GEAR_SLATE].name[0];
     for (int k = 0; k < 2; k++) {
@@ -4221,7 +4197,7 @@ static int boltwarn_on_c = -1;
 // the model-less Dm_CoopBoltFx, even restarted every 8 frames (local/probe_boltfx_show.sh, boltfx_refire/): the
 // game's warning sparks likely emit from the warned gear's model. Next try: an actor with a (metal) model.
 static bool boltwarn_on(void) {
-    if (boltwarn_on_c < 0) boltwarn_on_c = getenv("SAVAGEWIND_COOP_BOLTWARN") && !strcmp(getenv("SAVAGEWIND_COOP_BOLTWARN"), "1");
+    if (boltwarn_on_c < 0) boltwarn_on_c = sw_on(BOLTWARN);
     return boltwarn_on_c;
 }
 static void boltfx_stop(Cpu *c) {
@@ -4239,7 +4215,7 @@ static void boltfx_frame(Cpu *c, const CoopState *rs, bool have) {
     if (ok < 0) ok = boltwarn_on() && pack_exists(BOLTFX_ACTOR);
     bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
     static int force = -1;  // (dev: SAVAGEWIND_COOP_BOLTFX_SHOW=1 holds the sparks on the avatar for a close screenshot)
-    if (force < 0) force = getenv("SAVAGEWIND_COOP_BOLTFX_SHOW") && !strcmp(getenv("SAVAGEWIND_COOP_BOLTFX_SHOW"), "1");
+    if (force < 0) force = sw_on(BOLTFX_SHOW);
     bool warn = ok && av && have && ((rs->aim_flags & COOP_AIM_BOLTWARN) || force);
     if (!warn && boltfx.on) {
         boltfx_stop(c);
@@ -4253,7 +4229,7 @@ static void boltfx_frame(Cpu *c, const CoopState *rs, bool have) {
     memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX), m, sizeof m);
     memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX2), m, sizeof m);
     static int refire = -1, rf_n;  // (dev: SAVAGEWIND_COOP_BOLTFX_REFIRE=N restarts the effect every N frames)
-    if (refire < 0) refire = getenv("SAVAGEWIND_COOP_BOLTFX_REFIRE") ? atoi(getenv("SAVAGEWIND_COOP_BOLTFX_REFIRE")) : 0;
+    if (refire < 0) refire = sw_num(BOLTFX_REFIRE, 0);
     if (refire > 0 && boltfx.on && ++rf_n >= refire) { rf_n = 0; boltfx_stop(c); }
     if (boltfx.on && elink_live_effect(boltfx.h)) return;
     if (!boltfx.h) boltfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
@@ -4486,7 +4462,7 @@ static void avatar_frame(Cpu *c) {
     // plus its vertical speed (from the last two packets) times the smoothing lag + the packet's age, at most 0.2 s,
     // only for steady climbs / descents under 8 m/s. SAVAGEWIND_COOP_AVLEAD=0: off.
     static int lead_c = -1;
-    if (env_on("SAVAGEWIND_COOP_AVLEAD", &lead_c)) {
+    if (sw_on_c(AVLEAD, &lead_c)) {
         if (!avl.lead_have || rs.pos[1] != avl.lead_y) {
             double pdt = avl.lead_have && now > avl.lead_ns ? (now - avl.lead_ns) / 1e9 : 0;
             float vy = pdt > 0.02 && pdt < 0.3 ? (float)((rs.pos[1] - avl.lead_y) / pdt) : 0;
@@ -4518,5 +4494,5 @@ static void avatar_frame(Cpu *c) {
     // aiming at the avatar raycast to the real position instead of (0,0,0).
     // SAVAGEWIND_COOP_AVAIMPOS=0: off.
     static int avaimpos_c = -1;
-    if (env_on("SAVAGEWIND_COOP_AVAIMPOS", &avaimpos_c)) memcpy((void *)(uintptr_t)(avatar.actor + 0x430), wpos, 12);
+    if (sw_on_c(AVAIMPOS, &avaimpos_c)) memcpy((void *)(uintptr_t)(avatar.actor + 0x430), wpos, 12);
 }

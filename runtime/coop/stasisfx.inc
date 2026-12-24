@@ -59,7 +59,7 @@ static void stasisfoe_press(uint64_t now) {
     static int press_on = -1;
     if (stasisfoe_edge_used || stasisfoe_press_wait || !stasisfoe_last_aim_hash) return;
     if (now - stasisfoe_a_edge_ns > STASISFOE_PRESS_NS || now - stasisfoe_last_aim_ns > STASISFOE_PRESS_NS) return;
-    if (!env_on("SAVAGEWIND_COOP_STASISPRESS", &press_on)) return;
+    if (!sw_on_c(STASISPRESS, &press_on)) return;
     stasisfoe_edge_used = true;
     stasisfoe_press_wait = 4, stasisfoe_press_hash = stasisfoe_last_aim_hash;
 }
@@ -213,7 +213,7 @@ static bool stasisfx_on(void) {
 static bool stasisfx_log(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_STASISFX_LOG");
+        const char *e = sw_text(STASISFX_LOG);
         on = e && !strcmp(e, "1");
     }
     return on;

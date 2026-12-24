@@ -38,7 +38,7 @@
 #define EW_DELETE_WAIT_NS 300000000ull
 #define EW_TRIES 3
 static int weaponsync_c = -1;
-static bool weaponsync_on(void) { return env_on("SAVAGEWIND_COOP_WEAPONSYNC", &weaponsync_c); }
+static bool weaponsync_on(void) { return sw_on_c(WEAPONSYNC, &weaponsync_c); }
 static struct EwState {
     uint32_t hash;                   // the enemy this entry is for (0: unused; enemies[i] may be reused)
     char sent[EW_SLOTS][32];         // we run it: what we sent last for each slot
@@ -73,7 +73,7 @@ static struct EwState {
 static struct { uint32_t hash; uint8_t slot; char name[32]; } ew_pending[32];  // (received before it was attached)
 static uint64_t ew_mem;  // guest memory for the weapon's name (reset on reboot)
 static int weapontake_c = -1;
-static bool weapontake_on(void) { return env_on("SAVAGEWIND_COOP_WEAPONTAKE", &weapontake_c); }
+static bool weapontake_on(void) { return sw_on_c(WEAPONTAKE, &weapontake_c); }
 // (WEAPONTAKE) placed weapons the other game's enemies picked up, to remove here when they are (the oldest goes).
 #define EW_GONE_MAX 32
 #define EW_GONE_SCAN_NS 1000000000ull
@@ -115,7 +115,7 @@ static void ew_delete(Cpu *c, uint64_t w) {
 // SAVAGEWIND_COOP_EWREADY=0: no check (the old way; for reproducing the crash).
 static bool ewready_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_EWREADY", &c);
+    return sw_on_c(EWREADY, &c);
 }
 static const char *ew_not_ready(uint64_t a) {  // (NULL: ready)
     uint64_t prm = LD64(a + 0x570), list = LD64(a + EW_LIST);
@@ -157,7 +157,7 @@ static uint64_t ew_create(Cpu *c, uint64_t a, int k, const char *name) {
     if (nr) LOG("[coop] weaponsync: EWREADY off: %llx not ready (%s), given anyway\n", (unsigned long long)a, nr);
     if (LD32(A_CREATE_WEAPON) != 0xd10543ffu || LD32(A_EQUIP_WEAPON) != 0xa9bc7bfdu) return false;  // (not 1.9.0)
     if (vt < 0x7001000000ull || vt >= 0x7003000000ull || LD64(vt + EW_VT_EQUIP) != A_EQUIP_WEAPON || !heap) return false;
-    if (!ew_mem) ew_mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    boot_mem(&ew_mem, 0x40);
     if (!ew_mem) return false;
     memset((void *)(uintptr_t)ew_mem, 0, 0x40);
     memcpy((void *)(uintptr_t)ew_mem, name, strlen(name));
@@ -309,11 +309,11 @@ static void ew_gone_frame(Cpu *c, uint64_t now) {
 #define EWLOOSE_EMPTY_NS 1000000000ull
 static bool ewloose_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_EWLOOSE", &c);
+    return sw_on_c(EWLOOSE, &c);
 }
 static int ewrearm_mode(void) {  // (dev) SAVAGEWIND_COOP_EWREARM=1: delete + give anew; else equip the same one again
     static int m = -1;
-    if (m < 0) m = getenv("SAVAGEWIND_COOP_EWREARM") ? atoi(getenv("SAVAGEWIND_COOP_EWREARM")) : 0;
+    if (m < 0) m = sw_num(EWREARM, 0);
     return m;
 }
 // How far weapon w is from enemy a's hand bones (the nearer one); -1: no bone found.

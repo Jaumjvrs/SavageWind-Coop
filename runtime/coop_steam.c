@@ -31,6 +31,7 @@
 #include <time.h>
 
 #include "coop_steam.h"
+#include "coop_switch.h"
 #include "rt.h"
 
 // The Steam code below runs in a helper process (coop_steam_proc.inc, the public functions): its log lines go to the game.
@@ -153,7 +154,7 @@ static uint64_t peer_id[PEERS + 1];  // [n]: the peer at 240.0.0.n (0: free)
 static bool peer_said[PEERS + 1];
 
 int coop_steam_env(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_STEAM");
+    const char *v = sw_text(STEAM);
     if (!v || !*v) return -1;
     return strcmp(v, "0") ? 1 : 0;
 }

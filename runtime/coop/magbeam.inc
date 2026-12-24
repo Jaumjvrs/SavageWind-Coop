@@ -18,7 +18,7 @@ static const struct { uint64_t mgr, world, key, emit, fade, shader_mgr; } mb_sit
 static bool magbeam_on(void) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_MAGBEAM");
+        on = sw_on(MAGBEAM);
         if (on && (!in_guest(mb_site.key) || memcmp((const void *)(uintptr_t)mb_site.key, "MagneConnect", 13))) {
             LOG("[coop] magbeam: the game's MagneConnect name is not where expected (other game version?): beam off\n");
             on = 0;
@@ -30,7 +30,7 @@ static bool magbeam_on(void) {
 static bool magbeam_log(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_MAGBEAM_LOG");
+        const char *e = sw_text(MAGBEAM_LOG);
         on = e && !strcmp(e, "1");
     }
     return on;

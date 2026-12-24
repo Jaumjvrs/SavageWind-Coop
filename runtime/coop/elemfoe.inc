@@ -18,7 +18,7 @@ static const struct {
 
 static bool elemfoe_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ELEMFOE");
+    if (on < 0) on = sw_on(ELEMFOE);
     return on;
 }
 
@@ -37,7 +37,7 @@ static void actor_ice_material(Cpu *c, uint64_t actor, bool show) {
 
 static void elemfoe_ice_look(Cpu *c, struct Enemy *e, bool show, bool native) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_ICELOOK", &on) || (!show && !e->ice_held)) return;
+    if (!sw_on_c(ICELOOK, &on) || (!show && !e->ice_held)) return;
     if (show) {
         if (!e->ice_held) {
             uint64_t time = as_layer_time(c, as_layer_rec(e->actor, 0, 0));
@@ -133,7 +133,7 @@ static void elemfoe_frame(Cpu *c, struct Enemy *e, unsigned dev_kind) {
     static int hold_on = -1;
     uint64_t now = plat_now_ns();
     uint32_t started = native & ~e->elem_native;
-    if (started && env_on("SAVAGEWIND_COOP_ELEMHOLD", &hold_on)) e->elem_recent |= started, e->elem_recent_ns = now;
+    if (started && sw_on_c(ELEMHOLD, &hold_on)) e->elem_recent |= started, e->elem_recent_ns = now;
     if (e->elem_recent && now - e->elem_recent_ns > ELEMFOE_HOLD_NS) e->elem_recent = 0;
     e->elem_native = native;
     e->elem_send = native | e->elem_recent;

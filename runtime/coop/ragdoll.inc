@@ -38,7 +38,7 @@ static bool downed_is_down(void);  // (downed.inc; (108) our Link lies in the re
 static bool rag_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_RAGDOLL");
+        const char *e = sw_text(RAGDOLL);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -321,9 +321,9 @@ static void hairneck_unlink(Cpu *c, struct Pup *p) {
 }
 static bool hairneck(Cpu *c, struct Pup *p) {
     static int on = -1, lead = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HAIRNECK");
+    if (on < 0) on = sw_on(HAIRNECK);
     if (lead < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_HAIRNECKLEAD");
+        const char *e = sw_text(HAIRNECKLEAD);
         lead = e && *e ? atoi(e) : 0;  // (hn2/hn3: with 1 it rocked 0/19/0/38 deg every other frame in SheikPadLookWaist)
         if (lead < 0 || lead > 2) lead = 0;
     }

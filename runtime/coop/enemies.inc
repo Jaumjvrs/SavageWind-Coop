@@ -21,7 +21,7 @@ static uint64_t actlist_mem;  // guest scratch: out u32 at +0, SafeString key at
 static uint32_t actor_hash(Cpu *c, uint64_t a) {
     uint64_t mo = LD64(a + ACTOR_MAPOBJ);
     if (!in_guest(mo)) return 0;
-    if (!actlist_mem) actlist_mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    boot_mem(&actlist_mem, 0x40);
     uint64_t out = actlist_mem, key = actlist_mem + 0x10;
     ST64(key, A_SAFESTRING_VT); ST64(key + 8, A_STR_HASHID);
     ST32(out, 0);
@@ -123,7 +123,7 @@ static volatile uint8_t look_pub_req[FOLLOW_MAX];
 // (FARDEATH, enemies_frame.inc enemy_death_share / gate.inc world_event) SAVAGEWIND_COOP_FARDEATH=0: off.
 static bool fardeath_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_FARDEATH", &on);
+    return sw_on_c(FARDEATH, &on);
 }
 // (FARDEATH) enemies the partner killed while their copy here existed but was not set up (life 1, far): removing
 // that copy did not help (probe_fardeath, 2026-12-02: the game placed it again from its loaded map object), so it
@@ -300,7 +300,7 @@ static struct { uint64_t load_ns; uint32_t players; bool out[COOP_MAX_PLAYERS]; 
 static int loadhold_c = -1;
 // (host, each frame from enemies_frame) watch every guest's world flag after our load: its load takes it away
 static void enemy_load_watch(uint64_t now) {
-    if (!eload.load_ns || !coop_net_is_host() || !env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c)) return;
+    if (!eload.load_ns || !coop_net_is_host() || !sw_on_c(LOADHOLD, &loadhold_c)) return;
     // (the players at the load's start: our own load stops their packets, so a player can drop out of the live list)
     uint32_t players = eload.players | coop_net_players(5.0);
     bool any_out = false, all_back = true;
@@ -337,15 +337,15 @@ static void enemy_load_watch(uint64_t now) {
 }
 // (host, per enemy) still holding enemies for guest gid after our load
 static bool enemy_load_hold(int gid, uint64_t now) {
-    if (!eload.load_ns || gid < 0 || gid >= COOP_MAX_PLAYERS || !env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c))
+    if (!eload.load_ns || gid < 0 || gid >= COOP_MAX_PLAYERS || !sw_on_c(LOADHOLD, &loadhold_c))
         return false;
     if (reload_guard()) return true;
     return !(eload.back_ns[gid] && now - eload.back_ns[gid] > LOADHOLD_SETTLE_NS);
 }
 static void enemies_save_loaded(void) {
     static int kills_c = -1;
-    if (hostsave_on() && env_on("SAVAGEWIND_COOP_LOADKILLS", &kills_c)) sk_clear("everyone loads the host's save");
-    if (coop_net_is_host() && env_on("SAVAGEWIND_COOP_LOADHOLD", &loadhold_c)) {
+    if (hostsave_on() && sw_on_c(LOADKILLS, &kills_c)) sk_clear("everyone loads the host's save");
+    if (coop_net_is_host() && sw_on_c(LOADHOLD, &loadhold_c)) {
         memset(&eload, 0, sizeof eload);
         eload.load_ns = plat_now_ns();
         eload.players = coop_net_players(5.0);
@@ -353,7 +353,7 @@ static void enemies_save_loaded(void) {
         LOG("[coop] enemies: a load: the host keeps every enemy until the other players have loaded too\n");
     }
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_SAVELOADHP", &on_c)) return;
+    if (!sw_on_c(SAVELOADHP, &on_c)) return;
     // The partner's totals are cut at coop_net (also for enemies not in our table yet: a copy we first meet after the
     // load must not take the old damage either), so what remote_damage returns starts again from 0 here.
     int nr = coop_net_damage_forget(), n = 0;
@@ -374,7 +374,7 @@ static uint32_t enemy_area;
 // run time (each game makes its own), birds, fish, insects and horses (horse.inc). SAVAGEWIND_COOP_ANIMALS=0: off.
 static bool animals_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ANIMALS");
+    if (on < 0) on = sw_on(ANIMALS);
     return on;
 }
 static bool animal_name(const char *n) {
@@ -428,7 +428,7 @@ static int enemy_slot(uint32_t hash, const char *name) {
 // SAVAGEWIND_COOP_SPAWNED=0 turns this off.
 static bool spawned_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNED") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNED"), "0"));
+    if (on < 0) on = sw_on(SPAWNED);
     return on;
 }
 // (2026-11-16: sync the enemies and things that appear randomly too) One shared set of random spawns: both
@@ -441,12 +441,12 @@ static bool spawned_on(void) {
 // shared like run-time enemies: SAVAGEWIND_COOP_SPAWNANIMALS=0 off (also off with ANIMALS=0).
 static bool spawndedup_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SPAWNDEDUP");
+    if (on < 0) on = sw_on(SPAWNDEDUP);
     return on;
 }
 static bool spawnanimals_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SPAWNANIMALS");
+    if (on < 0) on = sw_on(SPAWNANIMALS);
     return on && animals_on();
 }
 static uint32_t spawn_counter;
@@ -455,7 +455,7 @@ static uint32_t rt_new_id(void) {
     // (RTIDSEED, 2026-12-03 play session: the host restarted its game and numbered its run-time enemies from 1 again;
     // the guest still held its earlier c0000005 as dead, so the host's new skeleton c0000005 was never copied there)
     // Each launch starts at its own random-ish point of the 26-bit counter, so ids of two launches don't meet.
-    if (!spawn_counter && look_on("SAVAGEWIND_COOP_RTIDSEED"))
+    if (!spawn_counter && sw_on(RTIDSEED))
         spawn_counter = ((uint32_t)time(NULL) * 2654435761u ^ (uint32_t)plat_now_ns()) & 0x03ffff00u;
     return 0x80000000u | coop_net_id_tag() | (++spawn_counter & 0x03ffffffu);
 }
@@ -484,14 +484,13 @@ static void spawned_seen(uint64_t a, const char *name, int32_t life) {
 // again next scan, never shared as a run-time spawn (a Stal head of a run-time body stays each game's own).
 // SAVAGEWIND_COOP_STALHEAD=0: off (as before).
 #define STALHEAD_R 3.0f
-static bool env_on(const char *name, int *cache);
 static bool enemy_alive(const struct Enemy *e);
 static uint64_t enemy_body(uint64_t a);
 static void enemy_ai(struct Enemy *e, bool on);
 static void stal_head_settle(Cpu *c, struct Enemy *e, const char *why);  // (enemies_frame.inc, STALHEADFALL)
 static bool stalhead_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALHEAD", &c);
+    return sw_on_c(STALHEAD, &c);
 }
 // (2026-11-28, STALNIGHT) Run-time night Stalkoblins: share heads for run-time bodies too, despawn a run-time copy
 // when the owner's dies for good (and rate-limit STALFATE life=0), stop the per-frame own-damage loop on following
@@ -499,7 +498,7 @@ static bool stalhead_on(void) {
 #define STAL_HOST_R 100.0f  // (108) was 60: between 60 and 100 m both games copied their own night packs
 static bool stalnight_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALNIGHT", &c);
+    return sw_on_c(STALNIGHT, &c);
 }
 // (2026-11-29, CHUCHU) Chuchus (Enemy_Chuchu_*): map-placed ambush Chuchus load dormant/underground (IsNearCreate:
 // life 1, no AS, no physics body) until a player walks within 15 m, and ambient packs spawn at run time per game
@@ -508,7 +507,7 @@ static bool stalnight_on(void) {
 #define CHUCHU_HOST_R 100.0f  // (108) was 60: the copy radius is SPAWN_NEAR (100 m)
 static bool chuchu_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_CHUCHU", &c);
+    return sw_on_c(CHUCHU, &c);
 }
 static bool chuchu_name(const char *n) {
     return !strncmp(n, "Enemy_Chuchu", 12);
@@ -520,14 +519,14 @@ static uint32_t chuchu_dead_hashes[64];
 static int chuchu_dead_n;
 static bool chuchu_dead(uint32_t hash) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_CHUCHUDEAD", &on)) return false;
+    if (!sw_on_c(CHUCHUDEAD, &on)) return false;
     for (int i = 0; i < chuchu_dead_n; i++)
         if (chuchu_dead_hashes[i] == hash) return true;
     return false;
 }
 static void chuchu_mark_dead(uint32_t hash) {
     static int on = -1;
-    if (!hash || !env_on("SAVAGEWIND_COOP_CHUCHUDEAD", &on) || chuchu_dead(hash)) return;
+    if (!hash || !sw_on_c(CHUCHUDEAD, &on) || chuchu_dead(hash)) return;
     if (chuchu_dead_n == 64) {  // ring: drop the oldest
         memmove(chuchu_dead_hashes, chuchu_dead_hashes + 1, sizeof chuchu_dead_hashes - sizeof chuchu_dead_hashes[0]);
         chuchu_dead_n--;
@@ -538,15 +537,15 @@ static void chuchu_mark_dead(uint32_t hash) {
 static void chuchu_dead_clear(void) { chuchu_dead_n = 0; }
 static bool stalsync2_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALSYNC2", &c);
+    return sw_on_c(STALSYNC2, &c);
 }
 static bool yigasync_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_YIGASYNC", &c);
+    return sw_on_c(YIGASYNC, &c);
 }
 static bool hitfx_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_HITFX", &c);
+    return sw_on_c(HITFX, &c);
 }
 static bool yiga_name(const char *n) {
     return !strncmp(n, "Enemy_Assassin_", 15);
@@ -574,7 +573,7 @@ static bool stal_body_name(const char *n) {
 #define STAL_PAD 1000000
 static bool stalpad_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALPAD", &c);
+    return sw_on_c(STALPAD, &c);
 }
 static int32_t stal_unpad(int32_t life) {
     if (life <= STAL_PAD / 2) return life;
@@ -616,7 +615,7 @@ static uint32_t stal_head_id(uint32_t body_hash) {
 static struct Enemy *stal_head_holder(Cpu *c, uint64_t head);
 static bool stalcarry_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALCARRY", &c);
+    return sw_on_c(STALCARRY, &c);
 }
 // (STALAPART v2, 2026-12-03; enemies_frame.inc) A following Stal body falls apart for real here when the runner's does:
 // its AI comes on and it gets the real knock-apart hit, so the game collapses it and throws its skull here too.
@@ -624,7 +623,7 @@ static bool stalcarry_on(void) {
 // it got up with the runner's); SAVAGEWIND_COOP_STALAPART=0: off (the copy only plays BlownOff, as before).
 static bool stalapart_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALAPART", &c);
+    return sw_on_c(STALAPART, &c);
 }
 static struct Enemy *stal_head_carrier(Cpu *c, struct Enemy *head, uint64_t now) {
     if (!head->actor || !in_guest(head->actor)) return NULL;
@@ -678,7 +677,7 @@ static struct Enemy *stal_head_carrier(Cpu *c, struct Enemy *head, uint64_t now)
 // SAVAGEWIND_COOP_STALHEADKILL=0: off.
 static void stal_head_kill_body(Cpu *c, struct Enemy *head, uint64_t now) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_STALHEADKILL", &on_c) || !head->actor || !in_guest(head->actor)) return;
+    if (!sw_on_c(STALHEADKILL, &on_c) || !head->actor || !in_guest(head->actor)) return;
     struct Enemy *b = stal_head_carrier(c, head, now);
     if (!b) b = stal_head_body(head->hash);
     if (!b || !b->actor || !in_guest(b->actor) || !enemy_alive(b)) {
@@ -718,7 +717,7 @@ static void stal_head_kill_body(Cpu *c, struct Enemy *head, uint64_t now) {
 static uint64_t stal_linked_head(Cpu *c, uint64_t body);
 static uint32_t stal_head_pair(Cpu *c, uint64_t a, const char *name) {
     static int link_c = -1;
-    bool by_link = env_on("SAVAGEWIND_COOP_STALPAIRLINK", &link_c);
+    bool by_link = sw_on_c(STALPAIRLINK, &link_c);
     const char *hp_s = strstr(name, "_Head");
     size_t bl = hp_s ? (size_t)(hp_s - name) : strlen(name);
     float zero[3] = {0, 0, 0}, hp[3], q[3];
@@ -740,7 +739,7 @@ static uint32_t stal_head_pair(Cpu *c, uint64_t a, const char *name) {
         // skull nearby (a re-made copy's own) took that dead id "nearest" and was then shared under it. Never pair a
         // skull to a body whose skull broke in the last 10 s or that is being removed. SAVAGEWIND_COOP_STALPAIRDEAD=0: off.
         static int pairdead_c = -1;
-        if (!taken && env_on("SAVAGEWIND_COOP_STALPAIRDEAD", &pairdead_c)) {
+        if (!taken && sw_on_c(STALPAIRDEAD, &pairdead_c)) {
             uint64_t tnow = plat_now_ns();
             if (b->stalgone_ns) taken = true;
             for (int k = 0; k < enemy_count && !taken; k++)
@@ -785,7 +784,7 @@ static uint32_t stal_head_pair(Cpu *c, uint64_t a, const char *name) {
 static const uint32_t enemy_twins[][2] = {{2291678401u, 1396251553u}};
 static bool lyneltwin_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_LYNELTWIN", &c);
+    return sw_on_c(LYNELTWIN, &c);
 }
 static uint32_t twin_id(uint32_t h, bool *twin) {
     *twin = false;
@@ -872,7 +871,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     // it never climbs out). Removing it made the game create it again about every second (frame hitches to 0.5 s).
     static int swake_c = -1;
     if (e->actor && enemy_alive(e) && stal_body_name(e->name) && !actor_hash(c, e->actor) &&
-        !enemy_body(a) && env_on("SAVAGEWIND_COOP_STALWAKE", &swake_c)) {
+        !enemy_body(a) && sw_on_c(STALWAKE, &swake_c)) {
         ST8(a + ENEMY_FLAGS, (uint8_t)(LD8(a + ENEMY_FLAGS) | ENEMY_SKIP_AI));
         if (e->wake_buried != a)
             LOG("[coop] enemy %s %u: its buried map copy stays asleep under the awake one\n", name, hash);
@@ -909,7 +908,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     uint64_t spent = (uint64_t)(e->own - e->own_base) + (remote >= e->remote_base ? remote - e->remote_base : 0);
     // (STALHEAD) also a paired Stal head: the next night's head of that body is a new one, not the one killed before
     bool stal = stal_body_name(e->name) || (stal_head_name(e->name) && stalhead_on());
-    if (e->base > 0 && spent >= (uint64_t)e->base && stal && env_on("SAVAGEWIND_COOP_REVIVE", &revive_c)) {
+    if (e->base > 0 && spent >= (uint64_t)e->base && stal && sw_on_c(REVIVE, &revive_c)) {
         e->own_base = e->own, e->remote_base = remote;
         if (stalsync2_on() && stal_body_name(e->name)) e->applied_remote = remote;
         LOG("[coop] enemy %s %u got up again as a new copy: a new life\n", e->name, e->hash);
@@ -931,7 +930,7 @@ static void enemy_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     // SAVAGEWIND_COOP_DEADSAVE=0: off.
     static int deadsave_c = -1;
     char dsflag[96];
-    if (!e->spawned && !twin && !enemy_set_up(a) && env_on("SAVAGEWIND_COOP_DEADSAVE", &deadsave_c) &&
+    if (!e->spawned && !twin && !enemy_set_up(a) && sw_on_c(DEADSAVE, &deadsave_c) &&
         snprintf(dsflag, sizeof dsflag, "MainField_%s_%u", e->name, e->hash) > 0 && gdt_get_bool(dsflag) == 1) {
         LOG("[coop] enemy %s %u: dead in our save (dormant here): told to the partners\n", e->name, e->hash);
         enemy_death_share(c, e);
@@ -1076,7 +1075,7 @@ static bool stal_link_copy(Cpu *c, uint64_t body, uint8_t save[16]) {
 static bool stal_part(Cpu *c, uint64_t body, bool off, uint8_t save[16]) {
     uint64_t link = stal_call(c, A_STAL_HEADLINK, body, 0, 0);
     if (!in_guest(link)) return false;
-    if (!stalpart_mem) stalpart_mem = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    boot_mem(&stalpart_mem, 0x20);
     if (off) {
         if (!(stal_call(c, A_LINK_HAS, link, 0, 0) & 1)) return false;
         memcpy(save, (void *)(uintptr_t)link, 16);
@@ -1125,32 +1124,12 @@ static void stalpart_frame(Cpu *c) {
 // actor). SAVAGEWIND_COOP_MTXPOS=0: off (such animals unshared again).
 static bool mtxpos_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MTXPOS");
+    if (on < 0) on = sw_on(MTXPOS);
     return on;
 }
 static bool keesepos_on(void) {  // (KEESEPOS, enemies_frame.inc enemy_entry)
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_KEESEPOS", &c);
-}
-static void mtx_quat(const float m[12], float q[4]) {  // rotation part of a row-major 3x4 -> quaternion x y z w
-    float r00 = m[0], r01 = m[1], r02 = m[2], r10 = m[4], r11 = m[5], r12 = m[6], r20 = m[8], r21 = m[9], r22 = m[10];
-    float tr = r00 + r11 + r22;
-    if (tr > 0) {
-        float s = sqrtf(tr + 1.0f) * 2;
-        q[3] = 0.25f * s, q[0] = (r21 - r12) / s, q[1] = (r02 - r20) / s, q[2] = (r10 - r01) / s;
-    } else if (r00 > r11 && r00 > r22) {
-        float s = sqrtf(1.0f + r00 - r11 - r22) * 2;
-        q[3] = (r21 - r12) / s, q[0] = 0.25f * s, q[1] = (r01 + r10) / s, q[2] = (r02 + r20) / s;
-    } else if (r11 > r22) {
-        float s = sqrtf(1.0f + r11 - r00 - r22) * 2;
-        q[3] = (r02 - r20) / s, q[0] = (r01 + r10) / s, q[1] = 0.25f * s, q[2] = (r12 + r21) / s;
-    } else {
-        float s = sqrtf(1.0f + r22 - r00 - r11) * 2;
-        q[3] = (r10 - r01) / s, q[0] = (r02 + r20) / s, q[1] = (r12 + r21) / s, q[2] = 0.25f * s;
-    }
-    float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    if (!(n > 0.5f && n < 2.0f)) { q[0] = q[1] = q[2] = 0, q[3] = 1; return; }
-    for (int k = 0; k < 4; k++) q[k] /= n;
+    return sw_on_c(KEESEPOS, &c);
 }
 // Both actor matrices from a position and a quaternion (moves an actor without a physics body).
 static void enemy_put_mtx(uint64_t a, const float p[3], const float q[4]) {
@@ -1177,7 +1156,7 @@ static volatile uint32_t hpmax_pct[HPMAX_PUB];
 static volatile int hpmax_n;
 static GuestFn enemy_maxlife_orig, enemy_maxlife_lv_orig;
 static int hpgauge_c = -1;
-static bool hpgauge_on(void) { return env_on("SAVAGEWIND_COOP_HPGAUGE", &hpgauge_c); }
+static bool hpgauge_on(void) { return sw_on_c(HPGAUGE, &hpgauge_c); }
 static void hpmax_apply(Cpu *c, uint64_t a) {
     int n = hpmax_n;
     for (int i = 0; i < n && i < HPMAX_PUB; i++) {
@@ -1342,7 +1321,7 @@ static void yigarep_enter_hook(Cpu *c) {
         ST64(action + 0x28, p);
         LOG("[coop] yigareplace: (dev) the reveal made no Yiga: given %llx\n", (unsigned long long)p);
     }
-    if (yigarep_break >= 0 && getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE"))
+    if (yigarep_break >= 0 && sw_text(YIGAREPLACE_TRACE))
         LOG("[coop] yigareplace: (trace) enter action %llx -> +0x28 %llx\n", (unsigned long long)action, (unsigned long long)p);
     if (!p || !in_guest(p + 0x180)) return;
     yigarep_take();
@@ -1401,24 +1380,24 @@ static void yigarep_check(uint64_t action, const char *step, bool drop) {
 }
 static void yigarep_calc_hook(Cpu *c) {
     static int n;
-    if (getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE") && n++ < 20)
+    if (sw_text(YIGAREPLACE_TRACE) && n++ < 20)
         LOG("[coop] yigareplace: (trace) calc action %llx +0x28 %llx\n", (unsigned long long)c->x[0],
             (unsigned long long)(in_guest(c->x[0] + 0x38) ? LD64(c->x[0] + 0x28) : 0));
     yigarep_check(c->x[0], "calc", false);
     yigarep_calc_orig(c);
 }
 static void yigarep_final_hook(Cpu *c) {
-    if (getenv("SAVAGEWIND_COOP_YIGAREPLACE_TRACE"))
+    if (sw_text(YIGAREPLACE_TRACE))
         LOG("[coop] yigareplace: (trace) finalize action %llx +0x28 %llx\n", (unsigned long long)c->x[0],
             (unsigned long long)(in_guest(c->x[0] + 0x38) ? LD64(c->x[0] + 0x28) : 0));
     yigarep_check(c->x[0], "finalize", true);
     yigarep_final_orig(c);
 }
 static bool yigarep_on(void) {
-    return env_on("SAVAGEWIND_COOP_YIGAREPLACE", &yigarep_c);
+    return sw_on_c(YIGAREPLACE, &yigarep_c);
 }
 static void yigarep_hooks_init(void) {
-    const char *br = getenv("SAVAGEWIND_COOP_YIGAREPLACE_BREAK");
+    const char *br = sw_text(YIGAREPLACE_BREAK);
     yigarep_break = br ? atoi(br) : 0;
     bool guard = yigarep_on();
     if (!guard && !yigarep_break) return;
@@ -1436,11 +1415,11 @@ static void yigarep_hooks_init(void) {
 // Before the game runs (runtime/main.c): overrides are only seen by calls not yet cached. Co-op only.
 void coop_hooks_init(void) {
     static const HostFn wraps[THAW_JOBS] = {thaw_job0, thaw_job1, thaw_job2, thaw_job3, thaw_job4, thaw_job5};
-    const char *port = getenv("SAVAGEWIND_COOP_PORT"), *peer = getenv("SAVAGEWIND_COOP_PEER");
+    const char *port = sw_text(PORT), *peer = sw_text(PEER);
     // (coop-menu) the menu may start co-op later, and hooks cannot be added then: installed too when it is on (they
     // only pass the call on while no partner's avatar / enemy copy exists)
     if ((!port || !*port) && (!peer || !*peer) && !coop_menu_on()) return;
-    if (getenv("SAVAGEWIND_COOP_THAW_MASK")) thaw_mask = (int)strtol(getenv("SAVAGEWIND_COOP_THAW_MASK"), NULL, 0);
+    if (sw_text(THAW_MASK)) thaw_mask = (int)strtol(sw_text(THAW_MASK), NULL, 0);
     if (!code_matches()) { LOG("[coop] thaw: game code differs, off\n"); return; }
     astree_hooks_init();  // (protocol 29, coop/astree.inc) the avatar's AS inputs after the NPC's own update
     lightning_hooks_init();
@@ -1459,8 +1438,8 @@ void coop_hooks_init(void) {
         if (!(thaw_orig[i] = dispatch_lookup(thaw_jobs[i]))) { LOG("[coop] thaw: job %llx not found, off\n",
                                                                     (unsigned long long)thaw_jobs[i]); return; }
     for (int i = 0; i < THAW_JOBS; i++) hle_override(thaw_jobs[i], wraps[i], "coop thaw job");
-    stasisfoe_hook_on = look_on("SAVAGEWIND_COOP_STASISFOLLOW") && look_on("SAVAGEWIND_COOP_STASISFOE") &&
-                        look_on("SAVAGEWIND_COOP_STASIS");
+    stasisfoe_hook_on = sw_on(STASISFOLLOW) && sw_on(STASISFOE) &&
+                        sw_on(STASIS);
     if ((stasisfoe_hook_on || wbind_dev() || wbind_mode() == 5) && (stasisfoe_ai_orig = dispatch_lookup(0x700151f9d4ull)))
         hle_override(0x700151f9d4ull, stasisfoe_ai_job, "coop Stasis follower AI");
     LOG("[coop] thaw: %d actor jobs wrapped\n", THAW_JOBS);
@@ -1471,7 +1450,7 @@ void coop_hooks_init(void) {
 // turns this off (tests: compare with and without).
 static bool enemy_anim_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMY_ANIM") && !strcmp(getenv("SAVAGEWIND_COOP_ENEMY_ANIM"), "0"));
+    if (on < 0) on = sw_on(ENEMY_ANIM);
     return on;
 }
 
@@ -1484,7 +1463,7 @@ static bool enemy_anim_on(void) {
 // our avatar, the owner's partner = our Link). SAVAGEWIND_COOP_ENEMYLOOK=0: off (dev `coop enemylook 0|1`).
 static volatile int enemylook_mode = -1;
 static bool enemylook_on(void) {
-    if (enemylook_mode < 0) enemylook_mode = look_on("SAVAGEWIND_COOP_ENEMYLOOK");
+    if (enemylook_mode < 0) enemylook_mode = sw_on(ENEMYLOOK);
     return enemylook_mode;
 }
 #define ENEMY_LOOK_HEIGHT 1.5f  // follower: look at this height above the player's feet (m)
@@ -1502,7 +1481,7 @@ static float look_dist(const float *t, const float *pos) {
 // head to that player (our Link when it is our id, else that player's avatar drawn here). With two players the id
 // names the same player LOOK_PARTNER does. SAVAGEWIND_COOP_MULTILOOK=0: no ids (the protocol-55 rule only).
 
-static bool multilook_on(void) { static int on = -1; if (on < 0) on = look_on("SAVAGEWIND_COOP_MULTILOOK"); return on; }
+static bool multilook_on(void) { static int on = -1; if (on < 0) on = sw_on(MULTILOOK); return on; }
 static uint64_t rav_actor_of(int pid) {  // the avatar of player pid drawn here (0: none)
     for (int t = 0; t < rav_n; t++)
         if (rav[t].pid == pid && in_guest(rav[t].actor)) return rav[t].actor;
@@ -1607,7 +1586,7 @@ static void enemy_look_job(Cpu *c, uint64_t a, bool before) {
     if (nc > LOOK_NODES_MAX || (nc && !in_guest(nodes + (uint64_t)nc * 0x180))) return;
     bool req = look_pub_req[k];
     static int trace = -1;
-    if (trace < 0) trace = getenv("SAVAGEWIND_COOP_LOOKTRACE") && !strcmp(getenv("SAVAGEWIND_COOP_LOOKTRACE"), "1");
+    if (trace < 0) trace = sw_on(LOOKTRACE);
     bool nn = nc && in_guest(nodes);
     static _Thread_local float y0, y1;
     static _Thread_local uint32_t r0;
@@ -1638,7 +1617,7 @@ static uint64_t enemy_target_actor(uint64_t enemy);
 // our Link / the avatar / the look target; + = to its left), the look-at nodes' summed yaw (the head turn, degrees).
 static void enemy_look_diag(Cpu *c, struct Enemy *e, uint64_t now) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_LOOKDIAG") && !strcmp(getenv("SAVAGEWIND_COOP_LOOKDIAG"), "1");
+    if (on < 0) on = sw_on(LOOKDIAG);
     static uint64_t last[ENEMY_TABLE];
     int idx = (int)(e - enemies);
     if (!on || idx < 0 || idx >= ENEMY_TABLE || now - last[idx] < 250000000ull) return;
@@ -1691,7 +1670,7 @@ static void enemy_look_diag(Cpu *c, struct Enemy *e, uint64_t now) {
 #define WARM_NS 1500000000ull
 static bool warm_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMY_WARM") && !strcmp(getenv("SAVAGEWIND_COOP_ENEMY_WARM"), "0"));
+    if (on < 0) on = sw_on(ENEMY_WARM);
     return on;
 }
 // (2026-11-27, STALRISE; 3-player split playtest: "when p2 loaded, the stalkoblins were already in p1 game, so he
@@ -1703,7 +1682,7 @@ static bool warm_on(void) {
 // player goes back underground and comes up elsewhere; it had made ours climb straight out again). Then it follows (or runs) once its body is there. SAVAGEWIND_COOP_STALRISE=0: off.
 static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     static int rise_c = -1;
-    if (!stal_body_name(e->name) || !env_on("SAVAGEWIND_COOP_STALRISE", &rise_c)) return;
+    if (!stal_body_name(e->name) || !sw_on_c(STALRISE, &rise_c)) return;
     if (enemy_body(e->actor)) {
         if (e->rise_n) LOG("[coop] enemy %s %u: up here now (after %d rise(s))\n", e->name, e->hash, e->rise_n);
         e->rise_n = 0;
@@ -1715,7 +1694,7 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     static int wait_c = -1;
     // (STALBORN, 2026-12-03) born_ns is set after this frame's `now` was taken: on the attach frame now - born_ns
     // wrapped around and the wait was skipped (every re-made copy was forced to "rise" at once and stayed buried).
-    if ((int64_t)(now - e->born_ns) < 3000000000ll && env_on("SAVAGEWIND_COOP_STALWAIT", &wait_c)) return;
+    if ((int64_t)(now - e->born_ns) < 3000000000ll && sw_on_c(STALWAIT, &wait_c)) return;
     // (STALSKULLHIT, probe_stalskull dev-1203-203054) Its skull was broken less than 8 s ago: the runner's body dies
     // with it (STALSKULLDIE, then STALFATE here); an awake replacement now came with a new skull of its own.
     uint32_t hid = stal_head_id(e->hash);
@@ -1742,7 +1721,7 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     // ground (players saw it vanish and rise again). SAVAGEWIND_COOP_STALUNITE=0: always the rise.
     static int unite_c = -1;
     bool unite = (!strcmp(as, "BlownOff") || !strcmp(as, "PreUnite") || !strcmp(as, "Unite")) &&
-                 env_on("SAVAGEWIND_COOP_STALUNITE", &unite_c);
+                 sw_on_c(STALUNITE, &unite_c);
     // (STALWAKE, 2026-12-03) The game sometimes deletes a followed copy and makes it again buried at its spawn spot
     // (cause not found: not the life check of the thawed jobs, not a delete request seen by our hooks). That copy then
     // stays in UnderGroundAppear: the animation alone does not run the game's appear action, and doing that action's
@@ -1756,8 +1735,8 @@ static void stal_rise(Cpu *c, struct Enemy *e, uint64_t now) {
     // at its spawn spot 18 m away. The awake replacement now also while the other side's is in pieces; it then plays
     // their BlownOff/PreUnite/Unite and its skull comes off with theirs (STALSKULL). SAVAGEWIND_COOP_STALWAKE2=0: off.)
     static int wake_c = -1, wake2_c = -1;
-    if ((!unite || env_on("SAVAGEWIND_COOP_STALWAKE2", &wake2_c)) && !e->spawned && !spawn_hold() &&
-        env_on("SAVAGEWIND_COOP_STALWAKE", &wake_c)) {
+    if ((!unite || sw_on_c(STALWAKE2, &wake2_c)) && !e->spawned && !spawn_hold() &&
+        sw_on_c(STALWAKE, &wake_c)) {
         uint64_t a = spawn_now(c, e->name, p);
         if (!a) {
             LOG("[coop] enemy %s %u: buried copy, wake refused (try %d)\n", e->name, e->hash, e->rise_n);
@@ -1855,7 +1834,7 @@ static void chuchu_rise(Cpu *c, struct Enemy *e, uint64_t now) {
 static bool swap_hold(struct Enemy *e, double pos_age) {
     static int c = -1;
     // (not Stal parts or Chuchus: their bodies come and go with their own rules, STALSYNC2 / CHUCHU)
-    if (!env_on("SAVAGEWIND_COOP_SWAPHOLD", &c) || e->spawned || e->animal ||
+    if (!sw_on_c(SWAPHOLD, &c) || e->spawned || e->animal ||
         stal_body_name(e->name) || stal_head_name(e->name) || chuchu_name(e->name))
         return false;
     uint64_t now = plat_now_ns();
@@ -1885,7 +1864,7 @@ static bool swap_hold(struct Enemy *e, double pos_age) {
 // (~7 m/s at 60 fps), no snap, until it is within 0.2 m. SAVAGEWIND_COOP_SKULLGLIDE=0: the old jump.
 static bool skullglide_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_SKULLGLIDE", &c);
+    return sw_on_c(SKULLGLIDE, &c);
 }
 // one smoothing step of shown toward p: k of the gap a frame (snap past snap_d2); gliding: capped as above
 static void follow_step(struct Enemy *e, const float p[3], float k, float snap_d2, bool snap) {
@@ -1914,7 +1893,7 @@ static void follow_step(struct Enemy *e, const float p[3], float k, float snap_d
 static bool stal_skull(Cpu *c, struct Enemy *e, bool fresh, const float p[3], const float rot[4], const char *as,
                        int32_t life) {
     static int on_c = -1;
-    if (!stal_head_name(e->name) || !env_on("SAVAGEWIND_COOP_STALSKULL", &on_c) || !in_guest(e->actor)) return false;
+    if (!stal_head_name(e->name) || !sw_on_c(STALSKULL, &on_c) || !in_guest(e->actor)) return false;
     struct Enemy *b = stal_head_body(e->hash);
     bool loose = fresh && life > 0 && as[0] && strcmp(as, "Carried");
     if (!e->skull_off) {
@@ -2036,7 +2015,7 @@ static bool notice_echo(const struct Enemy *e) {
 }
 static bool notice_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_NOTICE") && !strcmp(getenv("SAVAGEWIND_COOP_NOTICE"), "0"));
+    if (on < 0) on = sw_on(NOTICE);
     return on;
 }
 static bool notice_as(const char *as) {
@@ -2054,7 +2033,7 @@ static bool enemy_noticed(const struct Enemy *e, uint64_t now) {
 // SAVAGEWIND_COOP_BODYSLOT=0: off.
 static bool bodyslot_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_BODYSLOT", &on);
+    return sw_on_c(BODYSLOT, &on);
 }
 // Slot 0's AS: layer 0, else (BODYSLOT) layer 1/2. A walking Lynel plays its Move_*_Gear AS on slot 0's layer 1 with
 // layer 0 empty (probe_slide 2026-12-08): the runner sent "" and the copy stayed in Wait while its body moved.
@@ -2064,7 +2043,7 @@ static void enemy_as_name(Cpu *c, uint64_t actor, char *out, size_t cap) {
 }
 static bool bodytrace_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_BODYTRACE") != NULL;
+    if (on < 0) on = sw_text(BODYTRACE) != NULL;
     return on;
 }
 static void enemy_body_slot(Cpu *c, struct Enemy *e, const char *as) {
@@ -2158,10 +2137,10 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         memcpy(e->dthrow_last, p, sizeof e->dthrow_last);
         if (moving) e->dthrow_still_ns = 0;
         else if (!e->dthrow_still_ns) e->dthrow_still_ns = now;
-        bool keep = env_on("SAVAGEWIND_COOP_DEATHTHROW", &dt_c) && now - e->dthrow_ns < 2000000000ull &&
+        bool keep = sw_on_c(DEATHTHROW, &dt_c) && now - e->dthrow_ns < 2000000000ull &&
                     (now - e->dthrow_ns < 300000000ull || !e->dthrow_still_ns || now - e->dthrow_still_ns < 250000000ull);
         // (ENEMYRAG, enemyrag.inc) while the runner sends its moving ragdoll pose, ours follows it (up to 6 s)
-        if (!keep && env_on("SAVAGEWIND_COOP_DEATHTHROW", &dt_c) && now - e->dthrow_ns < 6000000000ull && erag_thrown(e->hash))
+        if (!keep && sw_on_c(DEATHTHROW, &dt_c) && now - e->dthrow_ns < 6000000000ull && erag_thrown(e->hash))
             keep = true;
         // (ERAGDIE) it dies its own death now: its ragdoll is moved along the runner's pose (enemyrag.inc)
         if (eragdie_on() && erag_thrown(e->hash)) keep = false;
@@ -2240,7 +2219,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     // own clean-up then deleted it. SAVAGEWIND_COOP_STALCLIMB=0: off.
     static int climb_c = -1;
     if (!e->following && stal_body_name(e->name) && plat_now_ns() - e->born_ns < 15000000000ull &&
-        env_on("SAVAGEWIND_COOP_STALCLIMB", &climb_c)) {
+        sw_on_c(STALCLIMB, &climb_c)) {
         char own[64];
         player_as_name(c, e->actor, own, sizeof own);
         if (!strncmp(own, "UnderGround", 11)) return;
@@ -2293,7 +2272,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
     // SAVAGEWIND_COOP_DOWNEASE=0: off.
     static int downease_c = -1;
     bool ease = e->down_end_ns && plat_now_ns() - e->down_end_ns < 1500000000ull && !yiga_snap &&
-                env_on("SAVAGEWIND_COOP_DOWNEASE", &downease_c);
+                sw_on_c(DOWNEASE, &downease_c);
     follow_step(e, p, ease ? 0.06f : 0.3f, ease ? 400.0f : 64.0f, yiga_snap);
     memcpy(e->rot, rot, sizeof e->rot);
     if (!body) {
@@ -2364,7 +2343,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         bool react_as = strstr(as, "Damage") != NULL;
         if (strcmp(cur, as)) {
             if (react_as) e->react_ns = 0;  // (a new start below: that is the reaction)
-        } else if (e->react_ns && react_as && env_on("SAVAGEWIND_COOP_HITREACT", &hitreact_c)) {
+        } else if (e->react_ns && react_as && sw_on_c(HITREACT, &hitreact_c)) {
             e->react_ns = 0;
             play_anim(c, e->actor, as, 0);
             static int said;
@@ -2392,7 +2371,7 @@ static void enemy_follow(Cpu *c, struct Enemy *e, int32_t life) {
         // (also when ours already lies there, Down*, and theirs is only starting, BlownOff: no fall again from the top)
         bool behind = !strncmp(cur, "Down", 4) && !strncmp(as, "BlownOff", 8);
         if (own_knock && (!their_knock || behind) && life > 0 && e->hk_send_ns && now - e->hk_send_ns < 1500000000ull &&
-            env_on("SAVAGEWIND_COOP_KNOCKHOLD", &knockhold_c)) {
+            sw_on_c(KNOCKHOLD, &knockhold_c)) {
             static int said;
             if (said++ < 40)
                 LOG("[coop] enemy %s %u: our hit knocked it down here (%s); the runner's %s not played yet (KNOCKHOLD)\n",
@@ -2449,7 +2428,7 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
             if (where && fe > e->face_job) e->face_job = fe;
             if (where >= 1 && where <= 6 && fe > e->face_jobs[where - 1]) e->face_jobs[where - 1] = fe;
             static int facescan = -1;  // (dev) SAVAGEWIND_COOP_FACESCAN=1: where in the body a rotation like the job's is
-            if (facescan < 0) facescan = getenv("SAVAGEWIND_COOP_FACESCAN") && !strcmp(getenv("SAVAGEWIND_COOP_FACESCAN"), "1");
+            if (facescan < 0) facescan = sw_on(FACESCAN);
             static uint64_t scan_ns[ENEMY_TABLE];
             if (facescan && where == 4 && fe > 30 && in_guest(e->body) && i < ENEMY_TABLE &&
                 plat_now_ns() - scan_ns[i] > 700000000ull) {
@@ -2492,7 +2471,7 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
         // (FACEPRE) the owner's pose also right before job 0 (the model update), not only after each job: a job that
         // starts from the pose our physics left would pose the model facing that way. SAVAGEWIND_COOP_FACEPRE=0: off.
         static int facepre_c = -1;
-        if (!where && !env_on("SAVAGEWIND_COOP_FACEPRE", &facepre_c)) return;
+        if (!where && !sw_on_c(FACEPRE, &facepre_c)) return;
         uint64_t body = e->body;  // (not enemy_body: mid-snap the body and the matrix can be > 5 m apart)
         if (e->mtx_follow && !body) { enemy_put_mtx(a, e->shown, e->rot); return; }  // (MTXPOS)
         if (!in_guest(body)) return;
@@ -2507,7 +2486,7 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
         // stale facing, 30-120 deg off the owner's, e.g. the way its AI faced before the other game took it). So that
         // direction is the owner's too. SAVAGEWIND_COOP_FACEDIR=0: off.
         static int facedir_c = -1;
-        if (env_on("SAVAGEWIND_COOP_FACEDIR", &facedir_c)) {
+        if (sw_on_c(FACEDIR, &facedir_c)) {
             float q0 = e->rot[0], q1 = e->rot[1], q2 = e->rot[2], q3 = e->rot[3];
             float fx = 2 * (q0 * q2 + q1 * q3), fz = 1 - 2 * (q0 * q0 + q1 * q1);
             float *d = (float *)(uintptr_t)(body + 0x190);
@@ -2519,7 +2498,7 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
             // turn. So all three are written. SAVAGEWIND_COOP_FACEAXES=0: z alone, as before.
             static int faceaxes_c = -1;
             if (!(isfinite(hl + fl) && hl > 0.5f && fl > 0.5f)) {
-            } else if (env_on("SAVAGEWIND_COOP_FACEAXES", &faceaxes_c)) {
+            } else if (sw_on_c(FACEAXES, &faceaxes_c)) {
                 float *ax = (float *)(uintptr_t)(body + 0x170);  // (the 4th float of each column is left alone)
                 ax[0] = 1 - 2 * (q1 * q1 + q2 * q2), ax[1] = 2 * (q0 * q1 + q2 * q3), ax[2] = 2 * (q0 * q2 - q1 * q3);
                 ax[4] = 2 * (q0 * q1 - q2 * q3), ax[5] = 1 - 2 * (q0 * q0 + q2 * q2), ax[6] = 2 * (q1 * q2 + q0 * q3);
@@ -2540,26 +2519,26 @@ static void enemy_reapply_at(uint64_t a, int where) {  // where: 0 before job 0 
 
 static bool eraguphold_on(void) {  // (ERAGUPHOLD, coop/enemyrag.inc)
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ERAGUPHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_ERAGUPHOLD"), "0"));
+    if (on < 0) on = sw_on(ERAGUPHOLD);
     return on;
 }
 // (GETUPFIX, 2026-12-12: Gemini's diagnosis + base1 probe: the copy's get-up "jiggles" on the other screen) see
 // coop/enemyrag.inc and coop/enemies_frame.inc. SAVAGEWIND_COOP_GETUPFIX=0: off.
 static bool getupfix_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GETUPFIX") && !strcmp(getenv("SAVAGEWIND_COOP_GETUPFIX"), "0"));
+    if (on < 0) on = sw_on(GETUPFIX);
     return on;
 }
 static bool downcopylate_on(void) {  // (DOWNCOPYLATE, coop/enemies_frame.inc)
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_DOWNCOPYLATE") && !strcmp(getenv("SAVAGEWIND_COOP_DOWNCOPYLATE"), "0"));
+    if (on < 0) on = sw_on(DOWNCOPYLATE);
     return on;
 }
 // (FACECHECK) once a second per following copy: a facing error over 30 degrees goes to the log.
 // SAVAGEWIND_COOP_FACECHECK=0: no lines.
 static void enemy_face_log(Cpu *c, struct Enemy *e, uint64_t now) {
     static int fc_c = -1;
-    if (now - e->face_log_ns < 1000000000ull || !env_on("SAVAGEWIND_COOP_FACECHECK", &fc_c)) return;
+    if (now - e->face_log_ns < 1000000000ull || !sw_on_c(FACECHECK, &fc_c)) return;
     e->face_log_ns = now;
     float fr = in_guest(e->actor) ? face_err(e->actor, e->rot) : 0;
     if (e->face_pre > 30 || e->face_job > 30 || fr > 30) {
@@ -2583,7 +2562,7 @@ static void enemy_face_log(Cpu *c, struct Enemy *e, uint64_t now) {
 static uint64_t flinch_mem;
 static bool flinch_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FLINCH") && !strcmp(getenv("SAVAGEWIND_COOP_FLINCH"), "0"));
+    if (on < 0) on = sw_on(FLINCH);
     return on;
 }
 static void enemy_flinch(Cpu *c, uint64_t actor, int damage) {
@@ -2631,7 +2610,7 @@ static bool enemy_inject(uint64_t actor, int damage, int kind) {
 // it falls apart. SAVAGEWIND_COOP_STALKNOCK=0: off (the flinch hit + life 0 as before).
 static bool stalknock_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_STALKNOCK", &c);
+    return sw_on_c(STALKNOCK, &c);
 }
 static bool enemy_inject_knock(uint64_t actor, int damage) {
     uint64_t r = LD64(actor + ENEMY_RECEIVER);
@@ -2666,7 +2645,7 @@ static bool enemy_inject_down(struct Enemy *e) {
 // bookkeeping (e->last / inject_ns) as before.
 static bool hitkind_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_HITKIND", &c);
+    return sw_on_c(HITKIND, &c);
 }
 static bool enemy_hit(uint64_t actor, int damage) {
     if (enemy_inject(actor, damage, 15)) return true;
@@ -2682,7 +2661,7 @@ static bool enemy_hit(uint64_t actor, int damage) {
 #define KICK_NS 2000000000ull
 static bool kick_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_AGGRO_KICK") && !strcmp(getenv("SAVAGEWIND_COOP_AGGRO_KICK"), "0"));
+    if (on < 0) on = sw_on(AGGRO_KICK);
     return on;
 }
 static void enemy_kick(struct Enemy *e, uint64_t now) {
@@ -2733,10 +2712,6 @@ static bool battle_as(const char *as) {
         if (strstr(as, sub[i])) return true;
     return false;
 }
-static bool env_on(const char *name, int *cache) {
-    if (*cache < 0) *cache = !(getenv(name) && !strcmp(getenv(name), "0"));
-    return *cache;
-}
 // (ENEMYHP, 2026-11-27: enemy life grows with the number of players; the host chooses)
 // Shared enemies get a percent more life per extra player in the session (50: 2 players 150%, 3 players
 // 200%; 0 = off, the game's own life: the default). The host decides (Options > Co-op "Enemy life", settings coop_enemyhp;
@@ -2751,7 +2726,7 @@ static uint32_t enemy_hp_pct(void) {
     static int env = -2, said = -2;
     static unsigned n_max = 1;
     if (env == -2) {
-        const char *v = getenv("SAVAGEWIND_COOP_ENEMYHP");
+        const char *v = sw_text(ENEMYHP);
         env = v && *v ? atoi(v) : -1;
         if (env > COOP_ENEMY_HP_MAX) env = COOP_ENEMY_HP_MAX;
         if (env < -1) env = 0;
@@ -2782,7 +2757,7 @@ static void enemy_hp_scale(struct Enemy *e, int32_t *life) {
     // from before: the extra life went onto that 1 (1 + 13), then the game's set-up wrote its own life over it (13 of
     // 26). It waits until the game has set it up. SAVAGEWIND_COOP_HPSETUP=0: off.
     static int hpsetup_c = -1;
-    if (!e->hp_pct && *life == 1 && e->raw > 1 && env_on("SAVAGEWIND_COOP_HPSETUP", &hpsetup_c)) return;
+    if (!e->hp_pct && *life == 1 && e->raw > 1 && sw_on_c(HPSETUP, &hpsetup_c)) return;
     if (!e->hp_pct && *life > e->raw) e->raw = *life;
     if (e->raw <= 0) return;
     int64_t want = (int64_t)e->raw * pct / 100;
@@ -2817,10 +2792,10 @@ static void hpmax_publish(void) {
     hpmax_n = n;
 }
 static int battle_hold_c = -1, wake_fresh_c = -1, wake_kick_c = -1, target_calm_c = -1;
-static bool battle_hold_on(void) { return env_on("SAVAGEWIND_COOP_BATTLE_HOLD", &battle_hold_c); }
-static bool wake_fresh_on(void) { return env_on("SAVAGEWIND_COOP_WAKE_FRESH", &wake_fresh_c); }
-static bool wake_kick_on(void) { return env_on("SAVAGEWIND_COOP_WAKE_KICK", &wake_kick_c); }
-static bool target_calm_on(void) { return env_on("SAVAGEWIND_COOP_TARGET_CALM", &target_calm_c); }
+static bool battle_hold_on(void) { return sw_on_c(BATTLE_HOLD, &battle_hold_c); }
+static bool wake_fresh_on(void) { return sw_on_c(WAKE_FRESH, &wake_fresh_c); }
+static bool wake_kick_on(void) { return sw_on_c(WAKE_KICK, &wake_kick_c); }
+static bool target_calm_on(void) { return sw_on_c(TARGET_CALM, &target_calm_c); }
 #define FIGHT_NS 4000000000ull     // a battle AS counts this long (Wait/Walk frames between swings)
 #define FIGHT_HIT_NS 10000000000ull  // a hit this recent: taken over mid-fight
 #define WAKE_FRESH_NS 3000000000ull
@@ -2846,10 +2821,10 @@ static bool target_calm_on(void) { return env_on("SAVAGEWIND_COOP_TARGET_CALM", 
 // the AI asked for is given back at any age, unless the copy shows a fight (the battle kick wakes those).
 // SAVAGEWIND_COOP_STALEWAKE=0: off (WAKE_FRESH alone, as before).
 static int stalewake_c = -1;
-static bool stalewake_on(void) { return env_on("SAVAGEWIND_COOP_STALEWAKE", &stalewake_c); }
+static bool stalewake_on(void) { return sw_on_c(STALEWAKE, &stalewake_c); }
 static bool wake_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMY_WAKE") && !strcmp(getenv("SAVAGEWIND_COOP_ENEMY_WAKE"), "0"));
+    if (on < 0) on = sw_on(ENEMY_WAKE);
     return on;
 }
 // Just after enemy_ai(e, true) on a take-over (game thread).
@@ -2904,7 +2879,7 @@ static void enemy_stuck_start(Cpu *c, struct Enemy *e, uint64_t now) {
     e->stuck_as[0] = 0;
     player_as_name(c, e->actor, cur, sizeof cur);
     if (e->last <= 0 || e->animal || stal_body_name(e->name) || stal_head_name(e->name) || strcmp(cur, e->playing) ||
-        !(stuck_oneshot(cur) || boss_on(e)) || !env_on("SAVAGEWIND_COOP_STUCKWAKE", &stuckwake_c))
+        !(stuck_oneshot(cur) || boss_on(e)) || !sw_on_c(STUCKWAKE, &stuckwake_c))
         return;
     snprintf(e->stuck_as, sizeof e->stuck_as, "%.31s", cur);
     e->stuck_ns = now, e->stuck_step = 0;
@@ -2972,7 +2947,7 @@ static void enemy_stuck_check(Cpu *c, struct Enemy *e, uint64_t now) {
 #define TGT_HIT_NS 4000000000ull     // a hit counts this long for the choice
 static bool target_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMY_TARGET") && !strcmp(getenv("SAVAGEWIND_COOP_ENEMY_TARGET"), "0"));
+    if (on < 0) on = sw_on(ENEMY_TARGET);
     return on;
 }
 // ---- threat score (2026-11-15: combat was too easy when an enemy could only pay attention to 1 player). The
@@ -2992,7 +2967,7 @@ static bool target_on(void) {
 #define THREAT_BORED_NS 6000000000ull  // on one target this long, it starts to lose interest
 #define THREAT_AS_NS 250000000ull  // how often the enemy's AS is read for "is it fighting"
 static int threat_c = -1;
-static bool threat_on(void) { return env_on("SAVAGEWIND_COOP_THREAT", &threat_c); }
+static bool threat_on(void) { return sw_on_c(THREAT, &threat_c); }
 static float threat_rand(void) {  // 0..1
     static uint32_t s = 0;
     if (!s) s = (uint32_t)plat_now_ns() | 1;
@@ -3002,7 +2977,7 @@ static float threat_rand(void) {  // 0..1
 // (n4) Is this one of the remote avatars drawn here (rav: multi.inc)?
 #define TGT_AV_STICK 3.0f  // (n4) the avatar it is steered at counts this much nearer than another remote avatar
 static int multitarget_c = -1;
-static bool multitarget_on(void) { return env_on("SAVAGEWIND_COOP_MULTITARGET", &multitarget_c); }
+static bool multitarget_on(void) { return sw_on_c(MULTITARGET, &multitarget_c); }
 static bool rav_has(uint64_t a) {
     for (int t = 0; a && t < rav_n; t++)
         if (rav[t].actor == a) return true;
@@ -3085,7 +3060,7 @@ static void enemy_set_target(Cpu *c, uint64_t enemy, uint64_t target_actor) {
 // SAVAGEWIND_COOP_SWITCHHOLD=0: off (switch at once, as before).
 #define SWITCH_HOLD_MAX_NS 4000000000ull
 static int switchhold_c = -1;
-static bool switchhold_on(void) { return env_on("SAVAGEWIND_COOP_SWITCHHOLD", &switchhold_c); }
+static bool switchhold_on(void) { return sw_on_c(SWITCHHOLD, &switchhold_c); }
 static bool committed_as(const char *as) {
     static const char *const sub[] = {"Attack", "Shoot", "Throw", "Arrow", "Bow", "Cry", "Rush", "Jump", "Dash",
                                       "Grab", "Damage", "Swing", "Spin", "Tackle", "Fire", "Breath"};
@@ -3131,7 +3106,7 @@ static bool switch_hold(Cpu *c, struct Enemy *e, uint64_t now) {
 #define GPICK_HOLD_NS 6000000000ull
 static void guardian_pick(Cpu *c, struct Enemy *e, uint64_t now) {
     static int gplog = -1;  // SAVAGEWIND_COOP_GPICKLOG=1 (dev): the picker's inputs every 2 s
-    if (gplog < 0) gplog = getenv("SAVAGEWIND_COOP_GPICKLOG") && !strcmp(getenv("SAVAGEWIND_COOP_GPICKLOG"), "1");
+    if (gplog < 0) gplog = sw_on(GPICKLOG);
     static uint64_t gplog_ns;
     if (gplog && now - gplog_ns > 2000000000ull) {
         gplog_ns = now;
@@ -3227,7 +3202,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
         static int armoraim_c = -1;
         uint64_t t = enemy_target_actor(e->actor);
         const char *tn = t ? (const char *)(uintptr_t)(t + 0x1c) : "";
-        if (t && !strncmp(tn, "Dm_CoopA_", 9) && env_on("SAVAGEWIND_COOP_ARMORAIM", &armoraim_c)) {
+        if (t && !strncmp(tn, "Dm_CoopA_", 9) && sw_on_c(ARMORAIM, &armoraim_c)) {
             enemy_set_target(c, e->actor, 0);
             e->tgt_partner = false;
             e->tgt_ns = now;
@@ -3250,7 +3225,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
         // SAVAGEWIND_COOP_LOSTAIM=0: off.
         static int lostaim_c = -1;
         bool gaiming = !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash);  // (GUARDIANPICK: aiming = it sees it)
-        if (e->tgt_partner && alert_as(as) && !gaiming && env_on("SAVAGEWIND_COOP_LOSTAIM", &lostaim_c)) {
+        if (e->tgt_partner && alert_as(as) && !gaiming && sw_on_c(LOSTAIM, &lostaim_c)) {
             if (!e->tgt_lost_ns) e->tgt_lost_ns = now;
             else if (now - e->tgt_lost_ns > LOSTAIM_NS) {
                 e->tgt_lost_ns = 0;
@@ -3271,20 +3246,20 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     // it (ownership) and it aims at that game's own Link. SAVAGEWIND_COOP_GUARDIANAIM=0: steered like every enemy.
     {
         static int guardianaim = -1;
-        if (guardianaim < 0) guardianaim = getenv("SAVAGEWIND_COOP_GUARDIANAIM") ? atoi(getenv("SAVAGEWIND_COOP_GUARDIANAIM")) : 1;
+        if (guardianaim < 0) guardianaim = sw_num(GUARDIANAIM, 1);
         // (2026-12-06, LYNELAIM, GitHub #34 "Lynels freeze in place and do not attack": test_lynel.sh ploymus, host
         // 4 m from the Lynel: steered at the guest's avatar it played only Search, LOSTAIM gave it our Link back, and
         // it stood in Search for 30 s anyway; with SAVAGEWIND_COOP_ENEMY_TARGET=0 it attacked (AttackSwordNear1).)
         // So Lynels are not steered either: the nearer player's game runs it, at its own Link.
         // SAVAGEWIND_COOP_LYNELAIM=0: steered like every enemy.
         static int lynelaim_c = -1;
-        bool lynel = !strncmp(e->name, "Enemy_Lynel", 11) && env_on("SAVAGEWIND_COOP_LYNELAIM", &lynelaim_c);
+        bool lynel = !strncmp(e->name, "Enemy_Lynel", 11) && sw_on_c(LYNELAIM, &lynelaim_c);
         if ((guardianaim && !strncmp(e->name, "Enemy_Guardian", 14)) || lynel) {
             static int gpick = -1;  // (GUARDIANPICK: ON by default; SAVAGEWIND_COOP_GUARDIANPICK=0 turns it off)
             // (only Enemy_Guardian_A*: Stalkers and the rooted Fixed ones. guardian_pick writes their sight timers
             // +0x18c0/+0x18c4 and reads the eye +0x15a8 - verified on that class only. Scouts (Mini, profile Enemy),
             // Skywatchers (B) and turrets (C) are other classes: they keep GUARDIANAIM, our own Link only.)
-            if (!lynel && !strncmp(e->name, "Enemy_Guardian_A", 16) && env_on("SAVAGEWIND_COOP_GUARDIANPICK", &gpick)) {
+            if (!lynel && !strncmp(e->name, "Enemy_Guardian_A", 16) && sw_on_c(GUARDIANPICK, &gpick)) {
                 guardian_pick(c, e, now);
                 return;
             }
@@ -3351,7 +3326,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     if (e->tgt_partner && want) e->tgt_av = cav, e->tgt_pid = cand->pid;
     uint64_t tav = e->tgt_partner && e->tgt_av ? e->tgt_av : cav;  // (n4) the avatar it goes for
     static int tgttrace = -1;  // SAVAGEWIND_COOP_TGTTRACE=1 (dev): ~10 lines/s per steered-capable enemy
-    if (tgttrace < 0) tgttrace = getenv("SAVAGEWIND_COOP_TGTTRACE") && !strcmp(getenv("SAVAGEWIND_COOP_TGTTRACE"), "1");
+    if (tgttrace < 0) tgttrace = sw_on(TGTTRACE);
     static uint64_t tt_ns[ENEMY_TABLE];
     int tti = (int)(e - enemies);
     if (tgttrace && av && tti >= 0 && tti < ENEMY_TABLE && now - tt_ns[tti] > 100000000ull) {
@@ -3377,7 +3352,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     // SAVAGEWIND_COOP_OCTO_AIM=0: Octoroks are steered like every enemy (and stay hidden); =2 (dev): the avatar is
     // always the wanted target.
     static int octo_aim = -1;
-    if (octo_aim < 0) octo_aim = getenv("SAVAGEWIND_COOP_OCTO_AIM") ? atoi(getenv("SAVAGEWIND_COOP_OCTO_AIM")) : 1;
+    if (octo_aim < 0) octo_aim = sw_num(OCTO_AIM, 1);
     if (octo_aim && !strncmp(e->name, "Enemy_Octarock", 14)) {
         uint64_t t = enemy_target_actor(e->actor);
         char cur[64];
@@ -3422,7 +3397,7 @@ static void enemy_target_frame(Cpu *c, struct Enemy *e, uint64_t now) {
     // - "AS Run; the AI replaced it 5 times" - and never reached the weapon. Its Catch target, a link at +0xea8 like
     // its weapon list, names the weapon it goes for (WEAPONPROBE): not steered then. SAVAGEWIND_COOP_FETCHAIM=0: off.)
     static int fetchaim_c = -1;
-    if (env_on("SAVAGEWIND_COOP_FETCHAIM", &fetchaim_c)) {
+    if (sw_on_c(FETCHAIM, &fetchaim_c)) {
         uint64_t unit = LD64(e->actor + 0xea8);
         uint32_t id = LD32(e->actor + 0xea8 + 8);
         if (in_guest(unit) && id != 0xffffffffu && LD32(unit + UNIT_ID) == id) {
@@ -3485,7 +3460,7 @@ static volatile uint64_t as_dev_actor;  // `coop as <actor>` (dev): the AS it pl
 // enemy_target_frame between both players (threat score), not by changing hands.
 static bool aggro_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_AGGRO") && !strcmp(getenv("SAVAGEWIND_COOP_AGGRO"), "1");
+    if (on < 0) on = sw_on(AGGRO);
     return on;
 }
 // ---- ALERTSWAP (split test 2026-12-03; the same code without ONEWORLD). A Bokoblin noticed player 2 and went on
@@ -3504,7 +3479,7 @@ static bool aggro_on(void) {
 #define ALERTSWAP_HIT_NS 3000000000ull  // the other player's hit this recent hands it over
 #define ALERT_HOLD_NS 10000000000ull    // an alert holds the enemy this long after a change of hands
 static int alertswap_c = -1;
-static bool alertswap_on(void) { return env_on("SAVAGEWIND_COOP_ALERTSWAP", &alertswap_c); }
+static bool alertswap_on(void) { return sw_on_c(ALERTSWAP, &alertswap_c); }
 static bool alert_as(const char *as) {
     static const char *const sub[] = {"Notice", "Warn", "Search", "Find", "Cry", "Noise", "Doubt"};
     if (!strcmp(as, "Turn")) return true;
@@ -3520,7 +3495,7 @@ static bool alert_as(const char *as) {
 // of their group's leader (the lowest hash among them), which follows the usual rules. SAVAGEWIND_COOP_CAMPMATES=0: off.
 #define CAMP_M 10.0f
 static int campmates_c = -1;
-static bool campmates_on(void) { return env_on("SAVAGEWIND_COOP_CAMPMATES", &campmates_c); }
+static bool campmates_on(void) { return sw_on_c(CAMPMATES, &campmates_c); }
 static const struct Enemy *camp_leader(const struct Enemy *e) {
     const float *m = (const float *)(uintptr_t)(e->actor + ACTOR_MTX);
     const struct Enemy *l = e;
@@ -3556,7 +3531,7 @@ static bool camp_has_mates(const struct Enemy *e) {
 #define LOOKOUT_M 60.0f
 #define LOOKOUT_NS 20000000000ull
 static int lookout_c = -1;
-static bool lookout_on(void) { return env_on("SAVAGEWIND_COOP_LOOKOUT", &lookout_c); }
+static bool lookout_on(void) { return sw_on_c(LOOKOUT, &lookout_c); }
 static bool lookout_alarm_as(const struct Enemy *e, const char *as) {
     if (!strstr(e->name, "_Guard_") || !as[0] || !strcmp(as, "Turn")) return false;
     return strstr(as, "Notice") || strstr(as, "Warn") || strstr(as, "Signal") || (battle_as(as) && !alert_as(as));
@@ -3601,7 +3576,7 @@ static bool fight_as(struct Enemy *e, const char *as, uint64_t now) {
 }
 static bool handoff_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_HANDOFF") && !strcmp(getenv("SAVAGEWIND_COOP_HANDOFF"), "0"));
+    if (on < 0) on = sw_on(HANDOFF);
     return on;
 }
 // (58, host, SAVAGEWIND_COOP_MULTIWORLD) With more than one guest sharing the world, the rule below weighs us against
@@ -3614,7 +3589,7 @@ static bool handoff_on(void) {
 #define HANDFAIL_NS 120000000000ull
 static bool handfail_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_HANDFAIL", &c);
+    return sw_on_c(HANDFAIL, &c);
 }
 static bool hand_failed(const struct Enemy *e, int g, uint64_t now) {
     return handfail_on() && g > 0 && e->fail_pid == g && now < e->fail_until;
@@ -3622,7 +3597,7 @@ static bool hand_failed(const struct Enemy *e, int g, uint64_t now) {
 static int guardlock_c = -1;
 static bool guardlock_active(const struct Enemy *e) {
     return !strncmp(e->name, "Enemy_Guardian", 14) && beam_guardian_aiming(e->hash) &&
-           env_on("SAVAGEWIND_COOP_GUARDLOCK", &guardlock_c);
+           sw_on_c(GUARDLOCK, &guardlock_c);
 }
 // (ENEMYEVENT) Local cutscene / event and true-pause handling for all synced enemies, bosses, and animals:
 // (1) while a local event runs, release ENEMY_SKIP_AI and skip enemy_follow() so scripted events (e.g. Demo013_0
@@ -3635,7 +3610,7 @@ static bool guardlock_active(const struct Enemy *e) {
 // SAVAGEWIND_COOP_ENEMYEVENT=0: off.
 static bool enemy_event_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_ENEMYEVENT", &c);
+    return sw_on_c(ENEMYEVENT, &c);
 }
 // (BOSSHOLD, GitHub #159 "Ganon sometimes froze") A castle boss / Blight changed hands all through the fight: its
 // moves between attacks (Wait, Walk, Power, Down_*) are no battle AS, so the calm distance rule gave it to whoever was
@@ -3647,7 +3622,7 @@ static bool boss_name(const char *n) {
 }
 static bool boss_on(const struct Enemy *e) {
     static int c = -1;
-    return boss_name(e->name) && env_on("SAVAGEWIND_COOP_BOSSHOLD", &c);
+    return boss_name(e->name) && sw_on_c(BOSSHOLD, &c);
 }
 static bool boss_hold(const struct Enemy *e, float runner_dist) {
     return boss_on(e) && e->last > 0 && runner_dist < (!strcmp(e->name, "Enemy_GanonBeast") ? 700.0f : 100.0f);
@@ -3754,7 +3729,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         static int holdfollow_c = -1;
         uint32_t others = coop_net_players(5.0);
         if (!host_runs && !e->mine && heard_long && (flags & COOP_ENEMY_LOADED) && !(flags & COOP_ENEMY_GUEST_RUNS) &&
-            (others & (others - 1)) && env_on("SAVAGEWIND_COOP_HOLDFOLLOW", &holdfollow_c)) {
+            (others & (others - 1)) && sw_on_c(HOLDFOLLOW, &holdfollow_c)) {
             host_runs = true;
             static uint64_t said_ns;
             if (now - said_ns > 2000000000ull)
@@ -3825,7 +3800,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
             static int stalwait_c = -1;
             uint64_t other_hit = e->guest_runs ? e->hurt_ns : e->peer_hit_ns;
             if (stalknock_on() && other_hit && now - other_hit < STALWAIT_NS &&
-                env_on("SAVAGEWIND_COOP_STALWAIT", &stalwait_c)) {
+                sw_on_c(STALWAIT, &stalwait_c)) {
                 if (!stal_lock && now - e->stalwait_said_ns > 3000000000ull) {
                     e->stalwait_said_ns = now;
                     LOG("[coop] enemy %s %u: hit by the player who does not run it: stays with the %s while that game "
@@ -3906,7 +3881,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         // FIGHTSWAP_NS - at most once per FIGHTSWAP_HOLD_NS. Its own AI there then fights the nearest Link (the
         // take-over wakes it as for any hand-over). SAVAGEWIND_COOP_FIGHTSWAP=0: off (BATTLE_HOLD as before).
         static int fightswap_c = -1;
-        if (!stal_lock && want < 0 && fighting && env_on("SAVAGEWIND_COOP_FIGHTSWAP", &fightswap_c)) {
+        if (!stal_lock && want < 0 && fighting && sw_on_c(FIGHTSWAP, &fightswap_c)) {
             float own = e->guest_runs ? dg : dh, other = e->guest_runs ? dh : dg;
             if (!(other < FIGHTSWAP_NEAR && other + FIGHTSWAP_MARGIN < own) || (!e->guest_runs && !body)) {
                 e->swap_ns = 0;
@@ -3929,7 +3904,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         static int lostswap_c = -1;
         if (!stal_lock && want < 0 && e->fight_ns && now - e->fight_ns < LOST_FIGHT_NS && !e->animal &&
             now - e->owner_ns > FIGHTSWAP_HOLD_NS && (e->guest_runs || body) &&
-            env_on("SAVAGEWIND_COOP_LOSTSWAP", &lostswap_c)) {
+            sw_on_c(LOSTSWAP, &lostswap_c)) {
             float own = e->guest_runs ? dg : dh, other = e->guest_runs ? dh : dg;
             char las[64] = "";
             float lq[3], lr[4];
@@ -3972,7 +3947,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
             bool dormant_guest = !body && !e->animal && !e->spawned && !chuchu_name(e->name) &&
                                  !stal_body_name(e->name) && !stal_head_name(e->name) &&
                                  e->base <= 1 && (int32_t)LD32(e->actor + ENEMY_LIFE) <= 1 && dg < 40.0f &&
-                                 env_on("SAVAGEWIND_COOP_DORMANTHAND", &dhand_c);
+                                 sw_on_c(DORMANTHAND, &dhand_c);
             bool to_guest = !e->guest_runs && dg + OWNER_MARGIN < dh &&
                             (body || chuchu_buried_guest || stal_buried_guest || dormant_guest ||
                              (e->busy_take && e->actor && in_guest(e->actor) && dg < 40.0f));
@@ -4041,7 +4016,7 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         e->guest_runs = was;
     }
     static int deadkeep_c = -1;
-    if (e->guest_runs != was && !strstr(e->name, "Stal") && env_on("SAVAGEWIND_COOP_DEADKEEP", &deadkeep_c)) {
+    if (e->guest_runs != was && !strstr(e->name, "Stal") && sw_on_c(DEADKEEP, &deadkeep_c)) {
         char das[32] = "";
         float dq[3], dr[4];
         double dage = 99;

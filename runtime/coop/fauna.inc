@@ -29,7 +29,7 @@
 
 static bool fauna_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FAUNA") && look_on("SAVAGEWIND_COOP_WILDLIFE");
+    if (on < 0) on = sw_on(FAUNA) && sw_on(WILDLIFE);
     return on;
 }
 // (2026-12-02, worker sess-b) Small animals are left to each game's own AI by default: in the 2026-12-02 test
@@ -40,11 +40,11 @@ static bool fauna_on(void) {
 // SAVAGEWIND_COOP_FAUNALOCAL=0 brings the shared zone back (and wildlife.inc's insect roster stays off either way).
 static bool fauna_local(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_FAUNALOCAL", &c);
+    return sw_on_c(FAUNALOCAL, &c);
 }
 static bool faunasmooth_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_FAUNASMOOTH", &c);
+    return sw_on_c(FAUNASMOOTH, &c);
 }
 static bool fauna_has_free_rb(uint64_t a) {
     uint64_t body = enemy_body(a), rb = body ? LD64(body + 0x18) : 0;
@@ -407,7 +407,7 @@ static void fauna_guest_off(Cpu *c, const char *why) {
 #define FAUNA_APM_STOP 0x171e68
 static void fauna_gate(void) {
     static int on = -1;
-    if (on < 0) { const char *v = getenv("SAVAGEWIND_COOP_FAUNA_GATE"); on = v && !strcmp(v, "1"); }
+    if (on < 0) { const char *v = sw_text(FAUNA_GATE); on = v && !strcmp(v, "1"); }
     uint64_t mgr = wildlife_pool();
     if (!on || !in_guest(mgr)) return;
     static const uint8_t types[] = {2, 3, 4};

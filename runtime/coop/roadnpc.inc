@@ -46,12 +46,12 @@ static int road_retry_w;
 #define ROAD_FRESH_LEAVE_R 15.0f // guest: a fresh own-AI traveller (our player came to talk) is kept until we are this far
 static bool road_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ROADNPC");
+    if (on < 0) on = sw_on(ROADNPC);
     return on;
 }
 static bool road_fresh_on(void) {  // SAVAGEWIND_COOP_ROADFRESH=0: no fresh traveller for a talk (see road_frame)
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ROADFRESH");
+    if (on < 0) on = sw_on(ROADFRESH);
     return on;
 }
 // (2026-12-04, the user's idea: like the enemies) Guest: our own traveller of the same name as one of the host's is kept
@@ -59,7 +59,7 @@ static bool road_fresh_on(void) {  // SAVAGEWIND_COOP_ROADFRESH=0: no fresh trav
 // does not make it again every second. One the host does not have stays as it is. ROADADOPT=0: as before.
 static bool road_adopt_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ROADADOPT");
+    if (on < 0) on = sw_on(ROADADOPT);
     return on;
 }
 // (2026-12-04, user split screen: player 2 talked to a traveller player 1 did not see) ROADSHARE: a guest's own
@@ -67,7 +67,7 @@ static bool road_adopt_on(void) {
 // donkeys. SAVAGEWIND_COOP_ROADSHARE=0: off (only player 2 sees it).
 static bool road_share_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ROADSHARE");
+    if (on < 0) on = sw_on(ROADSHARE);
     return on && road_adopt_on();
 }
 // (2026-12-05, split-screen play: the traveller kept walking for the other player during a talk) ROADHOLD: while a player
@@ -78,12 +78,12 @@ static bool road_share_on(void) {
 #define ROAD_TALK_R 6.0f  // in an event, the nearest traveller within this is the one our player talks to
 static bool road_hold_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ROADHOLD");
+    if (on < 0) on = sw_on(ROADHOLD);
     return on;
 }
 static bool roadlog_on(void) {  // SAVAGEWIND_COOP_ROADLOG=1: the table once a second (dev)
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_ROADLOG") && !strcmp(getenv("SAVAGEWIND_COOP_ROADLOG"), "1");
+    if (on < 0) on = sw_on(ROADLOG);
     return on;
 }
 static bool road_name(const char *n) { return !strncmp(n, "Npc_Road_", 9) || !strncmp(n, "Animal_Donkey_", 14); }
@@ -129,7 +129,7 @@ static bool road_rider(const char *name) {
     return false;
 }
 static float road_near(const char *name) {
-    return road_animal(name) ? ROAD_ANIMAL_NEAR : env_on("SAVAGEWIND_COOP_ROADNEAR", &roadnear_c) ? ROAD_PERSON_NEAR : ROAD_NEAR;
+    return road_animal(name) ? ROAD_ANIMAL_NEAR : sw_on_c(ROADNEAR, &roadnear_c) ? ROAD_PERSON_NEAR : ROAD_NEAR;
 }
 static bool road_alive(const struct Road *r) {
     if (!in_guest(r->actor) || !in_guest(r->unit)) return false;
@@ -201,7 +201,7 @@ static void road_seen_one(Cpu *c, uint64_t a, const char *name, void *ctx) {
 #define A_STR_ASSIGN 0x700057a734ull  // (x0 the string, x1 SafeString *)
 static bool road_talk_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ROADTALK") && !strcmp(getenv("SAVAGEWIND_COOP_ROADTALK"), "0"));
+    if (on < 0) on = sw_on(ROADTALK);
     return on;
 }
 static bool road_talk_ok(const char *s) {  // (an entry name: letters, digits, '_')
@@ -221,7 +221,7 @@ static void road_talk_set(Cpu *c, struct Road *r) {
     if (!r->talk[0] || !road_talk_on() || road_animal(r->name) || !road_alive(r)) return;
     const char *cur = road_talk_get(r->actor);
     if (cur && (!strcmp(cur, r->talk) || (r->adopted && cur[0]))) return;  // (an adopted one has its own)
-    if (!mem) mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    boot_mem(&mem, 0x40);
     if (cur && mem) {
         ST64(mem, LD64(A_SAFESTRING_VT_SLOT) + 0x10);
         ST64(mem + 8, mem + 0x10);
@@ -292,7 +292,7 @@ static void road_follow(Cpu *c, struct Road *r, const float p[3], const float ro
         memcpy(r->spd_p, p, 12), r->spd_ns = now;
     }
     char guess[8] = "";
-    if (!as[0] && env_on("SAVAGEWIND_COOP_ROADAS", &roadas_c)) {
+    if (!as[0] && sw_on_c(ROADAS, &roadas_c)) {
         // (hysteresis: Wait under 0.3 m/s, Walk to 3.5 m/s, Run above; the band keeps the AS when near a limit)
         const char *was = r->playing;
         bool run = r->speed > (strcmp(was, "Run") ? 3.5f : 2.8f);
@@ -390,7 +390,7 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 LOG("[coop] road %s %08x gone (%s, %s, actor %llx, last %.1f m)\n", g->name, g->id,
                     g->native ? "ours" : "copy", g->following ? "following" : "own AI", (unsigned long long)g->actor,
                     g->dist);
-            if (!g->native && g->id && env_on("SAVAGEWIND_COOP_ROADNEAR", &roadnear_c))  // (ROADNEAR) not made again at once
+            if (!g->native && g->id && sw_on_c(ROADNEAR, &roadnear_c))  // (ROADNEAR) not made again at once
                 road_retry[road_retry_w++ % 32].id = g->id, road_retry[(road_retry_w - 1) % 32].ns = plat_now_ns() + 5000000000ull;
             road_drop(i--);
         }
@@ -458,7 +458,7 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
             // guest without their horse: a man moving at a horse's speed. Like a guest's rider, not sent: each game keeps
             // its own, on its horse. SAVAGEWIND_COOP_ROADRIDER=0: the host sends them again.
             static int rider_c = -1;
-            bool send_rider = !road_rider(r->name) || !env_on("SAVAGEWIND_COOP_ROADRIDER", &rider_c);
+            bool send_rider = !road_rider(r->name) || !sw_on_c(ROADRIDER, &rider_c);
             r->id = (host && send_rider) || (road_share_on() && !road_animal(r->name) && !road_rider(r->name)) ? rt_new_id() : 0;  // (0: never sent)
             LOG("[coop] road %s attached as %08x (%.1f m, ours)\n", r->name, r->id, d);
         }

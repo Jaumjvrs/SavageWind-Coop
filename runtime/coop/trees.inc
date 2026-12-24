@@ -27,12 +27,12 @@
 
 static bool trees_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREES");
+    if (on < 0) on = sw_on(TREES);
     return on;
 }
 static bool tree_hits_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREEHITS");
+    if (on < 0) on = sw_on(TREEHITS);
     return on;
 }
 static bool tree_name(const char *n) {
@@ -252,7 +252,7 @@ static bool tree_fell(Cpu *c, const struct Tree *t, const float dir[3], uint8_t 
 // SAVAGEWIND_COOP_TREEWAKE=0: as before.
 static bool tree_wake_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREEWAKE");
+    if (on < 0) on = sw_on(TREEWAKE);
     return on;
 }
 static void tree_wake_cut(Cpu *c) {
@@ -351,7 +351,7 @@ static void tree_hit_ev(const uint8_t *data, int len) {
 // Compare consecutive scans, then apply each waiting hit to the freshly found actor.
 static void tree_hits_scan(Cpu *c, struct Tree *t, uint32_t here, uint64_t now) {
     // (TREEWAKE, mk1: a tree not in calc has no life yet (reads 1); its calc sets it and draws the marks)
-    if (LD8(t->actor + PROC_STATE) == 0 && look_on("SAVAGEWIND_COOP_TREEWAKE"))
+    if (LD8(t->actor + PROC_STATE) == 0 && sw_on(TREEWAKE))
         for (int i = 0; i < tree_hit_n; i++)
             if (tree_hits[i].hit.hash == t->hash && tree_hits[i].hit.area == here && tree_hits[i].until_ns > now) {
                 Cpu saved = *c;
@@ -417,7 +417,7 @@ static bool tz_left_has(uint32_t hash);
 static struct TreeLive tree_live_ours[TREE_LIVE_MAX], tree_live_theirs[TREE_LIVE_MAX];
 static bool tree_live_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREELIVE");
+    if (on < 0) on = sw_on(TREELIVE);
     return on;
 }
 static struct TreeLive *tree_live_find(struct TreeLive *a, uint32_t hash) {
@@ -508,7 +508,7 @@ static void tree_live_apply(Cpu *c, struct Tree *t, uint32_t here, uint64_t now)
             t->fell = 1;
             LOG("[coop] trees: %u still down in the other game: felled here too\n", t->hash);
             again[again_next].hash = t->hash, again[again_next].ns = now, again_next = (again_next + 1) % 8;
-        } else if (LD8(t->actor + PROC_STATE) == 0 && look_on("SAVAGEWIND_COOP_TREEWAKE")) {
+        } else if (LD8(t->actor + PROC_STATE) == 0 && sw_on(TREEWAKE)) {
             Cpu saved = *c;  // (no cut state yet out of calc: its calc makes one, the next scan fells it)
             c->x[0] = t->actor;
             guest_call(c, A_PROC_ENTER_CALC);
@@ -706,7 +706,7 @@ static struct TreeZone tz[TZ_MAX];
 static struct { bool ok; } tz_pos[COOP_MAX_PLAYERS];
 static bool tree_zone_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREEZONE");
+    if (on < 0) on = sw_on(TREEZONE);
     return on;
 }
 static bool tz_mo_ok(uint64_t e, uint64_t root) {
@@ -1008,7 +1008,7 @@ static void tree_zone_tick(Cpu *c, uint32_t here, uint64_t now) {
             // the game made the tree's felled actor (map object still felled, 0x00100000; tree_mo_felled), which
             // shows no stump, and our stump was deleted with the circle: the trunk lay by an empty spot) Its felled
             // actor: our stump stays (a free actor the game lets go with the regrowth, as its own). Any cuttable.
-            bool felled = (LD32(z->mo) & 0x00100000u) && look_on("SAVAGEWIND_COOP_TZSTUMPKEEP");
+            bool felled = (LD32(z->mo) & 0x00100000u) && sw_on(TZSTUMPKEEP);
             if (felled && z->stump && in_guest(z->stump) && LD32(z->stump + PROC_ID) == z->stump_id) {
                 LOG("[coop] treezone: %u: the game made its felled actor: our stump stays\n", z->hash);
                 z->stump = 0;
@@ -1187,7 +1187,7 @@ static void trunk_forget(uint32_t hash) {
 }
 static bool trunks_on(void) {
     static int on = -1;
-    if (on < 0) on = trees_on() && look_on("SAVAGEWIND_COOP_TRUNKS"), LOG("[coop] trunks: shared felled trunks %s\n", on ? "on" : "off");
+    if (on < 0) on = trees_on() && sw_on(TRUNKS), LOG("[coop] trunks: shared felled trunks %s\n", on ? "on" : "off");
     return on;
 }
 // (2026-11-18 probe: the body's own pose (+0x1a0) is 0 while the trunk still stands where the tree was, its body
@@ -1236,7 +1236,7 @@ static bool trunk_alive(const struct Trunk *t) {
 #define A_TRUNK_REQUEST_DROP 0x7000bdc1f0ull
 #define A_TRUNK_BREAK_ACTOR 0x7000aa5330ull
 
-static bool trunkwood_on(void) { return brk_loot_on() && look_on("SAVAGEWIND_COOP_TRUNKWOOD"); }
+static bool trunkwood_on(void) { return brk_loot_on() && sw_on(TRUNKWOOD); }
 
 static uint64_t trunk_fallen_ai(uint64_t actor) {
     uint64_t manager = LD64(actor + 0x558);
@@ -1507,11 +1507,11 @@ static bool trunk_me_near(const struct Trunk *t) {  // our Link still near where
 }
 static bool trunk_follow_break_on(void) {  // SAVAGEWIND_COOP_TRUNKFOLLOWBREAK=0: a follower's broken trunk stays local
     static int on_c = -1;
-    return env_on("SAVAGEWIND_COOP_TRUNKFOLLOWBREAK", &on_c);
+    return sw_on_c(TRUNKFOLLOWBREAK, &on_c);
 }
 static bool trunk_claim_near(const float pos[3], const float rot[4]) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_TRUNKCLAIM", &on_c)) return true;
+    if (!sw_on_c(TRUNKCLAIM, &on_c)) return true;
     float m[12];
     quat_mtx(rot, pos, m);
     float ax[3] = {m[1], m[5], m[9]}, d[3] = {tree_me[0] - pos[0], tree_me[1] - pos[1], tree_me[2] - pos[2]};
@@ -1523,7 +1523,7 @@ static bool trunk_claim_near(const float pos[3], const float rot[4]) {
 }
 static bool trunk_claim_ok(const struct Trunk *t, const float pos[3], const float rot[4]) {
     static int on_c = -1;
-    if (env_on("SAVAGEWIND_COOP_TRUNKCLAIM", &on_c) && !(t->rx.flags & COOP_TRUNK_REST)) return false;
+    if (sw_on_c(TRUNKCLAIM, &on_c) && !(t->rx.flags & COOP_TRUNK_REST)) return false;
     return trunk_claim_near(pos, rot);
 }
 static void trunk_tip(Cpu *c) {
@@ -1988,7 +1988,7 @@ static void trees_frame(Cpu *c) {
                     tree_wait[k].fail_ns = plat_now_ns();
                     LOG("[coop] trees: %u cut by the other player: here but refused (%s), retrying\n", t->hash,
                         tree_why_not(t));
-                } else if (plat_now_ns() - tree_wait[k].fail_ns > 5000000000ull && look_on("SAVAGEWIND_COOP_TREEREMOVE")) {
+                } else if (plat_now_ns() - tree_wait[k].fail_ns > 5000000000ull && sw_on(TREEREMOVE)) {
                     bool gone = despawn_now(c, t->actor, ACTOR_DELETE_REASON);
                     LOG("[coop] trees: %u still refused after 5 s (%s): tree removed %s\n", t->hash, tree_why_not(t),
                         gone ? "ok" : "FAILED");
@@ -2050,7 +2050,7 @@ static void trees_frame(Cpu *c) {
                 LOG("[coop] trees: %u: its stump, no tree of ours watched there: found among the map objects\n", t->hash);
             }
         }
-        if (!t || first_scan || !look_on("SAVAGEWIND_COOP_TREESTUMP") ||
+        if (!t || first_scan || !sw_on(TREESTUMP) ||
             t->fell || tree_was_applied(t->hash) || tree_was_sent(t->hash)) continue;
         // (sim zk2: a damaged tree's actor is swapped for a whole one once our Link is past ~30 m, and its preloaded
         // stump shows up then, the tree gone: that is no cut. A whole tree's far stump is one: lightning, a bomb
@@ -2180,7 +2180,7 @@ static float fruit_own_m(const char *tree) {
 #define A_PROC_SLEEP 0x700151591cull  // (BaseProc: state 2, out of the calc list; FUN_710151591c)
 static bool fruitfall_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FRUITFALL");
+    if (on < 0) on = sw_on(FRUITFALL);
     return on && trees_on();
 }
 static bool fruit_name(const char *n) { return !strncmp(n, "Item_Fruit_", 11); }
@@ -2250,7 +2250,7 @@ static bool fruit_queue(Cpu *c, uint64_t a, uint32_t h) {
 #define FRUIT_SELF_M 75.0f  // (a fallen fruit lies on to 78 m from Link, gone at 80: sims fsd1/fsd2)
 static bool fruitone_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FRUITONE");
+    if (on < 0) on = sw_on(FRUITONE);
     return on && fruitfall_on();
 }
 // The fruits near us that hang (or hung) on a tree: their map spot is over a watched tree's base. Rebuilt every
@@ -2340,7 +2340,7 @@ static struct FruitFar *fruit_far_find(uint32_t h) {
 }
 static bool fruitzone_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FRUITZONE");
+    if (on < 0) on = sw_on(FRUITZONE);
     return on;
 }
 static void fruit_far_put(const CoopFruit *e) {
@@ -2873,9 +2873,9 @@ static void tree_ai_calc_hook(Cpu *c) {
     tree_ai_calc_orig(c);
 }
 static void treelink_hooks_init(void) {
-    const char *br = getenv("SAVAGEWIND_COOP_TREELINK_BREAK");
+    const char *br = sw_text(TREELINK_BREAK);
     treelink_break = br && *br == '1';
-    treelink_guard = env_on("SAVAGEWIND_COOP_TREELINK", &treelink_c);
+    treelink_guard = sw_on_c(TREELINK, &treelink_c);
     if (!treelink_guard && !treelink_break) return;
     if (treelink_break) LOG("[coop] treelink: (dev) break armed, guard %s\n", treelink_guard ? "on" : "off");
     if ((tree_ai_calc_orig = dispatch_lookup(A_TREE_AI_CALC)))

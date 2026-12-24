@@ -1,6 +1,7 @@
 // The router port for a co-op host (runtime/coop_upnp.h). SSDP and HTTP run on
 // a background thread, bound to the LAN address that received the SSDP reply.
 #include "coop_upnp.h"
+#include "coop_switch.h"
 #include "coop_upnp_parse.h"
 
 #include <stdlib.h>
@@ -730,21 +731,21 @@ extern "C" void coop_upnp_start(int port) {
     auto s = std::make_shared<Session>();
     s->st.port = port;
     // (test instances: SAVAGEWIND_CONTROL is the developer control socket; players' games never set it)
-    s->st.dry_run = env_on("SAVAGEWIND_COOP_UPNP_DRYRUN") || (env_on("SAVAGEWIND_CONTROL") && !env_off("SAVAGEWIND_COOP_UPNP_DRYRUN"));
+    s->st.dry_run = env_on(SW_NAME(UPNP_DRYRUN)) || (env_on("SAVAGEWIND_CONTROL") && !env_off(SW_NAME(UPNP_DRYRUN)));
     g_cur = s;
 #ifdef __linux__
-    if (env_off("SAVAGEWIND_COOP_LINUX_UPNP")) {
+    if (!sw_on(LINUX_UPNP)) {
         s->st.state = COOP_UPNP_UNSUPPORTED;
         s->done = true;
         LOG("[coop] upnp: off (SAVAGEWIND_COOP_LINUX_UPNP=0): the router is not asked about UDP %d\n", port);
         return;
     }
 #endif
-    if (env_off("SAVAGEWIND_COOP_UPNP") || !g_settings.coop_upnp) {
+    if (!sw_on(UPNP) || !g_settings.coop_upnp) {
         s->st.state = COOP_UPNP_DISABLED;
         s->done = true;
         LOG("[coop] upnp: off (%s): the router is not asked about UDP %d\n",
-            env_off("SAVAGEWIND_COOP_UPNP") ? "SAVAGEWIND_COOP_UPNP=0" : "Open router port automatically: Off", port);
+            !sw_on(UPNP) ? "SAVAGEWIND_COOP_UPNP=0" : "Open router port automatically: Off", port);
         return;
     }
     s->st.state = COOP_UPNP_WORKING;
@@ -807,7 +808,7 @@ extern "C" void coop_upnp_status(CoopUpnpStatus *out) {
 // 5 s (the menu asks every redraw).
 extern "C" bool coop_lan_address(char *out, int cap) {
 #ifdef __linux__
-    if (env_off("SAVAGEWIND_COOP_LINUX_LAN")) return false;
+    if (!sw_on(LINUX_LAN)) return false;
 #endif
     static char cached[INET_ADDRSTRLEN];
     static Clock::time_point at;
@@ -843,7 +844,7 @@ static CoopUpnpStatus g_st;
 extern "C" void coop_upnp_start(int port) {
     memset(&g_st, 0, sizeof g_st);
     g_st.port = port;
-    const char *off = getenv("SAVAGEWIND_COOP_UPNP");
+    const char *off = sw_text(UPNP);
     g_st.state = (off && !strcmp(off, "0")) || !g_settings.coop_upnp ? COOP_UPNP_DISABLED : COOP_UPNP_UNSUPPORTED;
     LOG("[coop] upnp: not available on this system: forward UDP %d by hand\n", port);
 }

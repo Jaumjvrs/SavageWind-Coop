@@ -33,7 +33,7 @@ static struct { uint64_t node, actor; bool on, failed; } grip_node[1 + COOP_ARMO
 
 static bool grip_on(void) {
     static int c_ = -1;
-    return env_on("SAVAGEWIND_COOP_HOLDWRIST", &c_);
+    return sw_on_c(HOLDWRIST, &c_);
 }
 static void grip_release_all(void) {
     for (int i = 0; i <= COOP_ARMOR_SLOTS; i++) bmod_release(&grip_node[i].node);
@@ -98,7 +98,7 @@ static void grip_frame(Cpu *c, const CoopState *rs, bool have) {
     // fist while the wrist caught up. Blending out (and a change while held) are smooth as before.
     // SAVAGEWIND_COOP_GRIPSNAP=0: blend in as before.
     static int snap = -1;
-    if (snap < 0) snap = look_on("SAVAGEWIND_COOP_GRIPSNAP");
+    if (snap < 0) snap = sw_on(GRIPSNAP);
     if (snap && want && grip.have_q && grip.w <= 0) grip.w = 1;
     else grip.w += want && grip.have_q ? dt / GRIP_IN_S : -dt / GRIP_OUT_S;
     grip.w = grip.w > 1 ? 1 : grip.w < 0 ? 0 : grip.w;

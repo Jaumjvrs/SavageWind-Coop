@@ -10,7 +10,7 @@
 // SAVAGEWIND_COOP_BEAST=0 turns the beast parts off (flag prefix fix stays: it is just the right name).
 static bool beast_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_BEAST") && !strcmp(getenv("SAVAGEWIND_COOP_BEAST"), "0"));
+    if (on < 0) on = sw_on(BEAST);
     return on;
 }
 static const struct { const char *name; uint32_t term[5]; } beast_tab[] = {
@@ -138,7 +138,7 @@ static void gdtq_frame(Cpu *c) {
 // first scene, and neither before the quest began. SAVAGEWIND_COOP_PLATEAUKING=0: off.
 static void shrine_king_flags(Cpu *c, int32_t count) {
     static int on_c = -1;
-    if (count < 1 || !env_on("SAVAGEWIND_COOP_PLATEAUKING", &on_c) || gdt_get_bool("FindDungeon_Ready") != 1) return;
+    if (count < 1 || !sw_on_c(PLATEAUKING, &on_c) || gdt_get_bool("FindDungeon_Ready") != 1) return;
     if (gdt_get_bool("Dungeon_Clear_1") == 0) {
         bool ok = gdt_set_bool(c, "Dungeon_Clear_1", true);
         LOG("[coop] shrine count: %d shrines cleared but Dungeon_Clear_1 was off (a partner's shrine): set (%s)\n", count,
@@ -162,7 +162,7 @@ static void shrine_count_frame(Cpu *c) {
     static int on_c = -1;
     static uint32_t crcs[120];
     static int ncrc;
-    if (!env_on("SAVAGEWIND_COOP_SHRINECOUNT", &on_c) || !local_in_world()) { next_ns = 0; return; }
+    if (!sw_on_c(SHRINECOUNT, &on_c) || !local_in_world()) { next_ns = 0; return; }
     char area[96];
     local_area(area, sizeof area);
     if (strcmp(area, "MainField")) { next_ns = 0; return; }  // (run immediately on stepping out of a shrine)
@@ -343,7 +343,7 @@ static void STF(uint64_t a, float f) { memcpy((void *)(uintptr_t)a, &f, 4); }
 #define BEAST_ROT_STEP 0.00698f  // rad per frame (the action's own +0x88)
 static bool beast_rot_on(void) {
     static int on = -1;
-    if (on < 0) on = beast_on() && !(getenv("SAVAGEWIND_COOP_BEASTROT") && !strcmp(getenv("SAVAGEWIND_COOP_BEASTROT"), "0"));
+    if (on < 0) on = beast_on() && sw_on(BEASTROT);
     return on;
 }
 static struct BeastRot {
@@ -508,7 +508,7 @@ static void beast_catchup_frame(void) {
     static uint32_t sent_area, prev_peers, ann_area, ann_peers;
     static uint64_t next_ns;
     static int rounds;
-    if (!env_on("SAVAGEWIND_COOP_BEASTCATCHUP", &on_c) || !beast_on() || !coop_net_on()) return;
+    if (!sw_on_c(BEASTCATCHUP, &on_c) || !beast_on() || !coop_net_on()) return;
     int b = beast_here();
     if (b < 0 || !local_in_world()) { sent_area = 0, prev_peers = 0, ann_area = 0, ann_peers = 0, rounds = 0; return; }
     char area[96];

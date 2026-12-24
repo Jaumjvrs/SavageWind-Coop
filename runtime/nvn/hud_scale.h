@@ -3,6 +3,7 @@
 // goes to that edge, one in the middle (the stamina wheel) to the centre. All in the view, the panes' own matrices: on
 // screen a point p goes to anchor + (p - anchor) x s.
 #pragma once
+#include "../coop_switch.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -238,7 +239,7 @@ static inline unsigned hud_elem_of(unsigned kind) { return (kind & HUD_ELEM_MASK
 static inline bool hud_elem_enabled(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_HUDELEM");
+        const char *e = sw_text(HUDELEM);
         on = !(e && e[0] == '0' && !e[1]);
     }
     return on != 0;

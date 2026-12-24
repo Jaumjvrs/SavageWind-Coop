@@ -36,12 +36,12 @@
 #define NPC_MAX_AGE 1.0          // s: an older position and the copy runs its own AI again
 static bool npc_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_NPC");
+    if (on < 0) on = sw_on(NPC);
     return on;
 }
 static bool npclog_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_NPCLOG") && !strcmp(getenv("SAVAGEWIND_COOP_NPCLOG"), "1");
+    if (on < 0) on = sw_on(NPCLOG);
     return on;
 }
 static bool npc_name(const char *n) {
@@ -176,7 +176,7 @@ static void npc_scan(Cpu *c) {
     static char npc_area_buf[96];
     CoopState rs;
     double age = 99;
-    npc_partner_have = env_on("SAVAGEWIND_COOP_NPCBOTH", &both_c) && coop_net_get_remote(&rs, &age) && age < 2 &&
+    npc_partner_have = sw_on_c(NPCBOTH, &both_c) && coop_net_get_remote(&rs, &age) && age < 2 &&
                        (rs.flags & COOP_FLAG_IN_WORLD) && rs.area == local_area(npc_area_buf, sizeof npc_area_buf);
     if (npc_partner_have) memcpy(npc_partner_pos, rs.pos, sizeof npc_partner_pos);
     walk_actors(c, npc_name, npc_seen_one, NULL);
@@ -265,7 +265,7 @@ static void npc_owner(struct Npc *n, const CoopState *rs, bool partner_here, boo
 #define NPC_SEEN_COS 0.60f   // within ~53 deg of the view direction: on screen (16:9 shows ~40 deg to each side)
 static bool npcfar_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_NPCFAR", &on);
+    return sw_on_c(NPCFAR, &on);
 }
 static bool npc_on_screen(const float p[3]) {
     float eye[8][3], at[8][3];
@@ -289,7 +289,7 @@ static void npc_move_dev(Cpu *c, uint64_t now) {
     if (!npc_mv.from_ns) npc_mv.from_ns = now;
     if (now - npc_mv.from_ns > 40000000000ull) { npc_mv.hash = 0; return; }
     static uint64_t mem;
-    if (!mem) mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    boot_mem(&mem, 0x40);
     for (int i = 0; mem && i < npc_count; i++) {
         struct Npc *n = &npcs[i];
         if (n->hash != npc_mv.hash || !n->actor || n->following || !npc_alive(n)) continue;
@@ -411,13 +411,13 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
     // back to following with its AI off: the event waited on it forever. Now any event running in our game keeps
     // every NPC on its own AI. SAVAGEWIND_COOP_NPCEVENT=0: Link held only, as before.
     static int npcevent_c = -1;
-    bool in_event = evcalm_held() || (env_on("SAVAGEWIND_COOP_NPCEVENT", &npcevent_c) && framepace_in_event());
+    bool in_event = evcalm_held() || (sw_on_c(NPCEVENT, &npcevent_c) && framepace_in_event());
     // (2026-12-04: NPCs froze for the other player while one player had the game paused nearby.) A paused game's NPCs stand frozen, and its owner kept sending that frozen pose, so the
     // other player's copy stood still too. Now a paused player hands its NPCs over: the host gives them to the guest at
     // once (npc_owner), a paused guest sends no NPC entries, so the host runs them again within NPC_MAX_AGE / 3 s.
     // SAVAGEWIND_COOP_NPCPAUSE=0: as before.
     static int pause_c = -1;
-    bool paused = env_on("SAVAGEWIND_COOP_NPCPAUSE", &pause_c) && local_paused();
+    bool paused = sw_on_c(NPCPAUSE, &pause_c) && local_paused();
     static bool was_paused;
     if (paused != was_paused) LOG("[coop] npc: %s (%d tracked)\n", paused ? "paused: the other player runs our NPCs" :
                                   "unpaused", npc_count);

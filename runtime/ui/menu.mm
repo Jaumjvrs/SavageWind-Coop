@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "i18n.h"
+#include "../coop_switch.h"
 #include "../coop_split.h"
 #include "../place_display.h"
 #include "quick_hint_font.h"
@@ -3096,7 +3097,7 @@ extern "C" float hud_minimap_place(bool *edges);  // runtime/nvn/vulkan/exec.c
 #endif
 static bool coop_minimap_follow(void) {  // (#167; SAVAGEWIND_COOP_MINIFOLLOW=0: at the game's own 16:9 place, as before)
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_MINIFOLLOW") && !strcmp(getenv("SAVAGEWIND_COOP_MINIFOLLOW"), "0"));
+    if (on < 0) on = sw_on(MINIFOLLOW);
     return on;
 }
 static void coop_arrows_draw(ImGuiIO &io) {
@@ -3903,7 +3904,7 @@ static const char *page_name(int id) {
 }
 
 static bool coop_menu_enabled(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_MENU");
+    const char *v = sw_text(MENU);
     return !v || strcmp(v, "0") != 0;
 }
 

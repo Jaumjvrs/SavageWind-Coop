@@ -38,7 +38,7 @@ static const char *const champ_use_name[COOP_CHAMP_USES] = {"Urbosa's Fury", "Mi
 
 static bool champ_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_CHAMP");
+    if (on < 0) on = sw_on(CHAMP);
     return on;
 }
 

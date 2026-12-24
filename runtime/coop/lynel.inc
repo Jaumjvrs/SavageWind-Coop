@@ -11,7 +11,7 @@
 // only which Lynel the arena shows). SAVAGEWIND_COOP_LYNELARENA=0: off.
 static bool lynelarena_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_LYNELARENA", &c);
+    return sw_on_c(LYNELARENA, &c);
 }
 static int arena_level_here(void) {  // 1..4: the highest BattleArena_LevelN on in our game; 0 none; -1 not readable
     int lvl = 0;

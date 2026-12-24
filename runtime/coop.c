@@ -24,6 +24,7 @@
 #include "control_cells.h"
 #include "control_mem.h"
 #include "coop_net.h"
+#include "coop_switch.h"
 #include "coop_steam.h"
 #include "coop_split.h"
 #include "coop_split_hud.h"
@@ -165,6 +166,8 @@ static bool code_matches(void) {
 }
 
 static void call(Cpu *c, uint64_t fn) { guest_call(c, fn); }
+#include "coop/coop_common.h"  // the small helpers every part uses
+#include "coop/bootmem.inc"  // guest scratch memory, forgotten at an in-place restart
 
 static uint64_t spawn_heap(void);
 static uint64_t create_mem;  // guest block reused by every creation (reset on reboot)
@@ -372,12 +375,12 @@ static char shold_local_as[32];  // our Link's slot 0 AS (coop/avatar.inc publis
 static volatile int refuse_dev;  // `coop refuse` (dev, a two-game test): one creation the game refuses
 static bool spawn_backoff_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNBACKOFF") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNBACKOFF"), "0"));
+    if (on < 0) on = sw_on(SPAWNBACKOFF);
     return on;
 }
 static bool spawn_hold_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNHOLD"), "0"));
+    if (on < 0) on = sw_on(SPAWNHOLD);
     return on;
 }
 // (2026-11-29, Sheikah Tower Demo025_2 host crash): Demo025_2 lasts >20 s and Link's AS is a scene AS (not "Demo*"),
@@ -386,7 +389,7 @@ static bool spawn_hold_on(void) {
 // tower transitions. SAVAGEWIND_COOP_TOWERHOLD=0: off.
 static bool towerhold_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_TOWERHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_TOWERHOLD"), "0"));
+    if (on < 0) on = sw_on(TOWERHOLD);
     return on;
 }
 static bool spawn_hold_demo_event(const char *nm) {
@@ -402,7 +405,7 @@ static bool spawn_hold_tower_event(const char *nm) {
 static bool reload_guard(void);  // (coop/reload.inc)
 static bool reload_hold(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RELOADHOLD") && !strcmp(getenv("SAVAGEWIND_COOP_RELOADHOLD"), "0"));
+    if (on < 0) on = sw_on(RELOADHOLD);
     return on && reload_guard();
 }
 // Once per frame, before anything creates actors (rt_coop_game_frame).
@@ -473,15 +476,15 @@ static uint64_t spawn_gap_last;
 // without tripping a 2 s retry penalty or logging a false "could not create". SAVAGEWIND_COOP_PUPGAP=0: off.
 static bool spawn_gap_busy(const char *name) {
     static int on = -1, pup = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNGAP") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNGAP"), "0"));
-    if (pup < 0) pup = !(getenv("SAVAGEWIND_COOP_PUPGAP") && !strcmp(getenv("SAVAGEWIND_COOP_PUPGAP"), "0"));
+    if (on < 0) on = sw_on(SPAWNGAP);
+    if (pup < 0) pup = sw_on(PUPGAP);
     if (!on || !pup || strncmp(name, "Dm_Coop", 7)) return false;
     uint64_t now = plat_now_ns();
     return spawn_gap_last && now - spawn_gap_last < SPAWN_GAP_NS;
 }
 static bool spawn_gap_hold(const char *name) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SPAWNGAP") && !strcmp(getenv("SAVAGEWIND_COOP_SPAWNGAP"), "0"));
+    if (on < 0) on = sw_on(SPAWNGAP);
     if (!on || strncmp(name, "Dm_Coop", 7)) return false;
     uint64_t now = plat_now_ns();
     if (spawn_gap_last && now - spawn_gap_last < SPAWN_GAP_NS) return true;
@@ -736,7 +739,7 @@ void rt_coop_game_frame(void) {
     if (!net_started) {
         net_started = true;
         coop_net_init();  // (the SAVAGEWIND_COOP_* environment; without it the co-op menu starts the network later)
-        if (coop_net_on() && !getenv("SAVAGEWIND_COOP_NAME") && g_settings.coop_name[0]) coop_net_set_name(g_settings.coop_name);
+        if (coop_net_on() && !sw_text(NAME) && g_settings.coop_name[0]) coop_net_set_name(g_settings.coop_name);
         multi_snapshot();  // (multi: the avatar state as at start)
     }
     coop_steam_idle();  // (Steam started only for the co-op menu's host list: shut down when unused)

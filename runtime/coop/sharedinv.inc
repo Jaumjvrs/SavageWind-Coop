@@ -29,17 +29,17 @@
 
 static bool shared_prog_env_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SHAREPROG");
+    if (on < 0) on = sw_on(SHAREPROG);
     return on;
 }
 static bool shared_inv_env_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SHAREINV");
+    if (on < 0) on = sw_on(SHAREINV);
     return on;
 }
 static bool sinv_livepause_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SHAREINV_LIVEPAUSE", &on);
+    return sw_on_c(SHAREINV_LIVEPAUSE, &on);
 }
 static bool shared_prog_on(void) {
     return shared_prog_env_on() && coop_net_share_prog() == 1;
@@ -50,11 +50,11 @@ static bool shared_inv_on(void) {
 // (108) Share rupees (only meaningful with Shared inventory on; the host decides) and cooked dish sharing.
 static bool shared_rupees_env_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SHARERUPEES", &on);
+    return sw_on_c(SHARERUPEES, &on);
 }
 static bool shared_dish_env_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SHAREDISH", &on);
+    return sw_on_c(SHAREDISH, &on);
 }
 static bool shared_rupees_on(void) { return shared_rupees_env_on() && coop_net_share_rupees() == 1; }
 static bool shared_dish_on(void) { return shared_dish_env_on() && shared_inv_on(); }
@@ -185,7 +185,7 @@ bool game_data_s32_values(uint32_t hash, uint64_t values[2]);  // services/test_
 // not yet sent and then moves the baseline to the applied value in one step. SAVAGEWIND_COOP_RUPEEFIX=0: old code.
 static bool sinv_rupeefix_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_RUPEEFIX", &on);
+    return sw_on_c(RUPEEFIX, &on);
 }
 // Our wallet now: the read (current) buffer, the value the HUD and the game use
 // (the value addresses, cached: the flag search walks every s32 flag; checked each use - proxy+8 -> primary whose
@@ -230,7 +230,7 @@ static bool sinv_rupee_set(Cpu *c, int32_t target, int32_t *after) {
         // load (as STAMSAVE found for stamina): the game's own s32 setter first, so the save sees the change, then the
         // two buffers as before (the game reads them at once). SAVAGEWIND_COOP_RUPEESAVE=0: memory writes only.
         static int rs_on = -1;
-        if (env_on("SAVAGEWIND_COOP_RUPEESAVE", &rs_on)) gdt_set_s32(c, "CurrentRupee", target);
+        if (sw_on_c(RUPEESAVE, &rs_on)) gdt_set_s32(c, "CurrentRupee", target);
         uint64_t v[2];
         if (sinv_rupee_addrs(v)) {
             ST32(v[0], (uint32_t)target);  // pending
@@ -646,7 +646,7 @@ static bool gdt_set_f32_game(Cpu *c, const char *name, float val) {
 }
 static bool sinv_set_stam_flag(Cpu *c, const char *name, float val) {
     static int on = -1;
-    bool game = env_on("SAVAGEWIND_COOP_STAMSAVE", &on) && gdt_set_f32_game(c, name, val);
+    bool game = sw_on_c(STAMSAVE, &on) && gdt_set_f32_game(c, name, val);
     bool raw = sinv_gdt_set_f32(name, val);  // (also the copies the game reads at once, as before)
     return game || raw;
 }
@@ -674,7 +674,7 @@ static const char *const sinv_pouch_flag[3] = {"WeaponPorchStockNum", "BowPorchS
 static const int32_t sinv_pouch_lo[3] = {8, 5, 4}, sinv_pouch_hi[3] = {20, 14, 20};
 static bool sinv_pouch_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_POUCHSHARE", &on) && shared_prog_on();
+    return sw_on_c(POUCHSHARE, &on) && shared_prog_on();
 }
 static bool sinv_pouch_read(int32_t out[3]) {
     for (int i = 0; i < 3; i++)
@@ -912,12 +912,12 @@ static struct {
 #define SINV_TWIN_TOGETHER_NS 60000000000ull  // (the orb can show in the pouch after the ride out of the shrine)
 static bool sinv_twin_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SINVTWIN");
+    if (on < 0) on = sw_on(SINVTWIN);
     return on;
 }
 static bool sinv_twin_armor(const char *name) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ARMORTWIN");
+    if (on < 0) on = sw_on(ARMORTWIN);
     return on && !strncmp(name, "Armor_", 6);
 }
 static bool sinv_twin_item(const char *name) {
@@ -1135,7 +1135,7 @@ static void sinv_start_inv_snapshot(uint64_t now, bool req_peer) {
 static const char *const sinv_beast_names[4] = {"Water", "Fire", "Wind", "Electric"};
 static bool sinv_loc_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SHARELOC", &on);
+    return sw_on_c(SHARELOC, &on);
 }
 static bool sinv_loc_name(int i, char *out, size_t n) {
     if (i < 0 || i >= SINV_LOC_N) return false;
@@ -1249,12 +1249,12 @@ static const char *const sinv_travel_more[] = {"Open_HatenoLabo", "Open_AncientL
 static const char *const sinv_runeup_base[] = {"IsGet_Obj_RemoteBomb", "IsGet_Obj_StopTimer", "IsGet_Obj_SheikSensor"};
 static bool sinv_runeup_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_RUNEUP", &on);
+    return sw_on_c(RUNEUP, &on);
 }
 static int sinv_travel_n(void) { return sinv_runeup_on() ? SINV_TRAVEL_N : SINV_RUNEUP_FIRST; }
 static bool sinv_travel_on(void) {
     static int on = -1;
-    return shared_prog_on() && env_on("SAVAGEWIND_COOP_FARTRAVEL", &on);
+    return shared_prog_on() && sw_on_c(FARTRAVEL, &on);
 }
 static void sinv_travel_name(int i, char *out, size_t n) {
     if (i < 136) snprintf(out, n, "Open_Dungeon%03d", i);
@@ -1262,7 +1262,7 @@ static void sinv_travel_name(int i, char *out, size_t n) {
 }
 static bool sinv_beasttravel_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_BEASTTRAVEL", &on);
+    return sw_on_c(BEASTTRAVEL, &on);
 }
 static bool sinv_travel_skip(int i) { return i >= SINV_BEAST_FIRST && i < SINV_RUNEUP_FIRST && !sinv_beasttravel_on(); }
 static int sinv_travel_index(const char *f) {
@@ -1527,7 +1527,7 @@ static int sinv_reload;  // 1: a death's load is running, 2: over, restore at th
 static void sinv_reload_watch(void) {
     static int on_c = -1;
     if (!last_local.world_since_ns) {
-        if (revive.pending && sinv_reload != 1 && env_on("SAVAGEWIND_COOP_SINVRELOAD", &on_c)) {
+        if (revive.pending && sinv_reload != 1 && sw_on_c(SINVRELOAD, &on_c)) {
             sinv_reload = 1;
             LOG("[coop] sharedinv: a death's load begins: our pouch comes back to the shared one after it\n");
         }
@@ -1570,7 +1570,7 @@ static bool sinv_reload_restore(Cpu *c) {
     // got since the save are not lost (their shrines stay cleared: RELOADSYNC). SAVAGEWIND_COOP_PROGRELOAD=0: off.
     static int progreload_c = -1;
     if (shared_prog_on() && sinv.prog_was_on && sinv.prev_life && sinv.prev_stam &&
-        env_on("SAVAGEWIND_COOP_PROGRELOAD", &progreload_c)) {
+        sw_on_c(PROGRELOAD, &progreload_c)) {
         int32_t life = 0;
         float stam = 0.0f;
         if (gdt_get_s32("MaxHartValue", &life) && life < sinv.prev_life)
@@ -1623,7 +1623,7 @@ static void quest_take_frame(Cpu *c) {  // (QUESTTAKE, gate.inc)
 // (ORBCATCH, orbcatch.inc) the orbs of the shrines a partner's catch-up marked as done here
 static void sinv_orbcatch_frame(Cpu *c, uint64_t now) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_ORBCATCH", &on_c) || !shared_prog_on() || shared_inv_on()) {
+    if (!sw_on_c(ORBCATCH, &on_c) || !shared_prog_on() || shared_inv_on()) {
         orbcatch_drop();
         return;
     }
@@ -1646,12 +1646,12 @@ static void sharedinv_frame(Cpu *c) {
     coop_net_set_shared_story(g_settings.coop_shared_story);  // (111) host options sent with the names
     coop_net_set_player_damage(g_settings.coop_player_damage);
     {  // (117) the host's "Live world in menus" (SAVAGEWIND_COOP_LIVEWORLD=0/1 overrides the setting)
-        const char *e = getenv("SAVAGEWIND_COOP_LIVEWORLD");
+        const char *e = sw_text(LIVEWORLD);
         coop_net_set_liveworld(e && *e ? atoi(e) != 0 : g_settings.coop_liveworld != 0);
         coop_net_set_lwhits(g_settings.coop_lwhits != 0);
     }
     {  // (118, HOSTSAVE) the host's "Host saves for everyone" (SAVAGEWIND_COOP_HOSTSAVE=0/1 overrides the setting)
-        const char *e = getenv("SAVAGEWIND_COOP_HOSTSAVE");
+        const char *e = sw_text(HOSTSAVE);
         coop_net_set_hostsave(e && *e ? atoi(e) != 0 : g_settings.coop_hostsave != 0);
     }
     sinv_dev_frame(c);
@@ -1789,7 +1789,7 @@ static void sharedinv_frame(Cpu *c) {
                 // drop and the rise are seen on different frames. Orbs lost in the last 60 s count toward the trade.
                 // SAVAGEWIND_COOP_STATUEORBS=0: only a drop on the same frame counts, as before.
                 static int statue_orbs = -1;
-                bool orbs_early = env_on("SAVAGEWIND_COOP_STATUEORBS", &statue_orbs);
+                bool orbs_early = sw_on_c(STATUEORBS, &statue_orbs);
                 if (sinv.orb_drop && now - sinv.orb_drop_ns > 60000000000ull) sinv.orb_drop = 0;
                 if (life != sinv.prev_life || stam != sinv.prev_stam) {
                     int8_t orb_d = 0;

@@ -37,7 +37,7 @@ static const struct ShotKind { const char *name; uint8_t cls, knock; float r; in
 #define SHOT_KINDS ((int)(sizeof shot_kinds / sizeof shot_kinds[0]))
 static const char *const shot_class_names[COOP_SHOT_TYPES] = {"rock", "fire", "ice", "shock", "bomb"};
 static int foe_shots_c = -1;
-static bool foe_shots_on(void) { return env_on("SAVAGEWIND_COOP_FOE_SHOTS", &foe_shots_c); }
+static bool foe_shots_on(void) { return sw_on_c(FOE_SHOTS, &foe_shots_c); }
 static int foe_shot_hits;  // (tests: hits told the other game since start)
 static volatile uint64_t shottrace_until_ns;  // `coop shottrace <s>` (dev)
 static struct FoeShot {
@@ -101,7 +101,7 @@ static struct Enemy *shot_foe(const float p[3]) {
 // shot keeps its near-pass state per avatar (by player id), and a hit on an extra player's avatar goes to that player
 // only (coop_net_send_event_to, protocol 60, as arrows). SAVAGEWIND_COOP_MULTISHOTS=0: the partner's avatar only.
 static int multishots_c = -1;
-static bool multishots_on(void) { return env_on("SAVAGEWIND_COOP_MULTISHOTS", &multishots_c); }
+static bool multishots_on(void) { return sw_on_c(MULTISHOTS, &multishots_c); }
 struct ShotTarget { const struct RemoteAv *ra; float lo[3], hi[3], mid[3]; };
 static int shot_targets(struct ShotTarget *t) {
     int n = 0;
@@ -348,7 +348,7 @@ static void shots_view(Cpu *c) {
         if (!any) continue;  // (nothing of that player's to park or drop)
     }
     coop_net_view(who ? pl : COOP_VIEW_NONE);
-    bool show = who && env_on("SAVAGEWIND_COOP_SHOTVIEW", &shot_view_c) && local_in_world() && player_info_ptr() &&
+    bool show = who && sw_on_c(SHOTVIEW, &shot_view_c) && local_in_world() && player_info_ptr() &&
                 coop_net_get_remote(&rs, &age) && age < 1.0 && (rs.flags & COOP_FLAG_IN_WORLD) &&
                 rs.area == local_area(area, sizeof area) && coop_net_remote_shot_views(sv, &sage) && sage < 0.5;
     coop_net_view(-1);
@@ -366,7 +366,7 @@ static void shots_view(Cpu *c) {
             if (!sp->p.actor) continue;
             if (!local_in_world() || now - sp->used_ns > SHOT_KEEP_NS) { pup_drop(c, &sp->p); sp->shown = false; continue; }
             static int hold = -1;  // (tests: SAVAGEWIND_COOP_SHOTVIEW_HOLD=<s> leaves it that long where it was last shown, for a screenshot)
-            if (hold < 0) hold = getenv("SAVAGEWIND_COOP_SHOTVIEW_HOLD") ? atoi(getenv("SAVAGEWIND_COOP_SHOTVIEW_HOLD")) : 0;
+            if (hold < 0) hold = sw_num(SHOTVIEW_HOLD, 0);
             if (hold > 0 && now - sp->used_ns < (uint64_t)hold * 1000000000ull) continue;
             if (sp->shown) LOG("[coop] shots: their %s is gone (parked)\n", sp->p.name);
             sp->shown = false;

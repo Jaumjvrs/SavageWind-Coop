@@ -19,7 +19,7 @@ static uint32_t wild_serial;  // survives a game reboot so delayed replies canno
 static bool wild_here(CoopState *peer, uint32_t *area, uint64_t *session) {
     char name[96];
     double age;
-    if (!look_on("SAVAGEWIND_COOP_WILDLIFE") || !local_in_world() || !player_info_ptr() || spawn_hold()) return false;
+    if (!sw_on(WILDLIFE) || !local_in_world() || !player_info_ptr() || spawn_hold()) return false;
     bool heard = coop_net_is_host() ? coop_net_get_remote(peer, &age) : coop_net_get_host(peer, &age, session);
     if (!heard || age >= 1 || !(peer->flags & COOP_FLAG_IN_WORLD)) return false;
     *area = local_area(name, sizeof name);
@@ -154,7 +154,7 @@ static void wild_sample(const float me[3], uint64_t now);
 // guest's catch of the other id arrived, or it has no gain to give back. SAVAGEWIND_COOP_CATCHONE=0: as before.
 #define WILD_RACE_NS 3000000000ull
 static int catchone_c = -1;
-static bool catchone_on(void) { return env_on("SAVAGEWIND_COOP_CATCHONE", &catchone_c); }
+static bool catchone_on(void) { return sw_on_c(CATCHONE, &catchone_c); }
 static struct { int count; uint64_t at; } wild_host_gain[32];  // (host) our own pouch gains per species, not yet attributed
 static int wild_host_counts[32];
 static bool wild_host_baseline;
@@ -314,7 +314,7 @@ static void wild_sample(const float me[3], uint64_t now) {
 
 static void wildlife_frame(Cpu *c) {
     uint64_t now = plat_now_ns();
-    if (!look_on("SAVAGEWIND_COOP_WILDLIFE") || now - wild.sampled < 100000000ull) return;
+    if (!sw_on(WILDLIFE) || now - wild.sampled < 100000000ull) return;
     wild.sampled = now;
     CoopState peer;
     uint32_t area;

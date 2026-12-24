@@ -23,7 +23,7 @@ static const char *const eat_face[COOP_EAT_MAX + 1] = {"", "CoopXFaceEatFood", "
 
 static bool eat_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_EAT"), LOG("[coop] eat: eating / drinking from the menu shown on the avatar: %s\n", on ? "on" : "off");
+    if (on < 0) on = sw_on(EAT), LOG("[coop] eat: eating / drinking from the menu shown on the avatar: %s\n", on ? "on" : "off");
     return on;
 }
 

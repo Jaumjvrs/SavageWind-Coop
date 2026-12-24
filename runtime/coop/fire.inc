@@ -32,7 +32,7 @@
 
 static bool fire_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FIRE");
+    if (on < 0) on = sw_on(FIRE);
     return on;
 }
 static bool fire_name(const char *n) {
@@ -44,7 +44,7 @@ static bool fire_name(const char *n) {
     // the torch stands). Off switch SAVAGEWIND_COOP_FIRELANTERN=0.
     if (strstr(n, "AncientCandlePole")) {
         static int lantern = -1;
-        if (lantern < 0) lantern = look_on("SAVAGEWIND_COOP_FIRELANTERN");
+        if (lantern < 0) lantern = sw_on(FIRELANTERN);
         return lantern;
     }
     return (!strncmp(n, "FidObj_", 7) || !strncmp(n, "FldObj_", 7) || !strncmp(n, "TwnObj_", 7)) && strstr(n, "Torch");
@@ -253,7 +253,7 @@ enum { FLAME_OUT, FLAME_RED, FLAME_BLUE };
 static struct { uint64_t h, actor, retry_ns; uint32_t id; int kind, want; uint8_t tries; bool playing; unsigned said; } fire_torch;
 static bool fire_torch_on(void) {
     static int on = -1;
-    if (on < 0) on = fire_on() && look_on("SAVAGEWIND_COOP_FIRETORCH");
+    if (on < 0) on = fire_on() && sw_on(FIRETORCH);
     return on;
 }
 static int fire_held_kind(uint64_t chm) {
@@ -325,7 +325,7 @@ static void fire_torch_stop(Cpu *c) {
 }
 static void fire_torch_contact(Cpu *c, const struct Pup *p, const CoopGear *g, int kind) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TORCHLIGHT");
+    if (on < 0) on = sw_on(TORCHLIGHT);
     if (!on) return;
     const struct Held *w = &held[COOP_GEAR_WEAPON];
     if (!held_alive(w) || !hand_bone(w->bone)) return;
@@ -342,7 +342,7 @@ static void fire_torch_contact(Cpu *c, const struct Pup *p, const CoopGear *g, i
 }
 static void fire_torch_frame(Cpu *c, const CoopState *rs, bool fresh, bool placed) {
     static int colour = -1;
-    if (colour < 0) colour = look_on("SAVAGEWIND_COOP_FLAMEKIND");
+    if (colour < 0) colour = sw_on(FLAMEKIND);
     struct Pup *p = &gear_pup[COOP_GEAR_WEAPON];
     if (!fire_torch_on() || !local_in_world() || !fresh || !placed || !(look_sent.flags & COOP_FLAG_IN_WORLD) ||
         !(rs->flags & COOP_FLAG_IN_WORLD) || !(rs->flags & COOP_FLAG_BURNING) || rs->area != look_sent.area ||

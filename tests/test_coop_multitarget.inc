@@ -101,7 +101,7 @@ static int multitarget_main(void) {
     assert(nc==10);
     // off switch: far, but all relayed
     c.pos[0]=900; ALIVE3(); states_from(gc,2,300);
-    _putenv("SAVAGEWIND_COOP_RELAYRATE=0"); relayrate_c = -1;
+    _putenv("SAVAGEWIND_COOP_RELAYRATE=0"); relayrate_c = sw_on(RELAYRATE);
     for (int i=0;i<10;i++) { b.seq++; sendto(gb,(char *)&b,sizeof b,0,(struct sockaddr *)&target,sizeof target); Sleep(5); }
     nc = states_from(gc,2,400);
     assert(nc==10);

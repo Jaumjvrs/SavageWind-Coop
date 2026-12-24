@@ -21,7 +21,7 @@
 
 static bool critters_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_CRITTERS");
+    if (on < 0) on = sw_on(CRITTERS);
     return on;
 }
 static bool critter_name(const char *n) {

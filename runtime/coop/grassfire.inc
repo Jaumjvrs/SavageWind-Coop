@@ -37,7 +37,7 @@
 
 static bool grassfire_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_GRASSFIRE");
+    if (on < 0) on = sw_on(GRASSFIRE);
     return on;
 }
 // Cells we know burned (ours and theirs): a hash set of absolute cells with the time first seen burning (expired
@@ -98,7 +98,7 @@ static bool gf_field_ok(Cpu *c, uint64_t m) {
 }
 // Create + heat the 3 x 3 cells around pos with the game's own calls. Returns how many burn now (-1: outside the grid).
 static int gf_light(Cpu *c, uint64_t m, const float pos[3], uint64_t now, bool remember) {
-    if (!gf_buf) gf_buf = (uint64_t)(uintptr_t)hle_alloc(0x10);
+    boot_mem(&gf_buf, 0x10);
     if (!gf_buf) return -1;
     int32_t cx = gf_cell_of(pos[0]), cz = gf_cell_of(pos[2]);
     int32_t ox = (int32_t)LD32(m + 0x22c40), oz = (int32_t)LD32(m + 0x22c44);

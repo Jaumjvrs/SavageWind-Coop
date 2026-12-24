@@ -29,6 +29,7 @@
 #include <atomic>
 
 #include "i18n.h"
+#include "../coop_switch.h"
 #include "launch_flags_ui.h"
 #include "file_size_cache.h"
 #include "imgui.h"
@@ -1795,7 +1796,7 @@ void menu_tabs_focus(bool first_tab);
 // Programs\SWMM for the user; Program Files\SWMM), or SAVAGEWIND_SWMM (test). Not found: Home offers its download page.
 #define SWMM_RELEASES_URL "https://github.com/Revivedx/SWMMPlus/releases"
 static bool swmmplus_ui_on(void) {
-    const char *e = getenv("SAVAGEWIND_COOP_SWMMPLUS_UI");
+    const char *e = sw_text(SWMMPLUS_UI);
     return !(e && e[0] == '0' && e[1] == '\0');
 }
 static std::string swmm_find(bool now_ = false) {
@@ -1991,7 +1992,7 @@ static SwmmMods swmm_mods_read(const std::string &exe) {
     SwmmMods m;
     std::string yml;
     if (swmmplus_ui_on()) {
-        const char *env_yml = getenv("SAVAGEWIND_COOP_SWMM_YML");
+        const char *env_yml = sw_text(SWMM_YML);
         yml = (env_yml && *env_yml) ? std::string(env_yml) : swmm_settings_path(exe);
     } else if (!exe.empty()) {
         yml = swmm_settings_path(exe);

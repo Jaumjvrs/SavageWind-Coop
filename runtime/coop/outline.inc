@@ -53,7 +53,7 @@ int rt_outline_active(void) { return outline_pub.n > 0; }
 
 static bool outline_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_OUTLINE", &c);
+    return sw_on_c(OUTLINE, &c);
 }
 
 // the segments (joint to joint) and their radii, in metres; "Head+" is a sphere above the Head joint
@@ -171,7 +171,7 @@ static void outline_frame(Cpu *c) {
             LOG("[outline] player %d: %d of %d capsules\n", ra->pid, got, OUTLINE_CAPS_PER_PLAYER);
         }
     }
-    if (outline_owncover < 0) outline_owncover = getenv("SAVAGEWIND_COOP_OUTLINE_OWNCOVER") && atoi(getenv("SAVAGEWIND_COOP_OUTLINE_OWNCOVER")) != 0;
+    if (outline_owncover < 0) outline_owncover = sw_num(OUTLINE_OWNCOVER, 0) != 0;
     if (nplayers && !outline_owncover && n + OUTLINE_CAPS_PER_PLAYER <= OUTLINE_MAXCAPS) {
         uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0;
         uint64_t pa = in_guest(pinfo) ? LD64(pinfo + 0x60) : 0;

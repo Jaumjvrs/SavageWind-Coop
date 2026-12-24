@@ -59,7 +59,7 @@ static struct {
 
 static bool downed_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_DOWNED") && !strcmp(getenv("SAVAGEWIND_COOP_DOWNED"), "0"));
+    if (on < 0) on = sw_on(DOWNED);
     return on;
 }
 // (2026-11-28: play-test 11-28 showed real combat deaths arrive in AS DamageS/DamageM/DamageL when Demo006_0 starts
@@ -67,7 +67,7 @@ static bool downed_on(void) {
 // (drowning, lava/magma, abyss/bottomless, Master Sword) skip the revive window. SAVAGEWIND_COOP_REVIVE_COMBAT=0: old check.
 static bool revive_combat_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_REVIVE_COMBAT");
+    if (on < 0) on = sw_on(REVIVE_COMBAT);
     return on;
 }
 // (2026-11-30, DOWNED_ANIM) Clean grounded collapse (Dead + FaceDead without 350 ms Fall/Damage hang, re-asserted if
@@ -75,7 +75,7 @@ static bool revive_combat_on(void) {
 // SAVAGEWIND_COOP_DOWNED_ANIM=0: off (old 350 ms Dead fallback + instant Wait pop on revive).
 static bool downed_anim_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_DOWNED_ANIM", &on);
+    return sw_on_c(DOWNED_ANIM, &on);
 }
 static bool dn_unrevivable_as(const char *as) {
     if (!revive_combat_on()) return !starts(as, "Dead");
@@ -177,7 +177,7 @@ static void dn_send(uint8_t what, uint8_t target, uint8_t seconds) {
 // frame 0 is Link lying flat face-down; the frame is held at 0 until the revive releases it. SAVAGEWIND_COOP_DOWNED_GROUND=0.
 static bool downed_ground_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_DOWNED_GROUND", &on);
+    return sw_on_c(DOWNED_GROUND, &on);
 }
 static bool dn_ragdoll_as(const char *as) { return !strcmp(as, "DeadRagdoll") || starts(as, "SlippingDown"); }
 static void dn_hold_lying(Cpu *c, uint64_t actor) {
@@ -192,7 +192,7 @@ static void dn_hold_lying(Cpu *c, uint64_t actor) {
 // still fall onto the ground. SAVAGEWIND_COOP_DOWNED_STOP=0: off.
 static bool downed_stop_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_DOWNED_STOP", &on);
+    return sw_on_c(DOWNED_STOP, &on);
 }
 static uint64_t dn_player_rb(uint64_t pa) {
     uint64_t p = in_guest(pa) ? LD64(pa + 0x578) : 0;

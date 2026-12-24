@@ -168,7 +168,7 @@ static pid_t sp_proc;
 
 static bool sp_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_STEAMPROC") && !strcmp(getenv("SAVAGEWIND_COOP_STEAMPROC"), "0"));
+    if (on < 0) on = sw_on(STEAMPROC);
     return on;
 }
 static bool sp_alive(void) {

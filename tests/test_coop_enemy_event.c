@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +21,9 @@
 #include <time.h>
 
 #include "coop_net.h"
+#include "coop_switch.h"
+#define COOP_COMMON_MATH_ONLY
+#include "coop/coop_common.h"
 
 #define LOG(...) (0 ? printf(__VA_ARGS__) : 0)
 #define PROC_ID 0x60
@@ -72,11 +76,6 @@ static void STF32(uint64_t a, float v) { assert(in_guest(a)); memcpy((void *)(ui
 static uint64_t fake_now_ns = 100000000000ull;
 static uint64_t plat_now_ns(void) { return fake_now_ns; }
 
-static bool env_on(const char *name, int *cache);
-static bool look_on(const char *name) {
-    (void)name;
-    return true;
-}
 static struct { int coop_enemyhp; } g_settings;
 
 // Synthetic peer & actor state
@@ -226,6 +225,10 @@ bool coop_net_enemy_pos_of(int pid, uint32_t hash, float pos[3], float rot[4], d
     return coop_net_remote_enemy_pos(hash, pos, rot, age, NULL, 0);
 }
 
+#ifndef RT_ON_RESET
+#define RT_ON_RESET(fn) __attribute__((unused)) static void fn(void)
+#endif
+#include "coop/bootmem.inc"
 #include "coop/enemies.inc"
 
 static uint64_t make_actor(const char *name, float x, float y, float z, int32_t life, bool with_body) {

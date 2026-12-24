@@ -15,7 +15,7 @@
 #define EVCALM_PARK_M 60.0f
 #endif
 static int democalm_c = -1;
-static bool democalm_on(void) { return env_on("SAVAGEWIND_COOP_DEMOCALM", &democalm_c); }
+static bool democalm_on(void) { return sw_on_c(DEMOCALM, &democalm_c); }
 static struct {
     bool held, scene;           // (this frame) an event holds our Link / it is a shared cutscene
     char flow[48], entry[48];  // the cutscene's names (log)
@@ -92,7 +92,7 @@ static bool evcalm_hide(const float pos[3]) {
 // (bit i = job i); SAVAGEWIND_COOP_EVANIM_BITS=<mask> / `coop evanim bits` override (tests).
 #define EVANIM_MAX (COOP_MAX_PLAYERS * 20)
 static int evanim_c = -1;
-static bool evanim_on(void) { return env_on("SAVAGEWIND_COOP_EVANIM", &evanim_c); }
+static bool evanim_on(void) { return sw_on_c(EVANIM, &evanim_c); }
 static uint32_t evanim_bits = 0x16;
 static volatile uint64_t evanim_set[EVANIM_MAX];
 static volatile int evanim_n;
@@ -149,7 +149,7 @@ static void evanim_frame(void) {
     static bool init;
     if (!init) {
         init = true;
-        const char *b = getenv("SAVAGEWIND_COOP_EVANIM_BITS");
+        const char *b = sw_text(EVANIM_BITS);
         if (b && *b) evanim_bits = (uint32_t)strtoul(b, NULL, 0);
     }
     uint64_t list[EVANIM_MAX];
@@ -200,7 +200,7 @@ static void jumpwake_frame(Cpu *c) {  // Game thread, once a frame: every partne
     // (a model left behind for 10 frames: said once each time, also with the switch off; local/test_jumpwake.sh counts them)
     static int behind;
     float worst = 0;
-    if (env_on("SAVAGEWIND_COOP_JUMPWAKE", &jumpwake_c))
+    if (sw_on_c(JUMPWAKE, &jumpwake_c))
         for (int k = 0; k < n; k++) {
             if (!(model_off2(list[k]) > JUMPWAKE_M * JUMPWAKE_M)) continue;
             Cpu keep = *c;

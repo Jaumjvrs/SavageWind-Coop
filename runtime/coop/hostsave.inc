@@ -114,7 +114,7 @@ static struct {
 } hsv = {.ksm_slot = -1, .stamp_slot = -1};
 
 static bool hostsave_on(void) {  // the host's choice as this game uses it (ours when hosting)
-    const char *e = getenv("SAVAGEWIND_COOP_HOSTSAVE");
+    const char *e = sw_text(HOSTSAVE);
     if (e && *e && atoi(e) == 0) return false;
     return coop_net_hostsave() == 1;
 }
@@ -189,7 +189,7 @@ static void hostsave_ev(const uint8_t *data, int len, int origin) {
     if (len != (int)sizeof e) return;
     memcpy(&e, data, sizeof e);
     if (!coop_hostsave_ok(&e)) { LOG("[coop] hostsave: a bad event dropped\n"); return; }
-    const char *env = getenv("SAVAGEWIND_COOP_HOSTSAVE");
+    const char *env = sw_text(HOSTSAVE);
     if (coop_net_is_host() || origin != 0 || (env && *env && atoi(env) == 0)) {
         LOG("[coop] hostsave: %s (id %u) from player %d ignored here\n", hs_kind_name(e.kind), e.id, origin);
         return;
@@ -337,7 +337,7 @@ static void hs_guest_frame(Cpu *c, uint64_t gsm, uint64_t ksm, uint64_t now) {
         }
     }
     static int block_c = -1;  // (HSLOADBLOCK, liveworld.inc) SAVAGEWIND_COOP_HSLOADBLOCK=0: A works on that screen
-    __atomic_store_n(&hs_block_confirm, hsv.backing && env_on("SAVAGEWIND_COOP_HSLOADBLOCK", &block_c), __ATOMIC_RELEASE);
+    __atomic_store_n(&hs_block_confirm, hsv.backing && sw_on_c(HSLOADBLOCK, &block_c), __ATOMIC_RELEASE);
     if (hsv.backing && !menu) {
         hsv.backing = false;
         __atomic_store_n(&hs_block_confirm, 0, __ATOMIC_RELEASE);
@@ -354,7 +354,7 @@ extern void kernel_dump_threads_try(void);  // runtime/kernel.c
 static bool coop_save_busy(void) {
     static int on_c = -1;
     static uint64_t since_ns;
-    if (!env_on("SAVAGEWIND_COOP_SAVEGUARD", &on_c)) return false;
+    if (!sw_on_c(SAVEGUARD, &on_c)) return false;
     uint64_t gsm = LD64(SV_GSM_PTR), ksm = LD64(SV_KSM_PTR);
     bool busy = (in_guest(gsm) && LD32(gsm + HS_GSM_STATE) != 0) ||
                 (in_guest(ksm) && LD32(ksm + HS_KSM_BUSY) != 0);
@@ -411,7 +411,7 @@ static void hs_stuck_watch(Cpu *c, uint64_t gsm, uint64_t ksm, uint32_t st, uint
     // autosaves/manual saves are silently blocked and Game Over reloads freeze permanently. SAVAGEWIND_COOP_SAVEREC=0: off.
     uint64_t rec_gdt = LD64(A_GDT_MGR);
     uint32_t rec_c18 = in_guest(rec_gdt) ? LD32(rec_gdt + 0xc18) : 0;
-    if (said && env_on("SAVAGEWIND_COOP_SAVEREC", &rec_c) && kb == 0 && scene == 0 && hs_is_save_state(st, rec_c18) &&
+    if (said && sw_on_c(SAVEREC, &rec_c) && kb == 0 && scene == 0 && hs_is_save_state(st, rec_c18) &&
         now - last_change_ns >= 25000000000ull) {
         uint64_t gdt = rec_gdt;
         uint32_t gdt_c18 = rec_c18;
@@ -483,7 +483,7 @@ static void hostsave_frame(Cpu *c) {
         else if (host && hostsave_on()) {
             static int hsdeath_c = -1;
             bool death = revive.pending && now - revive.died_ns < 180000000000ull && coop_net_players(5.0) &&
-                         env_on("SAVAGEWIND_COOP_HSDEATH", &hsdeath_c);
+                         sw_on_c(HSDEATH, &hsdeath_c);
             if (death) LOG("[coop] hostsave: the host's Game Over reload after a death: not sent (the host only)\n");
             else hs_send(COOP_HOSTSAVE_LOAD, id);
         }

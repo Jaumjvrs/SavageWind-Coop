@@ -37,14 +37,14 @@ static struct {
 } beastwp = {.dev_bit = -1};
 static bool beastwp_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_BEASTWP", &c);
+    return sw_on_c(BEASTWP, &c);
 }
 // The object of an AI variable of this actor (its mask is at +8); 0 when it has none.
 static uint64_t beastwp_var(Cpu *c, uint64_t actor, const char *name) {
     static uint64_t mem;
     uint64_t bb = LD64(actor + ACTOR_BLACKBOARD);
     if (!in_guest(bb)) return 0;
-    if (!mem) mem = (uint64_t)(uintptr_t)hle_alloc(0x80);
+    boot_mem(&mem, 0x80);
     if (!mem) return 0;
     snprintf((char *)(uintptr_t)(mem + 0x40), 0x40, "%s", name);
     ST64(mem, LD64(A_SAFESTRING_VT_SLOT) + 0x10);

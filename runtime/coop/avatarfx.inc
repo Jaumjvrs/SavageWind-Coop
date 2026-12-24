@@ -66,7 +66,7 @@ static bool fx_map(uint64_t actor, struct FxMap *m, const char *who) { return xl
 // Sender (from astree_build): our player's property values into the tree.
 static void fx_fill(uint64_t pa, CoopAsTree *t) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FXPROPS");
+    if (on < 0) on = sw_on(FXPROPS);
     if (!on || !fx_map(pa, &fx_player_map, "player")) return;
     uint64_t vals = LD64(fx_player_map.ui + 0x70);
     for (int i = 0; i < COOP_FX_PROPS; i++) {
@@ -91,7 +91,7 @@ static void xl_write(const struct FxMap *m, const CoopAsTree *t);
 // astree_npc_hook).
 static void fx_write(uint64_t actor, const CoopAsTree *t) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FXPROPS");
+    if (on < 0) on = sw_on(FXPROPS);
     if (!on || !(t->flags & COOP_ASTREE_FX) || !fx_map(actor, &fx_avatar_map, "avatar effect")) return;
     xl_write(&fx_avatar_map, t);
 }
@@ -168,7 +168,7 @@ static uint64_t elink_live_effect(uint64_t handle) {
 // SAVAGEWIND_COOP_CHARGEFX=0: off.
 static bool charge_fx_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_CHARGEFX");
+    if (on < 0) on = sw_on(CHARGEFX);
     return on;
 }
 
@@ -251,7 +251,7 @@ static unsigned rip_fires, rip_trace;
 static uint64_t rip_water_set;  // (the avatar we marked as in the water)
 static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_RIPPLE") ? (getenv("SAVAGEWIND_COOP_RIPPLE") && !strcmp(getenv("SAVAGEWIND_COOP_RIPPLE"), "2") ? 2 : 1) : 0;
+    if (on < 0) on = sw_on(RIPPLE) ? (sw_text(RIPPLE) && !strcmp(sw_text(RIPPLE), "2") ? 2 : 1) : 0;
     if (rip.actor != a) rip.on = false, rip.actor = a;  // (a new avatar: the old effect went with the old actor)
     // (WADE, 2026-12-15, GitHub #31 Buzzina: walking in a lake shows no water effects on the partner) Measured
     // (local/probe_wade.sh): a Link wading 0.49 m deep sends 深さ(Rea) 0.49, but the avatar's own contact code writes 0
@@ -260,7 +260,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // picked by depth) never ran. While the partner wades: everything below as for swimming, at the sent depth, the
     // ring at the water surface. SAVAGEWIND_COOP_WADE=0: off.
     static int wade_on = -1;
-    if (wade_on < 0) wade_on = look_on("SAVAGEWIND_COOP_WADE");
+    if (wade_on < 0) wade_on = sw_on(WADE);
     float wade_d = 0;
     if (!swim && wade_on && a && fx_user(a) && astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> 12 & 1)) {
         memcpy(&wade_d, &astree.rx.fx[12], 4);
@@ -294,7 +294,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // as in the water at the sender's depth while it swims. SAVAGEWIND_COOP_RIPPLE_WATER=0: off.)
     {
         static int wat = -1;
-        if (wat < 0) wat = look_on("SAVAGEWIND_COOP_RIPPLE_WATER");
+        if (wat < 0) wat = sw_on(RIPPLE_WATER);
         float d;
         memcpy(&d, &astree.rx.fx[12], 4);
         if (wade_d > 0) d = wade_d;
@@ -414,7 +414,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     {
         static int every = -1;
         if (every < 0) {
-            const char *e = getenv("SAVAGEWIND_COOP_RIPPLE_REFIRE");
+            const char *e = sw_text(RIPPLE_REFIRE);
             every = e ? atoi(e) : 0;  // (attempt 9: default off; +0x10 is no age, it re-fired every frame)
             if (every < 0 || every > 100000) every = 0;
         }
@@ -453,7 +453,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // the avatar gets the same (SAVAGEWIND_COOP_RIPPLE_DY=<m> forces one). Once, both handles are dumped side by side.
     static float dy = 0;
     static int dy_src = -1;  // -1 none, 0 env, 1 measured
-    if (dy_src < 0 && getenv("SAVAGEWIND_COOP_RIPPLE_DY")) dy = (float)atof(getenv("SAVAGEWIND_COOP_RIPPLE_DY")), dy_src = 0;
+    if (dy_src < 0 && sw_text(RIPPLE_DY)) dy = (float)atof(sw_text(RIPPLE_DY)), dy_src = 0;
     {
         uint64_t pinfo = player_info_ptr(), pl = pinfo ? LD64(pinfo + 0x60) : 0;
         uint64_t ph = in_guest(pl) ? LD64(pl + 0x2340) : 0;
@@ -478,7 +478,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // attachment (from the asset) by default. SAVAGEWIND_COOP_RIPPLE_MTX=1: move it like the player code does.)
     static int mtx_on = -1;
     // (attempt 7 result: without our writes the handle kept scale 0 and no matrix: the writes stay, default on.)
-    if (mtx_on < 0) mtx_on = !(getenv("SAVAGEWIND_COOP_RIPPLE_MTX") && getenv("SAVAGEWIND_COOP_RIPPLE_MTX")[0] == '0');
+    if (mtx_on < 0) mtx_on = sw_on(RIPPLE_MTX);
     {
         static int deep;  // (once: the objects behind the two handles, side by side, for the next look)
         uint64_t pinfo = player_info_ptr(), pl = pinfo ? LD64(pinfo + 0x60) : 0;
@@ -513,7 +513,7 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // clears +0x180; for the player the game's per-frame update calls it, for the NPC-class avatar nothing does. Call
     // it ourselves after the writes, only once it is found in the handle's own vtable. SAVAGEWIND_COOP_RIPPLE_APPLY=0 off.)
     static int apply_on = -1, slot = -2;
-    if (apply_on < 0) apply_on = look_on("SAVAGEWIND_COOP_RIPPLE_APPLY");
+    if (apply_on < 0) apply_on = sw_on(RIPPLE_APPLY);
     if (!apply_on) return;
     // (attempt 9 never matched and 9b crashed ("no function at 700f3b104"): the address had a digit missing; the
     // runtime one is 0x7000f3b104, found at vtable 7001d0b380 +0x30. Call only when the handle's vtable holds it.)
@@ -709,7 +709,7 @@ static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weap
     // 12 frames fires unbound as before. SAVAGEWIND_COOP_TRAILBIND=0: charged attacks only (as before).
     static int trailbind_c = -1;
     static unsigned waited;
-    bool bind = i == WFX_BLUR && (charged || env_on("SAVAGEWIND_COOP_TRAILBIND", &trailbind_c));
+    bool bind = i == WFX_BLUR && (charged || sw_on_c(TRAILBIND, &trailbind_c));
     uint64_t data = bind ? weapon_fx_trail_data(avatar.actor) : 0;
     float frames = data ? weapon_fx_trail_frames(data) : 0;
     if (data && !frames) {
@@ -742,12 +742,12 @@ static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weap
 
 static bool spearwin_fade(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_FXFADE", &c);
+    return sw_on_c(FXFADE, &c);
 }
 
 static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_WEAPONFX");
+    if (on < 0) on = sw_on(WEAPONFX);
     if (!on) return;
     struct Pup *p = &gear_pup[COOP_GEAR_WEAPON];
     uint64_t w = p->actor && pup_alive(p) ? p->actor : 0;
@@ -773,7 +773,7 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     // and fades it when it closes. Now every thrust follows that window, as charged ones did.) SAVAGEWIND_COOP_SPEARWIN=0:
     // as before. (FXFADE) A trail or thrust whose AS ends now fades as the game's does instead of being cut off.
     static int spearwin_c = -1;
-    bool spearwin = env_on("SAVAGEWIND_COOP_SPEARWIN", &spearwin_c);
+    bool spearwin = sw_on_c(SPEARWIN, &spearwin_c);
     bool active[2] = {!charged || lsword_finish || weapon_fx_hold(c, 48),
                       spear && ((!charged && !spearwin) || weapon_fx_hold(c, 3))};
     for (unsigned i = 0; i < 2; i++) {
@@ -810,7 +810,7 @@ static uint64_t fx_place_live(Cpu *c, uint64_t a, uint64_t h, float up) {  // (u
 }
 static void wadesplash_frame(Cpu *c, uint64_t a, bool swim) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_WADESPLASH", &on_c) || !a || !fx_user(a)) return;
+    if (!sw_on_c(WADESPLASH, &on_c) || !a || !fx_user(a)) return;
     const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
     if (!astree.active || !(astree.rx.flags & COOP_ASTREE_FX) || !(astree.rx.fx_mask >> VS & 1)) return;
     float v;
@@ -839,7 +839,7 @@ static void wadesplash_frame(Cpu *c, uint64_t a, bool swim) {
     static uint64_t hs[4];
     static unsigned hi;
     uint64_t h = hs[hi++ & 3];
-    if (!h) h = hs[(hi - 1) & 3] = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!h) h = boot_mem(&hs[(hi - 1) & 3], 0x20);
     if (!h) return;
     memset((void *)(uintptr_t)h, 0, 0x20);
     // (the user's play test 2026-12-17 15:55, video: our own Link landing back in the water makes a second splash with a
@@ -871,7 +871,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     if (waterobj_dev) waterobj_dev = 0, waterobj_scan();
     // (coop-multi: static struct { uint64_t actor; bool swim; unsigned splashes; } s; -> per avatar, avl)
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_SPLASH");
+    if (on < 0) on = sw_on(SPLASH);
     uint64_t a = avatar.actor;
     if (fx_dev.pending) {
         fx_dev.pending = 0;
@@ -903,7 +903,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     // fall speed of the last 0.5 s before the swim is written there for a few frames around the splash: medium/big
     // 6/6. SAVAGEWIND_COOP_SPLASHVS=0: off (the current value, as before).
     static int vs_on = -1;
-    if (vs_on < 0) vs_on = look_on("SAVAGEWIND_COOP_SPLASHVS");
+    if (vs_on < 0) vs_on = sw_on(SPLASHVS);
     const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
     uint64_t now_ms = plat_now_ns() / 1000000ull;
     if (astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> VS & 1) && !swim) {
@@ -928,7 +928,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
         static uint64_t sh[4];
         static unsigned shi;
         uint64_t h = sh[shi++ & 3];
-        if (!h) h = sh[(shi - 1) & 3] = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        if (!h) h = boot_mem(&sh[(shi - 1) & 3], 0x20);
         if (h) memset((void *)(uintptr_t)h, 0, 0x20);
         bool ok = xl_event_h(c, a, "ReactionWater_In", XL_EV_ELINK, h);
         uint64_t live = elink_live_effect(h);
@@ -940,7 +940,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
         // the handle's own method (0x7000f3b104, as ripple_frame). The figure's y stands for the surface (plus the
         // ripple height offset when it was measured). SAVAGEWIND_COOP_SPLASHPOS=0: off (as before).
         static int pos_on = -1;
-        if (pos_on < 0) pos_on = look_on("SAVAGEWIND_COOP_SPLASHPOS");
+        if (pos_on < 0) pos_on = sw_on(SPLASHPOS);
         bool placed = false;
         if (pos_on && live) {
             const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);

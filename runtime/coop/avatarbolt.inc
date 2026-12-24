@@ -18,7 +18,7 @@
 // (our Link, near our Link, near an avatar, other); every 2 s the new listed objects near an avatar with the actor
 // that points at them; every 10 s the avatar's puppets and their element pointers.
 static int avatarbolt_on_c = -1;
-static bool avatarbolt_on(void) { return env_on("SAVAGEWIND_COOP_AVATARBOLT", &avatarbolt_on_c); }
+static bool avatarbolt_on(void) { return sw_on_c(AVATARBOLT, &avatarbolt_on_c); }
 
 #define AB_OWN_M 3.0f                 // a struck target this near our Link is our Link's (it carries the gear ~1 m off)
 #define AB_GAP_NS 1500000000ull       // one share per strike (flags 0x08 may be seen in two checks)
@@ -152,7 +152,7 @@ static void ab_owner_scan(Cpu *c, uint64_t a, const char *name, void *ctx) {
 }
 static void ab_watch(Cpu *c) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_BOLTWATCH") && atoi(getenv("SAVAGEWIND_COOP_BOLTWATCH")) > 0;
+    if (on < 0) on = sw_num(BOLTWATCH, 0) > 0;
     if (!on || !local_in_world()) return;
     ab_n = 0, ab_av_n = 0;
     if (avatar_alive()) AB_ADD_CTX(avatar, gear_pup, armor_pup, held_pup, glidefx_pup, step_pup, body_pup, hbody_pup);

@@ -75,6 +75,11 @@ uint64_t plat_now_ns(void) { return (uint64_t)GetTickCount64() * 1000000ull; }
 // (coop-steam) the Steam transport is linked in but stays off here (no SAVAGEWIND_COOP_STEAM, no "steam:" peer);
 // the two-instance test_steam.sh runs it against tests/steam_mock.c
 #include "coop_steam.c"
+// The tests look into coop_net.c's own variables while its thread runs; the thread checker (CI, -fsanitize=thread) is for
+// the game's code, so it leaves the test functions themselves out. What they call is still checked.
+#ifdef __clang__
+#pragma clang attribute push(__attribute__((no_sanitize("thread"))), apply_to = function)
+#endif
 static uint64_t test_steam_closed_id;
 static int test_steam_close_calls;
 static bool test_steam_close_stub(void *self, const SteamNetIdentity *who) {
@@ -422,8 +427,10 @@ static int sim_main(void) {
     return 0;
 }
 // `test_coop_net events`: reliable events (in order, once, resent until acknowledged) and run-time enemy names.
+// (limited by time, not by packets: the game's other packets pile up in the socket while the test sleeps, more of them on a
+// slow machine; 40 packets were not enough on GitHub under the thread checker, 2026-12-24)
 static bool recv_events(SOCKET s, CoopEventPacket *out, int min_count) {
-    for (int tries = 0; tries < 40; tries++) {
+    for (uint64_t end = plat_now_ns() + 3000000000ull; plat_now_ns() < end;) {
         unsigned char wire[MAX_DATAGRAM + COOP_TAG + 1];
         DWORD tmo = 200; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,(char *)&tmo,sizeof tmo);
         int n = recv(s,(char *)wire,sizeof wire,0);
@@ -1597,11 +1604,57 @@ static int rejoin_main(void) {
     return 0;
 }
 
+// (STARTSTOP) The game thread and the window thread both start and stop the network (co-op menu, split screen). A start
+// that comes while another thread is still stopping must end with a room that works: on, its own socket, a running thread.
+static void ss_sleep_ms(int ms) { struct timespec ts = {0, ms * 1000000L}; nanosleep(&ts, NULL); }
+static volatile bool ss_done;
+static volatile int ss_round;
+static void *ss_stopper(void *arg) {
+    (void)arg;
+    coop_net_stop();
+    return NULL;
+}
+static void *ss_watchdog(void *arg) {
+    int seen = -1, same = 0;
+    (void)arg;
+    while (!ss_done) {
+        ss_sleep_ms(100);
+        same = ss_round == seen ? same + 1 : 0, seen = ss_round;
+        if (same > 50) { printf("FAIL startstop: round %d hangs\n", ss_round); fflush(stdout); _exit(1); }
+    }
+    return NULL;
+}
+static int startstop_main(void) {
+    pthread_t w, t;
+    CoopNetConfig c = {.mode = COOP_MODE_HOST, .loopback = true};
+    int bad = 0;
+    pthread_create(&w, NULL, ss_watchdog, NULL);
+    for (ss_round = 0; ss_round < 100; ss_round++) {
+        if (!coop_net_on() && !coop_net_start(&c)) { printf("FAIL startstop: no first start: %s\n", coop_net_error()); return 1; }
+        pthread_create(&t, NULL, ss_stopper, NULL);
+        while (!coop_net_start(&c)) {}  // ("already started" until the stop is under way)
+        pthread_join(t, NULL);
+        struct sockaddr_in a;
+        socklen_t n = sizeof a;
+        char peer_s[64], code[64];
+        bool ok = coop_net_on() && sock != COOP_BAD_SOCKET && !getsockname(sock, (struct sockaddr *)&a, &n) &&
+                  ntohs(a.sin_port) == coop_net_local_join_port() && coop_net_split_peer(peer_s, sizeof peer_s, code, sizeof code);
+        if (!ok) bad++;
+        coop_net_stop();
+        if (coop_net_on() || sock != COOP_BAD_SOCKET) { printf("FAIL startstop: round %d: not off after a stop\n", ss_round); return 1; }
+    }
+    ss_done = true;
+    pthread_join(w, NULL);
+    printf("%s startstop: %d of %d starts during a stop had no working room\n", bad ? "FAIL" : "PASS", bad, ss_round);
+    return bad != 0;
+}
+
 int main(int argc, char **argv) {
     _putenv("SAVAGEWIND_COOP_BIND=127.0.0.1");
     // (the fake guests never send a full-size packet: after 2.5 s MTUCHUNK would split what they get, which they cannot join)
     if (argc > 1 && !strncmp(argv[1], "multi", 5)) _putenv("SAVAGEWIND_COOP_MTU=0");
     if (argc > 1 && !strcmp(argv[1], "rejoin")) return rejoin_main();
+    if (argc > 1 && !strcmp(argv[1], "startstop")) return startstop_main();
     if (argc > 1 && !strcmp(argv[1], "upnp")) return upnp_main();
     if (argc > 1 && !strcmp(argv[1], "names")) return names_main();
     if (argc > 1 && !strcmp(argv[1], "multi-dish")) return multidish_main();
@@ -2271,3 +2324,6 @@ int main(int argc, char **argv) {
     closesocket(other); closesocket(sender);
     return 0;
 }
+#ifdef __clang__
+#pragma clang attribute pop
+#endif

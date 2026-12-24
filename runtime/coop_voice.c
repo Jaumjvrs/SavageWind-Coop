@@ -3,6 +3,7 @@
 // - When off (or in split-screen guest processes), no capture or playback device is opened and no packets are sent.
 // - 48 kHz mono, 20 ms frames (960 samples), 24 kbps VOIP with in-band FEC and PLC on missing frames.
 #include "coop_voice.h"
+#include "coop_switch.h"
 #include "coop_net.h"
 #include "rt.h"
 #include "settings.h"
@@ -87,7 +88,7 @@ static struct {
 bool coop_voice_agc_env_allowed(void) {
     static int cached = -1;
     if (cached < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_VOICE_AGC");
+        const char *e = sw_text(VOICE_AGC);
         cached = !(e && !strcmp(e, "0"));
     }
     return cached != 0;
@@ -124,7 +125,7 @@ static bool v_logged_off;
 bool coop_voice_env_allowed(void) {
     static int cached = -1;
     if (cached < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_VOICE");
+        const char *e = sw_text(VOICE);
         cached = !(e && !strcmp(e, "0"));
     }
     return cached != 0;

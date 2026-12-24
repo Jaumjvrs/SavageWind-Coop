@@ -14,7 +14,7 @@
 static struct { uint64_t actor; unsigned id; uint64_t close_ns; char close_as[16]; } doors[DOOR_MAX];
 static bool doors_on(void) {
     static int c_ = -1;
-    return env_on("SAVAGEWIND_COOP_DOORS", &c_);
+    return sw_on_c(DOORS, &c_);
 }
 static bool door_name(const char *n) { return !strncmp(n, "TwnObj_", 7) && strstr(n, "Door"); }
 struct DoorFind { float p[3], best; uint64_t a; char name[48]; };

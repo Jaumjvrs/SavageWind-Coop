@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../coop_switch.h"
 #include "../platform.h"
 #include "../control.h"
 #include "../coop_split.h"
@@ -144,12 +145,12 @@ static void pad_key(SDL_JoystickID id, char *out, size_t size) {  // the stable 
 }
 static bool padmap_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("SAVAGEWIND_COOP_PADMAP"); on = !(e && !strcmp(e, "0")); }
+    if (on < 0) { const char *e = sw_text(PADMAP); on = !(e && !strcmp(e, "0")); }
     return on;
 }
 static bool padvirt_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("SAVAGEWIND_COOP_PADVIRT"); on = !(e && !strcmp(e, "0")); }
+    if (on < 0) { const char *e = sw_text(PADVIRT); on = !(e && !strcmp(e, "0")); }
     return on;
 }
 #ifndef _WIN32

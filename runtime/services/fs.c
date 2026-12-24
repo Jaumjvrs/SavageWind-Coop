@@ -20,6 +20,7 @@
 #include <libavutil/sha.h>
 
 #include "../achievements.h"
+#include "../coop_switch.h"
 #include "../codemods.h"
 #include "../dlc_check.h"
 #include "../benchmark.h"
@@ -180,7 +181,7 @@ static void look_read(void) {
         }
     }
     look_have = look_n > 0;
-    const char *e = getenv("SAVAGEWIND_COOP_LOOK");
+    const char *e = sw_text(LOOK);
     int want = e && *e ? (!strcmp(e, "mod") ? 1 : atoi(e)) : g_settings.coop_look;  // (a number: that look, 0 / "game": Link)
     if (want < 0 || want > look_n) want = 0;  // (a look this overlay does not have: Link)
     look_index = want;
@@ -2280,7 +2281,7 @@ static int rstb_overlay(uint8_t **dp, size_t *np, const OverlaySize *os, int nos
                 snprintf(like, sizeof like, "Model/Link%s", os[i].name + 10);
             } else if ((!strncmp(os[i].name, "Model/PlayerVAnimation.", 23) || !strncmp(os[i].name, "Model/PlayerMAnimation.", 23) ||
                         (!strncmp(os[i].name, "Model/Player", 12) && os[i].name[12] >= '0' && os[i].name[12] <= 'Z')) &&
-                       (!getenv("SAVAGEWIND_COOP_ANIMLOOK") || strcmp(getenv("SAVAGEWIND_COOP_ANIMLOOK"), "0") != 0)) {
+                       (!sw_text(ANIMLOOK) || strcmp(sw_text(ANIMLOOK), "0") != 0)) {
                 const char *suf = strstr(os[i].name, "Animation.");
                 if (suf) snprintf(like, sizeof like, "Model/Player_Animation%s", suf + 9);
             }

@@ -19,7 +19,7 @@ static struct {
 } party;
 static bool party_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_PARTYHUD", &on);
+    return sw_on_c(PARTYHUD, &on);
 }
 static void party_ev(const uint8_t *data, int len, int origin) {
     CoopVitals e;

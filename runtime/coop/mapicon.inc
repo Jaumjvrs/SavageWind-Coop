@@ -70,12 +70,12 @@ static bool ping_tagged_stamp(uint64_t o) {
 }
 static bool multistars_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MULTISTARS");
+    if (on < 0) on = sw_on(MULTISTARS);
     return on;
 }
 static bool mapclean_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPCLEAN");
+    if (on < 0) on = sw_on(MAPCLEAN);
     return on;
 }
 
@@ -260,7 +260,7 @@ static int mapicon_sweep(Cpu *c) {
 // free icon.
 static bool mapicon_put(Cpu *c, const float pos_in[3]) {
     if (!mapicon_mem) mapicon_mem = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!mapicon_still_ours() && look_on("SAVAGEWIND_COOP_MAPSWEEP")) {
+    if (!mapicon_still_ours() && sw_on(MAPSWEEP)) {
         int n = mapicon_sweep(c);
         if (n || S->obj) LOG("[coop] mapicon: pool sweep: %d extra star(s) %s%s\n", n,
                              mapclean_on() ? "removed cleanly" : "stacked under a shown one",
@@ -305,7 +305,7 @@ static bool mapicon_put(Cpu *c, const float pos_in[3]) {
 static struct { volatile int pending; float pos[3]; int clear; } mapicon_dev;
 static void mapicon_frame(Cpu *c) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MAPICON");
+    if (on < 0) on = sw_on(MAPICON);
     static const float away[3] = {-100000.0f, 0, 0};
     static int world_frames;  // (frames since we are in the world: the saved-star cleanup waits a second)
     static bool cleaned;      // (the saved-star cleanup ran since we entered the world)
@@ -453,7 +453,7 @@ static void mapicon_frame(Cpu *c) {
     // sweep runs every 5 s while we have a star: extra tagged stars are removed cleanly (or stacked with MAPCLEAN=0).
     bool any = false;
     for (int s = 0; s < MAPICON_SLOTS; s++) any |= star_still_ours(&stars[s]);
-    if (any && look_on("SAVAGEWIND_COOP_MAPSWEEP")) {
+    if (any && sw_on(MAPSWEEP)) {
         static uint64_t sweep_ns;
         if (plat_now_ns() - sweep_ns > 5000000000ull) {
             sweep_ns = plat_now_ns();

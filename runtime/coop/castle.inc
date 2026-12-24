@@ -23,7 +23,7 @@
 // SAVAGEWIND_COOP_CASTLE=0 turns all of this off.
 static bool castle_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_CASTLE") && !strcmp(getenv("SAVAGEWIND_COOP_CASTLE"), "0"));
+    if (on < 0) on = sw_on(CASTLE);
     return on;
 }
 // 1: the Sanctum and Ganon's arena below it; 2: the Dark Beast's field; 0: elsewhere (horizontal distance only).
@@ -145,7 +145,7 @@ static void applied_add(const char *flag) {  // (as a flag from the partner: not
 }
 static void castle_blight_skip(Cpu *c) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_BLIGHTSKIP", &on) || !shared_prog_on() || reload_guard()) return;
+    if (!sw_on_c(BLIGHTSKIP, &on) || !shared_prog_on() || reload_guard()) return;
     uint64_t mgr = g_site.event_mgr ? LD64(g_site.event_mgr) : 0, ev = in_guest(mgr) ? LD64(mgr + 0x1d2b8) : 0;
     char flow[48], entry[48];
     if (!in_guest(ev) || !text_at(LD64(ev + 0x68), flow, sizeof flow) || !text_at(LD64(ev + 0xc0), entry, sizeof entry) ||

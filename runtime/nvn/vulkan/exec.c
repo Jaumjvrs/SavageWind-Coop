@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cascade_blend.h"
+#include "../../coop_switch.h"
 #include "contact.h"
 #include "../../ui_layout.h"
 #ifdef _WIN32
@@ -11529,7 +11530,7 @@ extern int rt_outline_active(void);
 
 static bool outline_wanted(void) {
     static int gpu = -1;
-    if (gpu < 0) gpu = !(getenv("SAVAGEWIND_COOP_OUTLINE_GPU") && !strcmp(getenv("SAVAGEWIND_COOP_OUTLINE_GPU"), "0"));
+    if (gpu < 0) gpu = sw_on(OUTLINE_GPU);
     return gpu && g_settings.coop_outline > 0 && rt_outline_active();
 }
 
@@ -11558,7 +11559,7 @@ static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend
     bool gl_depth = nvn_depth_mode() == 0;
     static float scale = -1;
     if (scale < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_OUTLINE_TOL");
+        const char *e = sw_text(OUTLINE_TOL);
         scale = e && atof(e) > 0 ? (float)atof(e) : 0.12f;
     }
     static const float widths[4] = {1.5f, 3.0f, 5.0f, 8.0f};
@@ -11614,7 +11615,7 @@ static TexBackend *outline_scene(VkCommandBuffer cb, VkImageView src, TexBackend
     post_pass_pc(cb, mask_fs, mi, 2, mask, pcm, sizeof pcm, false);
     TexBackend *out = post_image(56, b->width, b->height, b->format);
     static int dbg = -1;
-    if (dbg < 0) dbg = getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG") && atoi(getenv("SAVAGEWIND_COOP_OUTLINE_DEBUG")) != 0;
+    if (dbg < 0) dbg = sw_num(OUTLINE_DEBUG, 0) != 0;
     float pe[12] = {(float)b->width, (float)b->height, (float)(g_settings.coop_outline > 1 ? 2 : 1), thick,
                     dbg ? 1.0f : 0.0f, 0.18f, 0, 0,  // (the see-through fill; 0.30 until 2026-12-06)
                     pc[24], pc[25], pc[26], pc[27]};

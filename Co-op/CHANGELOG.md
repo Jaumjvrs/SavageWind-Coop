@@ -1,5 +1,25 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.5.1 (2026-12-24)
+
+For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.5.1 plays with 0.7.1 to 0.7.5. A small release: two fixes found in
+a code review of 0.7.5, and a cleanup inside the code.
+
+#### Fixed
+- **A room that did not work when opened while another was closing**: if co-op started (for example by split screen) at the
+  moment the old session was still stopping, the new room was left without a connection. Now the start waits for the stop.
+- **Old memory used again after "Leave co-op" or "Apply look"**: both restart the game inside the same window, and some co-op
+  parts went on using memory that then belonged to the game. Now all of it is forgotten at the restart.
+
+#### Changed
+- Inside the code only: every `SAVAGEWIND_COOP_` switch is in one list, shared helpers are in one place, and the network tests also
+  run under a thread checker and a memory checker on GitHub. Nothing should look or play differently.
+
+#### Known
+- Both problems were found by reading the code. No player reported them, and no crash was traced to them.
+- Tested with two and three games on one PC; not tested online.
+- PRs #153 and #166 are not included.
+
 ## 0.7.5 (2026-12-24)
 
 For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.5 plays with 0.7.1 to 0.7.4, but each fix works in the game of

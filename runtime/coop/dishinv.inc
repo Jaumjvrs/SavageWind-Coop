@@ -65,7 +65,7 @@ static uint64_t dinv_text, dinv_msg, dinv_label;
 
 static bool dishinv_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DISHINV"), LOG("[coop] dishinv: give from the inventory's dish window: %s\n", on ? "on" : "off");
+    if (on < 0) on = sw_on(DISHINV), LOG("[coop] dishinv: give from the inventory's dish window: %s\n", on ? "on" : "off");
     return on && coop_dish_enabled();
 }
 

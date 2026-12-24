@@ -24,7 +24,7 @@ static bool cyclefx_on(void) {
     if (cyclefx_c < 0) {
         // default ON since 2026-11-20 (seen in close screenshots of a test run: wheels turn, handlebar steers
         // both ways; motion still faked by `coop cycle fake`, real riding not tried); SAVAGEWIND_COOP_CYCLEFX=0: off
-        const char *e = getenv("SAVAGEWIND_COOP_CYCLEFX");
+        const char *e = sw_text(CYCLEFX);
         cyclefx_c = !(e && e[0] == '0');
         LOG("[coop] cycle: the partner's Master Cycle wheels / handlebar animate: %s\n", cyclefx_c ? "on" : "off");
     }

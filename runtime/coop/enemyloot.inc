@@ -65,7 +65,7 @@
 #define LOOT_OWN 32
 static bool enemyloot_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_ONEWORLD") && !strcmp(getenv("SAVAGEWIND_COOP_ONEWORLD"), "1");
+    if (on < 0) on = sw_on(ONEWORLD);
     return on;
 }
 // The table entries' roles as seen last frame (by HashId / co-op id): when "not mine" began.

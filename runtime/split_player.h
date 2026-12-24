@@ -3,6 +3,7 @@
 // a player's game starts, by split_audio_publish for changes while they play, and by the menu.
 // Include after settings.h, coop_net.h and split_audio.h.
 #pragma once
+#include "coop_switch.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ static inline char *split_player_device_field(int slot) {  // (128 bytes)
 static inline int split_player_audio_modes(int slot) { return slot == 1 ? SPLIT_AUDIO_COUNT : SPLIT_AUDIO_SHARED; }
 // SPLIT_AUDIO_*; SAVAGEWIND_COOP_SPLITAUDIO=0: always off; SAVAGEWIND_COOP_SPLITAUDIO34=0: players 3-4 silent, as before 0.7.4
 static inline int split_player_audio(int slot) {
-    const char *all = getenv("SAVAGEWIND_COOP_SPLITAUDIO"), *more = getenv("SAVAGEWIND_COOP_SPLITAUDIO34");
+    const char *all = sw_text(SPLITAUDIO), *more = sw_text(SPLITAUDIO34);
     if (!split_slot_ok(slot) || (all && !strcmp(all, "0")) || (slot > 1 && more && !strcmp(more, "0"))) return SPLIT_AUDIO_OFF;
     int mode = *split_player_audio_field(slot);
     return mode > SPLIT_AUDIO_OFF && mode < split_player_audio_modes(slot) ? mode : SPLIT_AUDIO_OFF;
@@ -32,7 +33,7 @@ static inline bool split_player_no_music(int slot) {
 }
 // The name the others see; nothing chosen: the automatic one. SAVAGEWIND_COOP_SPLITNAMES=0: always the automatic one
 static inline void split_player_name(int slot, char out[COOP_NAME_LEN]) {
-    const char *on = getenv("SAVAGEWIND_COOP_SPLITNAMES");
+    const char *on = sw_text(SPLITNAMES);
     out[0] = 0;
     if (split_slot_ok(slot) && !(on && !strcmp(on, "0"))) coop_name_clean(g_settings.split_name[slot - 1], out);
     if (!out[0]) coop_net_split_name(slot + 1, out);

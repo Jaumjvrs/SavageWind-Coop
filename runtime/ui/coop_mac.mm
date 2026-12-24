@@ -10,6 +10,7 @@
 // halves cast no window shadow on each other either (coop_mac_window_flat).
 // SAVAGEWIND_COOP_MACFULL=0: the usable area, as before. SAVAGEWIND_COOP_NOTCH=<points>: a pretend notch (tests). Main thread only (runtime/window_size.c, coop_split_linux.inc).
 #ifdef __APPLE__
+#include "../coop_switch.h"
 #import <AppKit/AppKit.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,13 +25,13 @@
 @end
 
 extern "C" bool coop_mac_full_on(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_MACFULL");
+    const char *v = sw_text(MACFULL);
     return !v || v[0] != '0';
 }
 
 // The main display's height taken by the notch, in points (0: none).
 extern "C" int coop_mac_notch(void) {
-    if (const char *v = getenv("SAVAGEWIND_COOP_NOTCH")) return atoi(v);
+    if (const char *v = sw_text(NOTCH)) return atoi(v);
     NSScreen *s = NSScreen.screens.firstObject;  // (the one with the menu bar: SDL's primary display)
     if (!s) return 0;
     if (@available(macOS 12.0, *)) return (int)ceil(s.safeAreaInsets.top);

@@ -28,13 +28,13 @@ static struct { int pid; uint64_t t0, settle_at; bool need_second; float from[3]
 
 static bool tpbuddy_env_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_TPBUDDY", &on);
+    return sw_on_c(TPBUDDY, &on);
 }
 bool coop_tpbuddy_enabled(void) { return tpbuddy_env_on() && g_settings.coop_tpbuddy && code_matches(); }
 static float tp_near_m(void) {
     static float v = -1;
     if (v < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_TPBUDDY_NEAR");  // (dev: where the direct write stops, to measure it)
+        const char *e = sw_text(TPBUDDY_NEAR);  // (dev: where the direct write stops, to measure it)
         v = e && atof(e) > 0 ? (float)atof(e) : 300.0f;
     }
     return v;
@@ -129,7 +129,7 @@ static bool tp_spot(Cpu *c, const CoopState *rs, float to[3]) {
 static uint64_t tp_cover_from, tp_cover_end;  // (game thread writes, render thread reads; 0: none)
 static void tp_cover_start(uint64_t now) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_TPCOVER", &on) || __atomic_load_n(&tp_cover_from, __ATOMIC_ACQUIRE)) return;
+    if (!sw_on_c(TPCOVER, &on) || __atomic_load_n(&tp_cover_from, __ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&tp_cover_end, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&tp_cover_from, now, __ATOMIC_RELEASE);
     LOG("[coop] tpbuddy: screen dark until the arrival\n");
@@ -174,7 +174,7 @@ static void tp_finish(int status, const char *what) {
 // "StartPos_CDungeonNNN" in the section of the partner. Leaving a stage ends with the normal overworld jump.
 #define A_WARP_EVENT 0x7000e81a30ull
 static bool tpstage_on(void) {
-    const char *e = getenv("SAVAGEWIND_COOP_TPSTAGE");
+    const char *e = sw_text(TPSTAGE);
     return e && !strcmp(e, "1");
 }
 static struct { uint32_t crc; char name[48]; } tp_areas[160];
@@ -204,7 +204,7 @@ static uint64_t tp_warp_mem;
 static bool tp_warp(Cpu *c, const char *map, const char *pos) {
     uint64_t pi = player_info_ptr(), pa = pi ? LD64(pi + 0x60) : 0;
     if (!in_guest(pa) || strlen(map) >= 0x70 || strlen(pos) >= 0x70) return false;
-    if (!tp_warp_mem) tp_warp_mem = (uint64_t)(uintptr_t)hle_alloc(0x100);
+    boot_mem(&tp_warp_mem, 0x100);
     if (!tp_warp_mem) return false;
     memset((void *)(uintptr_t)tp_warp_mem, 0, 0x100);
     memcpy((void *)(uintptr_t)tp_warp_mem, map, strlen(map) + 1);
@@ -251,7 +251,7 @@ static void tp_wp_load(void) {
 // The named place nearest to the partner, when going there first saves a long straight jump; -1: none.
 static int tp_wp_pick(const CoopState *rs, float hd, float *dist) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_TPWARP", &on)) return -1;
+    if (!sw_on_c(TPWARP, &on)) return -1;
     tp_wp_load();
     int best = -1;
     float bd = 1e30f;

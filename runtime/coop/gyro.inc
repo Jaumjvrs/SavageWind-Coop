@@ -23,7 +23,7 @@
 #define GYRO_MAX 6
 static bool gyro_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GYRO") && !strcmp(getenv("SAVAGEWIND_COOP_GYRO"), "0"));
+    if (on < 0) on = sw_on(GYRO);
     return on;
 }
 
@@ -267,7 +267,7 @@ static void gyro_frame(Cpu *c) {
     // (n6, MULTIGYRO) More than two players: any world player in this shrine counts (their tilts arrive as relayed
     // events from that player; the claim generations pick one owner). Two players: the partner rule above, as before.
     static int multigyro_c = -1;
-    if (!together && world_others() && player_info_ptr() && env_on("SAVAGEWIND_COOP_MULTIGYRO", &multigyro_c)) {
+    if (!together && world_others() && player_info_ptr() && sw_on_c(MULTIGYRO, &multigyro_c)) {
         struct ObjNear nr;
         const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
         obj_near_players(&nr, here, true, false, me);

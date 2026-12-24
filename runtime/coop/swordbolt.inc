@@ -28,7 +28,7 @@ static uint64_t lt_target_of(uint64_t actor) {
 // (dev) SAVAGEWIND_COOP_CHMWATCH=1: every shared drop's target object, its flags logged when they change.
 static void chmwatch_frame(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_CHMWATCH") && atoi(getenv("SAVAGEWIND_COOP_CHMWATCH")) > 0;
+    if (on < 0) on = sw_num(CHMWATCH, 0) > 0;
     if (!on) return;
     static struct { uint64_t actor, chm; uint32_t w[8]; } seen[DROP_MAX];
     for (int i = 0; i < drop_n; i++) {
@@ -190,7 +190,7 @@ static struct Drop *sb_drop(uint32_t id) {
 }
 
 static void swordbolt_ev(const uint8_t *data, int len) {
-    if (len != (int)sizeof(CoopDropBolt) || !env_on("SAVAGEWIND_COOP_SWORDBOLT", &swordbolt_on_c) ||
+    if (len != (int)sizeof(CoopDropBolt) || !sw_on_c(SWORDBOLT, &swordbolt_on_c) ||
         coop_net_is_host()) return;
     CoopDropBolt e;
     memcpy(&e, data, sizeof e);
@@ -208,7 +208,7 @@ static void swordbolt_ev(const uint8_t *data, int len) {
 
 static void swordbolt_frame(Cpu *c) {
     (void)c;
-    bool on = env_on("SAVAGEWIND_COOP_SWORDBOLT", &swordbolt_on_c) && lightning_shock_orig;
+    bool on = sw_on_c(SWORDBOLT, &swordbolt_on_c) && lightning_shock_orig;
     int mode = __atomic_load_n(&lightning_mode, __ATOMIC_ACQUIRE);
     bool host = on && mode == LIGHTNING_HOST, follow = on && mode == LIGHTNING_FOLLOW && !lightning_guest_alone;
     uint64_t now = plat_now_ns();
@@ -327,7 +327,7 @@ static void swordbolt_elem_frame(Cpu *c) {
     guest_call(c, A_WEATHER_ELEM_POST);
 }
 static void swordbolt_hooks_init(void) {  // (also for AVATARBOLT: it watches the groups' strikes in the same step)
-    if (!env_on("SAVAGEWIND_COOP_SWORDBOLT", &swordbolt_on_c) && !avatarbolt_on()) return;
+    if (!sw_on_c(SWORDBOLT, &swordbolt_on_c) && !avatarbolt_on()) return;
     if (!dispatch_lookup(A_ELEM_FRAME) || !dispatch_lookup(A_ELEM_PRE) || !dispatch_lookup(A_WEATHER_ELEM) ||
         !dispatch_lookup(A_ELEM_GROUPS) || !dispatch_lookup(A_WEATHER_ELEM_POST)) {
         LOG("[coop] swordbolt: element frame functions unavailable (the guest's own storm may aim at shared drops)\n");

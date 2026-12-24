@@ -37,16 +37,16 @@ static int ping_sent, ping_got;
 
 static bool ping_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_PING", &c);
+    return sw_on_c(PING, &c);
 }
 static bool pingstamp_on(void) {
     static int c = -1;
-    return env_on("SAVAGEWIND_COOP_PINGSTAMP", &c);
+    return sw_on_c(PINGSTAMP, &c);
 }
 static int ping_secs(void) {
     static int s = -1;
     if (s < 0) {
-        const char *v = getenv("SAVAGEWIND_COOP_PING_SECS");
+        const char *v = sw_text(PING_SECS);
         s = v ? atoi(v) : 30;
         if (s < 1 || s > 600) s = 30;
     }

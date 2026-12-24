@@ -24,7 +24,7 @@ static bool reload_guard(void) { return rguard.on; }
 // Demo025_2: the guard is switched on here as that event would.
 static void reload_guard_start(const char *why) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_RELOADGUARD", &on_c)) return;
+    if (!sw_on_c(RELOADGUARD, &on_c)) return;
     if (!rguard.on) {
         LOG("[coop] reload: a save is loading (%s): nothing of the teardown is sent\n", why);
         enemies_save_loaded();
@@ -33,7 +33,7 @@ static void reload_guard_start(const char *why) {
 }
 static void reload_guard_frame(uint64_t now) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_RELOADGUARD", &on_c)) return;
+    if (!sw_on_c(RELOADGUARD, &on_c)) return;
     bool ev = framepace_in_event();
     const char *nm = ev ? framepace_event_name() : "";
     if (ev && !strncmp(nm, RELOAD_EVENT, sizeof RELOAD_EVENT - 1)) {

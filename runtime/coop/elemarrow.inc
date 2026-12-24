@@ -27,7 +27,7 @@ static struct {
 
 static bool elemarrow_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_ELEMARROW", &on);
+    return sw_on_c(ELEMARROW, &on);
 }
 
 // The controller sends {kind, damage, ...} to the receiver's +0x168 vfunc.
@@ -172,7 +172,7 @@ static bool elemarrow_hit(Cpu *c, uint64_t pa, unsigned arrow) { return elemarro
 // the game's own status, its damage uncapped (an enemy's, not the friendly budget). SAVAGEWIND_COOP_FOE_ELEM=0: off.
 static int foe_elem_c = -1;
 static bool foe_elem(Cpu *c, uint64_t pa, unsigned arrow) {
-    if (!env_on("SAVAGEWIND_COOP_FOE_ELEM", &foe_elem_c) || !in_guest(pa) || (int)LD32(pa + PVP_LIFE) <= 0) return false;
+    if (!sw_on_c(FOE_ELEM, &foe_elem_c) || !in_guest(pa) || (int)LD32(pa + PVP_LIFE) <= 0) return false;
     return elemarrow_hit_ex(c, pa, arrow, true);
 }
 

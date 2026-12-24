@@ -20,6 +20,9 @@
 
 #include "control_cells.h"
 #include "coop_net.h"
+#include "coop_switch.h"
+#define COOP_COMMON_MATH_ONLY
+#include "coop/coop_common.h"
 
 // Minimal zlib crc32 shim so world.inc compiles standalone without -lz.
 typedef unsigned char Bytef;
@@ -94,15 +97,6 @@ static float LDF32(uint64_t a) { assert(in_guest(a)); float v; memcpy(&v, (const
 static uint64_t fake_now_ns = 100000000000ull;
 static uint64_t plat_now_ns(void) { return fake_now_ns; }
 
-static bool env_on(const char *name, int *cache) {
-    (void)name;
-    if (*cache < 0) *cache = 1;
-    return *cache != 0;
-}
-static bool look_on(const char *name) {
-    (void)name;
-    return true;
-}
 
 // Synthetic game state controls
 static char fake_area_name[96] = "MainField";

@@ -195,7 +195,7 @@ int g_slot = 1;                // a guest: its pane
 Guest g_banner;
 int g_banner_slot;
 bool g_banner_broken;
-bool banner_mode() { return getenv("SAVAGEWIND_COOP_SPLIT_BANNER") != nullptr; }
+bool banner_mode() { return sw_text(SPLIT_BANNER) != nullptr; }
 
 Window g_container, g_parent, g_child, g_host, g_focus;  // g_focus: player 1, the pane that last had the keyboard
 SDL_Window *g_pane;
@@ -217,7 +217,7 @@ bool env_off(const char *key) {
     return v && !strcmp(v, "0");
 }
 
-bool is_guest() { return getenv("SAVAGEWIND_COOP_SPLIT_CHILD") != nullptr; }
+bool is_guest() { return sw_text(SPLIT_CHILD) != nullptr; }
 
 // (#121/#123, SPLITWIN) g_settings.split_windows: 0 one window (player 2 inside player 1's), 1 two windows (each in its
 // half of the main display; also what helps the AMD stalls of #121), 2 two screens (player 2 fullscreen on another
@@ -243,17 +243,17 @@ std::string other_screen(SDL_Window *w) {
 // libX11 present, the X display open, and SDL on its x11 driver (on Wayland it cannot embed windows)
 #if SW_SPLIT_X11
 bool x11_split() {
-    if (env_off("SAVAGEWIND_COOP_LINUXSPLIT")) return false;
+    if (!sw_on(LINUXSPLIT)) return false;
     const char *driver = SDL_GetCurrentVideoDriver();
     return driver && !strcmp(driver, "x11") && x_open();
 }
 #else
-bool x11_split() { return !env_off("SAVAGEWIND_COOP_MACSPLIT"); }  // (macOS: two windows, see the top)
+bool x11_split() { return sw_on(MACSPLIT); }  // (macOS: two windows, see the top)
 #endif
 
 int max_guests() {
     if (!SW_SPLIT_X11) return 1;  // (macOS: two windows only, two players)
-    return env_off("SAVAGEWIND_COOP_SPLIT4") || env_off("SAVAGEWIND_COOP_SPLITEMBED") || split_windows() ? 1 : k_slots - 1;
+    return !sw_on(SPLIT4) || !sw_on(SPLITEMBED) || split_windows() ? 1 : k_slots - 1;
 }
 
 int free_slot() {
@@ -387,7 +387,7 @@ bool make_container(SDL_Window *window) {
     SDL_Rect work = {0, 0, DisplayWidth(g_dpy, DefaultScreen(g_dpy)), DisplayHeight(g_dpy, DefaultScreen(g_dpy))};
     SDL_DisplayID d = SDL_GetDisplayForWindow(window);
     if (d) SDL_GetDisplayUsableBounds(d, &work);
-    bool full_bounds = !env_off("SAVAGEWIND_COOP_SPLITBOOT") &&
+    bool full_bounds = sw_on(SPLITBOOT) &&
                        (g_settings.fullscreen || getenv("GAMESCOPE_WAYLAND_DISPLAY")) && !getenv("SAVAGEWIND_WINDOW");
     int w = full_bounds ? work.w : work.w * 4 / 5;
     int h = full_bounds ? work.h : work.h * 4 / 5;
@@ -413,7 +413,7 @@ bool make_container(SDL_Window *window) {
     X.XSetWMProtocols(g_dpy, g_container, &A_DELETE, 1);
     x_set_cardinal(g_container, A_PID, (long)getpid());  // (guests check the container is their player 1's)
     copy_icon(game, g_container);
-    if (!env_off("SAVAGEWIND_COOP_SPLITBOOT")) {
+    if (sw_on(SPLITBOOT)) {
         copy_cardinal(game, g_container, A_STEAM_GAME);
         copy_cardinal(game, g_container, A_STEAM_GAME_US);
     }
@@ -652,7 +652,7 @@ fs::path prepare_data(int slot) {
     copy_once(fs::absolute(fs::path(settings_file())), data / "savagewind.ini", false);
     copy_once(root / "colour-luts", data / "colour-luts", false);
     copy_fonts(root, data);
-    if (!fs::exists(fs::symlink_status(data / "cache")) && !env_off("SAVAGEWIND_COOP_SPLITCACHE")) {
+    if (!fs::exists(fs::symlink_status(data / "cache")) && sw_on(SPLITCACHE)) {
         fs::path src_cache = root / "cache";
         std::error_code ec;
         if (fs::is_directory(src_cache, ec) && !fs::is_symlink(src_cache, ec)) {
@@ -698,7 +698,7 @@ bool can_add() {
 // peer / code: the room the player joins (coop_net_split_peer)
 // banner: the split banner in pane slot (no game, no co-op, no sound, no controller)
 bool spawn_guest(const fs::path &data, const char *peer, const char *code, int pad, bool embed, int slot, bool banner = false) {
-    const char *control = getenv("SAVAGEWIND_COOP_SPLIT_CONTROL");
+    const char *control = sw_text(SPLIT_CONTROL);
     bool scratch = getenv("SAVAGEWIND_CONTROL") && control && *control;
     int audio = split_player_audio(slot);  // (#173: each player's own choice)
     const char *device = audio == SPLIT_AUDIO_DEVICE ? split_player_device_field(slot) : "";
@@ -857,7 +857,7 @@ void update_banner() {
         fprintf(stderr, "[split] the banner ended by itself; no banner this session\n");
         g_banner_broken = true;
     }
-    int want = g_container && g_count == 2 && !g_banner_broken && !env_off("SAVAGEWIND_COOP_SPLITBANNER")
+    int want = g_container && g_count == 2 && !g_banner_broken && sw_on(SPLITBANNER)
                    ? free_slot() : 0;
     if (want >= k_slots) want = 0;
     if (g_banner_slot && want != g_banner_slot) drop_banner();
@@ -926,7 +926,7 @@ bool start(SDL_Window *window, int layout, int pad) {
             CoopNetConfig config = {};
             config.mode = COOP_MODE_HOST;
             config.loopback = true;
-            const char *port = getenv("SAVAGEWIND_COOP_SPLIT_PORT");
+            const char *port = sw_text(SPLIT_PORT);
             if (port && *port) config.port = atoi(port);
             if (config.port < 0 || config.port > 65535) return false;
             snprintf(config.name, sizeof config.name, "%s", g_settings.coop_name[0] ? g_settings.coop_name : "Player 1");
@@ -940,7 +940,7 @@ bool start(SDL_Window *window, int layout, int pad) {
         if (coop_net_split_peer(peer, sizeof peer, code, sizeof code)) {
             fs::path data = prepare_data(slot);
             if (first) g_layout = layout;
-            bool embed = first ? !env_off("SAVAGEWIND_COOP_SPLITEMBED") && !split_windows() : g_container != 0;
+            bool embed = first ? sw_on(SPLITEMBED) && !split_windows() : g_container != 0;
             if (!SW_SPLIT_X11) embed = false;  // (macOS: always two windows, whatever Split windows says)
             if (first) {
                 g_screen = split_windows() == 2 ? other_screen(window) : "";
@@ -1070,7 +1070,7 @@ SplitHud *coop_split_hud() {
     uint64_t now = now_ms();
     if (tried && now - tried < 1000) return nullptr;
     tried = now;
-    unsigned long host = guest ? strtoul(getenv("SAVAGEWIND_COOP_SPLIT_CHILD"), nullptr, 10) : (unsigned long)getpid();
+    unsigned long host = guest ? strtoul(sw_text(SPLIT_CHILD), nullptr, 10) : (unsigned long)getpid();
     std::string name = "/SavageWindSplitHud-" + std::to_string(host);  // (macOS: at most 31 characters)
 #ifdef __APPLE__
     // (macOS sizes a shared memory object once: a fresh one each time)
@@ -1110,7 +1110,7 @@ int coop_split_hud_slot() { return banner_mode() ? -1 : is_guest() ? g_slot : 0;
 
 void coop_split_startup() {
     split_audio_device();
-    const char *host = getenv("SAVAGEWIND_COOP_SPLIT_CHILD");
+    const char *host = sw_text(SPLIT_CHILD);
     if (!host) return;
     // (dies with player 1, as the Windows job object does; checked after: player 1 may have gone already)
 #if SW_SPLIT_X11
@@ -1137,7 +1137,7 @@ void coop_split_startup() {
 #endif
     if ((unsigned long)getppid() != strtoul(host, nullptr, 10)) exit(1);
     if (!freopen("savagewind.log", "a", stderr)) exit(1);
-    const char *slot = getenv("SAVAGEWIND_COOP_SPLIT_SLOT");
+    const char *slot = sw_text(SPLIT_SLOT);
     g_slot = slot ? atoi(slot) : 1;
     if (g_slot < 1 || g_slot >= k_slots) exit(1);
     if (banner_mode()) return;  // (player 1 ends it with SIGKILL)
@@ -1159,27 +1159,27 @@ void coop_split_game_path(const char *path) {
 }
 
 void *coop_split_guest_window() {
-    const char *value = getenv("SAVAGEWIND_COOP_SPLIT_PARENT");
+    const char *value = sw_text(SPLIT_PARENT);
     if (!is_guest() || !value || !*value) return nullptr;
 #if !SW_SPLIT_X11
     fprintf(stderr, "[split] FATAL: no split-screen container on macOS\n");  // (player 1 never asks for one there)
     exit(1);
 #else
     long owner = 0;
-    if (env_off("SAVAGEWIND_COOP_LINUXSPLIT") || !x_open()) {
+    if (!sw_on(LINUXSPLIT) || !x_open()) {
         fprintf(stderr, "[split] FATAL: split-screen container unavailable (no X display)\n");
         exit(1);
     }
     XGuard guard;
     g_parent = (Window)strtoul(value, nullptr, 10);
-    if (!x_cardinal(g_parent, A_PID, &owner) || (unsigned long)owner != strtoul(getenv("SAVAGEWIND_COOP_SPLIT_CHILD"), nullptr, 10)) {
+    if (!x_cardinal(g_parent, A_PID, &owner) || (unsigned long)owner != strtoul(sw_text(SPLIT_CHILD), nullptr, 10)) {
         fprintf(stderr, "[split] FATAL: split-screen container unavailable\n");
         exit(1);
     }
     const char *half = getenv("SAVAGEWIND_SPLIT");
     g_layout = half && !strcmp(half, "right") ? COOP_SPLIT_LEFT : COOP_SPLIT_TOP;
     int r[4] = {0, 0, 1, 1};
-    if (!env_off("SAVAGEWIND_COOP_SPLITBOOT")) {
+    if (sw_on(SPLITBOOT)) {
         XWindowAttributes pa;
         long panes = 0;
         if (X.XGetWindowAttributes(g_dpy, g_parent, &pa) && pa.width > 1 && pa.height > 1) {

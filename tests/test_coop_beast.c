@@ -14,6 +14,9 @@
 #include <string.h>
 
 #include "coop_net.h"
+#include "coop_switch.h"
+#define COOP_COMMON_MATH_ONLY
+#include "coop/coop_common.h"
 
 #define LOG(...) do {} while (0)
 #define FLAG_MAX 20000
@@ -60,11 +63,6 @@ static void ST64(uint64_t a, uint64_t v) { memcpy((void *)(uintptr_t)a, &v, 8); 
 static uint64_t fake_now_ns = 100000000000ull;
 static uint64_t plat_now_ns(void) { return fake_now_ns; }
 
-static bool env_on(const char *name, int *cache) {
-    (void)name;
-    if (*cache < 0) *cache = 1;
-    return *cache != 0;
-}
 
 static bool fake_in_world = true;
 static bool fake_paused = false;

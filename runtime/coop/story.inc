@@ -189,7 +189,7 @@ static bool story_on(void) {
     static int on = -1;
     // (2026-11-08: an event that seemed endless was the old man's conversation waiting for an answer; with the player
     // as its actor it runs to its end like the original - about 30 A presses - and Link moves again after it.)
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_STORY") && !strcmp(getenv("SAVAGEWIND_COOP_STORY"), "0"));
+    if (on < 0) on = sw_on(STORY);
     return on;
 }
 // Each player's own events (seen in the test logs, 2026-11-08): chest (Demo000), item fanfare (Demo002), rune
@@ -211,7 +211,7 @@ static bool story_own(const char *flow) {
     // talked-to Npc_Assassin_001..010): replayed in the partner's game it moved their Link to ours and ran the reveal
     // with no disguised Yiga there; the partner's game crashed. Each game plays its own. SAVAGEWIND_COOP_YIGAOWN=0: shared.
     static int yiga_own = -1;
-    if (!strncmp(flow, "Demo023_", 8) && env_on("SAVAGEWIND_COOP_YIGAOWN", &yiga_own)) return true;
+    if (!strncmp(flow, "Demo023_", 8) && sw_on_c(YIGAOWN, &yiga_own)) return true;
     // (2026-11-20 evening, user: Hestu's dance (Demo707_0, entries Weapon_/Shield_/Bow_<place>) is each player's own:
     // each chooses which pouch to grow)
     for (size_t i = 0; i < sizeof own / sizeof *own; i++)
@@ -221,7 +221,7 @@ static bool story_own(const char *flow) {
     // replayed in the host's game as a shared cutscene; with no choice made there it auto-picked a heart container
     // for the host. Each player trades their own orbs and picks their own reward. SAVAGEWIND_COOP_STATUEOWN=0: old way.)
     static int statue_own = -1;
-    if (!strncmp(flow, "Demo034_", 8) && env_on("SAVAGEWIND_COOP_STATUEOWN", &statue_own)) return true;
+    if (!strncmp(flow, "Demo034_", 8) && sw_on_c(STATUEOWN, &statue_own)) return true;
     // (2026-12-02, GitHub #22 "shared cutscenes leave one player stuck at the start: the road to Zora's Domain, the
     // Trials of Strength shrine intro"; event flows read from the user's romfs) Demo026_0 is the Guardian Scout's
     // appearance in a Test of Strength shrine: the Scout starts it itself (actor Starter, IsOnLinkTag, its
@@ -231,7 +231,7 @@ static bool story_own(const char *flow) {
     // quest's own scenes, started where each player walks. Each game plays its own when its player gets there.
     // SAVAGEWIND_COOP_STORYOWN2=0: shared as before.
     static int own2 = -1;
-    if ((!strncmp(flow, "Demo026_", 8) || !strncmp(flow, "Demo401_", 8)) && env_on("SAVAGEWIND_COOP_STORYOWN2", &own2))
+    if ((!strncmp(flow, "Demo026_", 8) || !strncmp(flow, "Demo401_", 8)) && sw_on_c(STORYOWN2, &own2))
         return true;
     return false;
 }
@@ -246,7 +246,7 @@ static bool story_own(const char *flow) {
 // exit (Demo033_1), so both leave together. SAVAGEWIND_COOP_MONK=0: each player's own, as before.
 static bool monk_share_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_MONK", &on);
+    return sw_on_c(MONK, &on);
 }
 static bool story_monk(const char *flow, const char *entry) {
     return !strcmp(flow, "Demo033_0") && !strcmp(entry, "Demo033_0") && monk_share_on();
@@ -272,7 +272,7 @@ static bool monk_signal(Cpu *c) {
 // step. They are each player's own now; the Parasail appearance stays shared. SAVAGEWIND_COOP_KINGTALK=0: old way.)
 static bool king_talk_personal(const char *flow) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_KINGTALK", &on)) return false;
+    if (!sw_on_c(KINGTALK, &on)) return false;
     return !strncmp(flow, "Npc_King_Vagrant", 16) || !strcmp(flow, "Npc_King_Common");
 }
 static bool story_shared(const char *flow, const char *entry) {
@@ -284,7 +284,7 @@ static bool story_shared(const char *flow, const char *entry) {
     // when a shared weapon is the player's first) are each player's own: shared, the game that got the item stopped
     // and waited for the partner (no frame, commands timed out). SAVAGEWIND_COOP_GUIDEOWN=0: shared as before.
     static int guide_c = -1;
-    if (!strncmp(entry, "Guide_", 6) && env_on("SAVAGEWIND_COOP_GUIDEOWN", &guide_c)) return false;
+    if (!strncmp(entry, "Guide_", 6) && sw_on_c(GUIDEOWN, &guide_c)) return false;
     if (story_monk(flow, entry)) return true;
     // (2026-11-12) A Divine Beast terminal (Demo044_0 Access00..04) lowers the terminal count: played for the partner
     // too it would count twice. Its flag is shared instead (beast.inc).
@@ -299,7 +299,7 @@ static bool story_shared(const char *flow, const char *entry) {
     // in both games about together. SAVAGEWIND_COOP_CAMPSCENE=0: shared again (except with one world, as before).
     static int campscene_c = -1;
     if (!strcmp(flow, "Demo040_0") && !strcmp(entry, "EnemyKillAll") &&
-        (gone_on() || env_on("SAVAGEWIND_COOP_CAMPSCENE", &campscene_c)))
+        (gone_on() || sw_on_c(CAMPSCENE, &campscene_c)))
         return false;
     int castle = castle_story(flow, entry);  // (2026-11-14) the castle flow's entries and cutscenes (castle.inc)
     if (castle) return castle != 3;
@@ -373,7 +373,7 @@ typedef struct EvStoryAck { char flow[48], entry[48]; uint32_t started; } EvStor
 _Static_assert(sizeof(EvStoryAck) <= COOP_EVENT_DATA && sizeof(EvStory) <= COOP_EVENT_DATA, "story events fit an event");
 static bool story_wait_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_STORYWAIT") && !strcmp(getenv("SAVAGEWIND_COOP_STORYWAIT"), "0"));
+    if (on < 0) on = sw_on(STORYWAIT);
     return on;
 }
 static void story_ack(const char *flow, const char *entry, bool started) {
@@ -643,7 +643,7 @@ static void story_frame(Cpu *c) {
     // (2 min, "stuck"). After STORY_GIVEUP_NS of refusals while free, answer "not started": it goes on at once.
     // (A partner busy in its own talk still makes it wait, as designed.) SAVAGEWIND_COOP_STORYGIVEUP=0: off.
     static int giveup = -1;
-    if (story_in.idle_since && now - story_in.idle_since > STORY_GIVEUP_NS && env_on("SAVAGEWIND_COOP_STORYGIVEUP", &giveup)) {
+    if (story_in.idle_since && now - story_in.idle_since > STORY_GIVEUP_NS && sw_on_c(STORYGIVEUP, &giveup)) {
         story_in.pending = false;
         story_ack(e->flow, e->entry, false);
         LOG("[coop] story: %s / %s not started here: our game refused it for %d s while free (the other game goes on)\n",
@@ -666,7 +666,7 @@ static void story_frame(Cpu *c) {
     static int spot_on = -1;
     CoopState spot_rs;
     double spot_age = 99;
-    bool spot = !monk && pa == link && d < 40.0f && env_on("SAVAGEWIND_COOP_STORYSPOT", &spot_on) &&
+    bool spot = !monk && pa == link && d < 40.0f && sw_on_c(STORYSPOT, &spot_on) &&
                 coop_net_get_remote(&spot_rs, &spot_age) && spot_age < 5.0 && isfinite(spot_rs.yaw);
     if (spot && !story_in.spot) {  // (not while our Link rides a horse / Sidon / the seal / the bike: moving the body
         char ras[64] = "";        // alone would leave it off its mount; the scene then starts from where we are)

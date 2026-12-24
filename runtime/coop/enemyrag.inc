@@ -89,7 +89,7 @@ static void erag_dev(Cpu *c) {
 #define ERAG_TAIL_NS 400000000ull
 static bool erag_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_ENEMYRAG") && getenv("SAVAGEWIND_COOP_ENEMYRAG")[0] == '0');
+    if (on < 0) on = sw_on(ENEMYRAG);
     return on;
 }
 // (ERAGDIE, 2026-12-10, user video 15-42-34: the copied body jumped 1 m up and down every frame, sat up just before its
@@ -100,7 +100,7 @@ static bool erag_on(void) {
 static bool eragdrive_on(void);
 static bool eragdie_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_ERAGDIE", &on) && eragdrive_on();
+    return sw_on_c(ERAGDIE, &on) && eragdrive_on();
 }
 static bool erag_kind_ok(const struct Enemy *e) {  // (Stal parts fall apart on their own rules; animals: other skeletons)
     return !e->animal && !stal_head_name(e->name) && !stal_body_name(e->name);
@@ -169,7 +169,7 @@ static void erag_send(Cpu *c, uint64_t now) {
     // down there by DOWNCOPY) is held in it, ragdoll bodies included (ERAGDRIVE), until it is up again here.
     // SAVAGEWIND_COOP_ERAGDOWN=0: off.
     static int edown_c = -1;
-    for (int i = 0; i < enemy_count && partner && env_on("SAVAGEWIND_COOP_ERAGDOWN", &edown_c); i++) {
+    for (int i = 0; i < enemy_count && partner && sw_on_c(ERAGDOWN, &edown_c); i++) {
         struct Enemy *e = &enemies[i];
         if (!e->hash || !e->mine || !erag_kind_ok(e) || !enemy_alive(e)) continue;
         char as[64] = "";
@@ -325,7 +325,7 @@ static struct ERagIn {
 // (as downed.inc holds Link's lying frame), so the animation under D stands still. SAVAGEWIND_COOP_ERAGFREEZE=0: off.
 static void erag_freeze(Cpu *c, struct ERagIn *s) {
     static int on = -1;
-    if (!env_on("SAVAGEWIND_COOP_ERAGFREEZE", &on)) return;
+    if (!sw_on_c(ERAGFREEZE, &on)) return;
     for (int l = 0; l < 4; l++) {
         uint64_t rec = as_layer_rec(s->actor, 0, l), tm = rec ? as_layer_time(c, rec) : 0;
         if (!tm) continue;
@@ -431,7 +431,7 @@ static void rb_set_linvel(Cpu *c, uint64_t rb, const float v[3]);
 #define ERAG_RB_VT 0x7001b87b20ull  // (RIGID_BODY_VT, enemies.inc)
 static bool eragdrive_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_ERAGDRIVE", &on);
+    return sw_on_c(ERAGDRIVE, &on);
 }
 // The ragdoll's bodies (probe_ragbody, 2026-12-10, open-ead decomp names): Actor::mPhysics (InstanceSet) +0x578 ->
 // +0x28 -> +0x10 (the ragdoll instance) -> +0x130 an array of havok bodies; each one's name at +0xb0 ("Ragdoll_<bone>"),
@@ -516,7 +516,7 @@ static void erag_drive(Cpu *c, struct ERagIn *s, float W[][12], const bool *have
         s->have_rbo = ok;
         bool near_b = ok && far_m < 0.6f * (ext > 0.5f ? ext : 0.5f);
         static int body_log = -1;
-        if (body_log < 0) { const char *ev = getenv("SAVAGEWIND_COOP_ERAG_FRAMES"); body_log = ev && *ev == '1'; }
+        if (body_log < 0) { const char *ev = sw_text(ERAG_FRAMES); body_log = ev && *ev == '1'; }
         if (body_log)
             LOG("[coop] eragb %u try %d bodies %d farthest %.2f m from its bone (size %.2f), moved %.2f since last, %s\n",
                 s->hash, s->drive_tries, s->nrb, far_m, ext, diff_m, near_b && agree ? "agree" : "no");
@@ -579,7 +579,7 @@ static void erag_drive(Cpu *c, struct ERagIn *s, float W[][12], const bool *have
 
 static void erag_apply(Cpu *c, struct ERagIn *s, float dt, bool want, const CoopEnemyPose *p, bool fresh, double age) {
     static int interp_on = -1;
-    if (fresh && p->mask && env_on("SAVAGEWIND_COOP_ERAGINTERP", &interp_on)) {
+    if (fresh && p->mask && sw_on_c(ERAGINTERP, &interp_on)) {
         erag_interp(s, p, age, plat_now_ns());
     } else if (fresh && p->mask) {
         float k = dt * 20 > 1 || s->w <= 0 || !s->have_target ? 1 : dt * 20;
@@ -685,7 +685,7 @@ static void erag_apply(Cpu *c, struct ERagIn *s, float dt, bool want, const Coop
     }
     if (eragdrive_on() && (life_here <= 0 || (own_down && !s->drive_off)) && s->have_target) erag_drive(c, s, W, have);
     static int eframe = -1;  // SAVAGEWIND_COOP_ERAG_FRAMES=1 (dev): the drawn body against its target, every frame
-    if (eframe < 0) { const char *ev = getenv("SAVAGEWIND_COOP_ERAG_FRAMES"); eframe = ev && *ev == '1'; }
+    if (eframe < 0) { const char *ev = sw_text(ERAG_FRAMES); eframe = ev && *ev == '1'; }
     if (eframe && have[0] && have[5]) {
         char fas[40] = "";
         player_as_name(c, s->actor, fas, sizeof fas);
@@ -767,7 +767,7 @@ static void erag_apply(Cpu *c, struct ERagIn *s, float dt, bool want, const Coop
     }
     uint64_t now = plat_now_ns();
     static int erag_full = -1;  // SAVAGEWIND_COOP_ERAG_LOG=1: the per-frame diagnosis 200 times a session, not 40
-    if (erag_full < 0) { const char *e = getenv("SAVAGEWIND_COOP_ERAG_LOG"); erag_full = e && *e == '1'; }
+    if (erag_full < 0) { const char *e = sw_text(ERAG_LOG); erag_full = e && *e == '1'; }
     if (now >= s->log_ns && erag_said < (erag_full ? 200u : 40u)) {
         s->log_ns = now + 150000000ull;
         erag_said++;

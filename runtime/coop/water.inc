@@ -51,7 +51,7 @@
 
 static bool waterpuz_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_WATERPUZ");
+    if (on < 0) on = sw_on(WATERPUZ);
     return on;
 }
 
@@ -1040,7 +1040,7 @@ static void waterpuz_frame(Cpu *c) {
     double rage = 99;
     bool together = coop_net_get_remote(&rs, &rage) && rage < 3.0 && (rs.flags & COOP_FLAG_IN_WORLD) && rs.area == here;
     static int multi_c = -1;
-    if (!together && world_others() && player_info_ptr() && env_on("SAVAGEWIND_COOP_MULTIWORLD", &multi_c)) {
+    if (!together && world_others() && player_info_ptr() && sw_on_c(MULTIWORLD, &multi_c)) {
         struct ObjNear nr;
         const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
         obj_near_players(&nr, here, true, false, me);

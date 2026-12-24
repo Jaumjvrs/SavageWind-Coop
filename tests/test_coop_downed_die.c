@@ -9,6 +9,9 @@
 
 #include "control_cells.h"
 #include "coop_net.h"
+#include "coop_switch.h"
+#define COOP_COMMON_MATH_ONLY
+#include "coop/coop_common.h"
 
 #define LOG(...) ((void)0)
 
@@ -40,18 +43,6 @@ static uint64_t LD64(uint64_t a) { uint64_t v; memcpy(&v, (const void *)(uintptr
 static void ST64(uint64_t a, uint64_t v) { memcpy((void *)(uintptr_t)a, &v, 8); }
 static void STF(uint64_t a, float v) { memcpy((void *)(uintptr_t)a, &v, 4); }
 
-static bool starts(const char *s, const char *p) { return !strncmp(s, p, strlen(p)); }
-static bool env_on(const char *name, int *cache) {
-    if (*cache < 0) {
-        const char *v = getenv(name);
-        *cache = !(v && !strcmp(v, "0"));
-    }
-    return *cache != 0;
-}
-static bool look_on(const char *name) {
-    const char *v = getenv(name);
-    return !(v && !strcmp(v, "0"));
-}
 
 static uint64_t fake_now_ns = 10000000000ull;
 uint64_t plat_now_ns(void) { return fake_now_ns; }

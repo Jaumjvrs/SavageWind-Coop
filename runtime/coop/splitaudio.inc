@@ -51,7 +51,7 @@ static void splitaudio_frame(void) {
     uint64_t session;
     uint64_t pinfo = player_info_ptr();
     static int joined = -1;
-    if (joined < 0) joined = getenv("SAVAGEWIND_COOP_SPLIT_JOINED") && *getenv("SAVAGEWIND_COOP_SPLIT_JOINED");
+    if (joined < 0) joined = sw_text(SPLIT_JOINED) && *sw_text(SPLIT_JOINED);
     memset(&host, 0, sizeof host);
     bool known = false;
     if (joined) known = splitaudio_player1(host.pos, &host.area);

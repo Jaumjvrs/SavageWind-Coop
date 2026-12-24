@@ -11,6 +11,7 @@
 #endif
 
 #include "coop_steam.h"
+#include "coop_switch.h"
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "game_file_check.h"
@@ -628,7 +629,7 @@ int main(int argc, char **argv) {
         extern void ui_window_init_hidden(void);
         ui_window_init_hidden();
         // (split banner, runtime/coop_split.cpp) only the boot picture in its quarter until player 1 ends it
-        if (getenv("SAVAGEWIND_COOP_SPLIT_BANNER") && getenv("SAVAGEWIND_COOP_SPLIT_CHILD")) {
+        if (sw_text(SPLIT_BANNER) && sw_text(SPLIT_CHILD)) {
             extern void boot_splash_banner(const char *root);
             boot_splash_banner(root);
         }
@@ -636,9 +637,9 @@ int main(int argc, char **argv) {
 #elif defined(__linux__)
     // (split guests & banner on Linux, runtime/coop_split_linux.inc: open the child pane before boot() so
     // boot_splash_start() draws the boot picture instead of leaving the pane black while swgame.so/RomFS/shaders load)
-    if (mode == LAUNCHER_NONE && getenv("SAVAGEWIND_COOP_SPLIT_CHILD")) {
-        const char *split_boot = getenv("SAVAGEWIND_COOP_SPLITBOOT");
-        int banner = getenv("SAVAGEWIND_COOP_SPLIT_BANNER") != NULL;
+    if (mode == LAUNCHER_NONE && sw_text(SPLIT_CHILD)) {
+        const char *split_boot = sw_text(SPLITBOOT);
+        int banner = sw_text(SPLIT_BANNER) != NULL;
         if (banner || !(split_boot && !strcmp(split_boot, "0"))) {
             extern void ui_window_init_hidden(void);
             ui_window_init_hidden();

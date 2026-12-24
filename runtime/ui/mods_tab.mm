@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "i18n.h"
+#include "../coop_switch.h"
 #include "imgui.h"
 #include "mods_tab.h"
 #include "option_rows.h"
@@ -32,7 +33,7 @@ int g_last_frame = -100;
 bool g_atexit_registered = false;
 
 bool swmmplus_ui_on(void) {
-    const char *e = getenv("SAVAGEWIND_COOP_SWMMPLUS_UI");
+    const char *e = sw_text(SWMMPLUS_UI);
     return !(e && e[0] == '0' && e[1] == '\0');
 }
 

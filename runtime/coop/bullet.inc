@@ -12,7 +12,7 @@ extern uint64_t g_vfr_obj;
 
 static bool bt_trace_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_BTTRACE") && atoi(getenv("SAVAGEWIND_COOP_BTTRACE")) > 0;
+    if (on < 0) on = sw_num(BTTRACE, 0) > 0;
     return on;
 }
 // (dev) SAVAGEWIND_COOP_BTTRACE=1: a line whenever the multiplier table changes
@@ -58,12 +58,12 @@ static struct {
 } bt = {-1, false, 1, 1};
 static bool bullet_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_BULLETTIME", &on);
+    return sw_on_c(BULLETTIME, &on);
 }
 static int bt_slot_index(void) {
     static int s = -2;
     if (s == -2) {
-        const char *e = getenv("SAVAGEWIND_COOP_BTSLOT");
+        const char *e = sw_text(BTSLOT);
         s = e && *e ? atoi(e) : BT_SLOT_DEFAULT;
     }
     return s;

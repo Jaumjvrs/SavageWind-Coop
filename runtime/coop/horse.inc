@@ -47,7 +47,7 @@ static const char *const horse_part_name[HORSE_PARTS] = {"body", "mane", "saddle
 static bool horse_on(void) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_HORSE");
+        on = sw_on(HORSE);
         LOG("[coop] horse: the other player's horse shown (and ours sent): %s\n", on ? "on" : "off");
     }
     return on;
@@ -137,13 +137,12 @@ static bool mount_kind_on(int kind) {
     if (kind < 0 || kind >= MOUNT_KINDS) return false;
     if (kind == MOUNT_HORSE) return true;  // (horse_on() gates every kind)
     if (all < 0) {
-        all = look_on("SAVAGEWIND_COOP_MOUNTS");
+        all = sw_on(MOUNTS);
         LOG("[coop] mounts: the partner's sand seal / Sidon / Master Cycle / wild deer and bears shown: %s\n", all ? "on" : "off");
     }
     if (on[kind] < 0) {
-        static const char *const env[MOUNT_KINDS] = {"", "SAVAGEWIND_COOP_SEAL", "SAVAGEWIND_COOP_SIDON", "SAVAGEWIND_COOP_CYCLE",
-                                                     "SAVAGEWIND_COOP_MOUNTWILD"};
-        on[kind] = all && look_on(env[kind]);
+        on[kind] = all && (kind == MOUNT_SEAL ? sw_on(SEAL) : kind == MOUNT_SIDON ? sw_on(SIDON) :
+                           kind == MOUNT_CYCLE ? sw_on(CYCLE) : sw_on(MOUNTWILD));
     }
     return on[kind];
 }
@@ -172,7 +171,7 @@ static const char *const horse_mane_as[COOP_HORSE_COAT_KINDS] = {
 static bool horse_coat_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_HORSECOAT");
+        const char *e = sw_text(HORSECOAT);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -289,7 +288,7 @@ static void horse_rider_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
 static bool horse_own_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_HORSEOWN");
+        const char *e = sw_text(HORSEOWN);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -367,7 +366,7 @@ static void horse_publish(Cpu *c) {
         static struct HorseRiders rd;
         rd.n = 0;
         memcpy(rd.at, me, 12);
-        if (o.nb && env_on("SAVAGEWIND_COOP_HORSERIDER", &rider_c)) walk_actors(c, horse_rider_name, horse_rider_seen, &rd);
+        if (o.nb && sw_on_c(HORSERIDER, &rider_c)) walk_actors(c, horse_rider_name, horse_rider_seen, &rd);
         int best = -1;
         for (int i = 0; i < o.nb; i++) {
             float bp[3], dummy = actor_dist(o.body[i].actor, me, bp);
@@ -386,7 +385,7 @@ static void horse_publish(Cpu *c) {
                 continue;
             }
             static int mine_c = -1;
-            if (env_on("SAVAGEWIND_COOP_HORSEMINE", &mine_c) &&
+            if (sw_on_c(HORSEMINE, &mine_c) &&
                 (o.body[i].actor != horse_mine.actor || o.body[i].id != horse_mine.id))
                 continue;  // (HORSEMINE) not the horse we rode
             bool saddled = false;
@@ -678,7 +677,7 @@ static bool bone_set(Cpu *c, uint64_t actor, const char *bone, const float m[12]
 static float reins_drift = -1;  // (report) how far Reins_5_L moved from where we put it last frame (0: it stays)
 static void horse_reins_hands(Cpu *c, const CoopHorse *h, const float am_prev[12], const float am[12]) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_REINS");
+    if (on < 0) on = sw_on(REINS);
     // (coop-multi: static float last[3]; -> per avatar, avl)
     // (coop-multi: static bool have_last; -> per avatar, avl)
     uint64_t reins = hr.targets[3];

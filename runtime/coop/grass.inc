@@ -19,17 +19,17 @@
 
 static bool grass_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GRASS") && !strcmp(getenv("SAVAGEWIND_COOP_GRASS"), "0"));
+    if (on < 0) on = sw_on(GRASS);
     return on;
 }
 static bool grass_spear_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GRASSSPEAR") && !strcmp(getenv("SAVAGEWIND_COOP_GRASSSPEAR"), "0"));
+    if (on < 0) on = sw_on(GRASSSPEAR);
     return on;
 }
 static bool grass_rustle_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GRASSRUSTLE") && !strcmp(getenv("SAVAGEWIND_COOP_GRASSRUSTLE"), "0"));
+    if (on < 0) on = sw_on(GRASSRUSTLE);
     return on;
 }
 
@@ -103,7 +103,7 @@ static bool weapon_blunt(const char *name) {
         "Sword_022",  "Sword_040",  "Sword_043",  "Sword_044",  "Sword_048",  "Sword_049",  "Sword_050",  "Sword_060",
         "Sword_061",  "Sword_062"};
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_GRASSBLUNT") && !strcmp(getenv("SAVAGEWIND_COOP_GRASSBLUNT"), "0"));
+    if (on < 0) on = sw_on(GRASSBLUNT);
     if (strncmp(name, "Weapon_", 7)) return false;
     if (!on) return !strcmp(name, "Weapon_Lsword_056");  // (the Korok Leaf blows wind instead: never cut)
     for (size_t i = 0; i < sizeof blunt / sizeof *blunt; i++)
@@ -123,7 +123,7 @@ static bool weapon_blunt(const char *name) {
 static int grass_bend_mode(void) {  // 0 off, 1 directional (default), 2 ripple
     static int m = -1;
     if (m < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_GRASSBEND");
+        const char *e = sw_text(GRASSBEND);
         m = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "ripple") ? 2 : 1;
     }
     return m;
@@ -150,7 +150,7 @@ static void grass_walk(Cpu *c, const CoopState *rs) {
     if (!g) return;
     static float r = -1;
     if (r < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_GRASSBEND_R");
+        const char *e = sw_text(GRASSBEND_R);
         r = e ? (float)atof(e) : 1.0f;
         if (!(r >= 0.2f && r <= 5.0f)) r = 1.0f;
     }
@@ -248,7 +248,7 @@ static void grass_frame(Cpu *c) {
         const float *a0 = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
         static float base = -1;
         if (base < 0) {
-            const char *e = getenv("SAVAGEWIND_COOP_SPINCUT");
+            const char *e = sw_text(SPINCUT);
             base = e ? (float)atof(e) : 4.0f;
             if (!(base >= 1.0f && base <= 15.0f)) base = 4.0f;
         }

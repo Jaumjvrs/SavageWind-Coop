@@ -51,9 +51,9 @@
 #define BEAM_BODY_UP 0.8f         // a player's body centre above the feet / position
 
 static int beams_c = -1, beamlaser_c = -1, beamsound_c = -1;
-static bool beams_on(void) { return env_on("SAVAGEWIND_COOP_BEAMS", &beams_c); }
-static bool beamlaser_on(void) { return beams_on() && env_on("SAVAGEWIND_COOP_BEAMLASER", &beamlaser_c); }
-static bool beamsound_on(void) { return env_on("SAVAGEWIND_COOP_BEAMSOUND", &beamsound_c); }
+static bool beams_on(void) { return sw_on_c(BEAMS, &beams_c); }
+static bool beamlaser_on(void) { return beams_on() && sw_on_c(BEAMLASER, &beamlaser_c); }
+static bool beamsound_on(void) { return sw_on_c(BEAMSOUND, &beamsound_c); }
 static const char *const beam_kind_names[COOP_BEAM_KINDS] = {"GuardianBeam", "GuardianMiniBeam", "GuardianMiniBeam_Junior"};
 static int beam_shots_sent, beam_shots_shown, beam_aims_sent, beam_aims_shown;  // (log / tests)
 
@@ -248,7 +248,7 @@ static bool beam_kind_on(int k) {
     // (2026-11-21) Guardian Scouts' beams (shrine Scouts I-IV, the Junior's) too: the same flight (the beam actor
     // takes its direction from its matrix, its own Speed). SAVAGEWIND_COOP_BEAMSCOUT=0: Stalker / Skywatcher /
     // Turret beams only, as before.
-    return k == 0 || (k > 0 && k < COOP_BEAM_KINDS && env_on("SAVAGEWIND_COOP_BEAMSCOUT", &beamscout_c));
+    return k == 0 || (k > 0 && k < COOP_BEAM_KINDS && sw_on_c(BEAMSCOUT, &beamscout_c));
 }
 struct BeamScan { uint32_t area; uint64_t now; };
 static void beam_shot_send(const struct BeamFlight *f, uint32_t area, const char *nm, uint64_t now);
@@ -571,7 +571,7 @@ static void beam_lasers_view(Cpu *c, uint64_t now) {
         // once the length is sane (the next frame's emit). SAVAGEWIND_COOP_BEAMODDSTOP=0: as before.
         static int oddstop_c = -1;
         if (!(len > 0.2f && len < 300.0f)) {
-            if (v->on && env_on("SAVAGEWIND_COOP_BEAMODDSTOP", &oddstop_c)) {
+            if (v->on && sw_on_c(BEAMODDSTOP, &oddstop_c)) {
                 static unsigned said;
                 if (said++ < 20) LOG("[coop] beams: laser of Guardian %u has an odd length %.1f m: stopped (BEAMODDSTOP)\n", v->hash, len);
                 lview_stop(c, v, false);
@@ -622,7 +622,7 @@ static void beam_lasers_view(Cpu *c, uint64_t now) {
 // stale), and a GuardianBeam we did not create that starts at a copy is deleted (only the owner's beams count).
 // SAVAGEWIND_COOP_BEAMQUIET=0: left as they are.)
 static int beamquiet_c = -1;
-static bool beamquiet_on(void) { return env_on("SAVAGEWIND_COOP_BEAMQUIET", &beamquiet_c); }
+static bool beamquiet_on(void) { return sw_on_c(BEAMQUIET, &beamquiet_c); }
 static struct { uint64_t actor, unit, action, next_find_ns; uint32_t id; bool is_cannon, ai_frozen; } copysrc[BEAM_LASERS];
 static uint64_t copysrc_scan_ns;
 static int beam_copy_kills, beam_copy_dels;
@@ -734,7 +734,7 @@ static void beam_copies_quiet(Cpu *c, const float me[3], uint64_t now) {
         beam_ring(copysrc_seen, NULL);
     }
     static int turret_c = -1;  // (PR 57, TURRETFREEZE) SAVAGEWIND_COOP_TURRETFREEZE=0: off
-    bool turret_freeze = env_on("SAVAGEWIND_COOP_TURRETFREEZE", &turret_c);
+    bool turret_freeze = sw_on_c(TURRETFREEZE, &turret_c);
     for (int i = 0; i < BEAM_LASERS; i++) {
         if (!copysrc[i].actor) continue;
         if (!beam_live(copysrc[i].actor, copysrc[i].unit, copysrc[i].id)) { memset(&copysrc[i], 0, sizeof copysrc[i]); continue; }

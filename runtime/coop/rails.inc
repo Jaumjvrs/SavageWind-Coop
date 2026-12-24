@@ -28,7 +28,7 @@
 #define RAIL_SET_M 8.0f
 
 static int railsync_c = -1;
-static bool railsync_on(void) { return env_on("SAVAGEWIND_COOP_RAILSYNC", &railsync_c); }
+static bool railsync_on(void) { return sw_on_c(RAILSYNC, &railsync_c); }
 
 static struct Rail {
     uint64_t actor, unit;
@@ -139,7 +139,7 @@ static void rails_frame(Cpu *c) {
     if (dt <= 0 || dt > 0.25f) return;
     static float corr_v = -1;
     if (corr_v < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_RAILSYNC_V");
+        const char *e = sw_text(RAILSYNC_V);
         corr_v = e && atof(e) > 0 ? (float)atof(e) : RAIL_SYNC_V;
     }
     for (int i = 0; i < rail_n; i++) {

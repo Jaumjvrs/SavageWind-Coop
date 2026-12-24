@@ -13,7 +13,7 @@ void test_warp_set_hour(float hour);
 static float time_drift_h(void) {
     static float d = -1.0f;
     if (d < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_TIMEDRIFT");
+        const char *e = sw_text(TIMEDRIFT);
         float m = e && *e ? (float)atof(e) : 0.5f;
         d = (m > 0.05f && m < 120.0f ? m : 0.5f) / 60.0f;
     }
@@ -26,7 +26,7 @@ static uint64_t time_hold_until_ns;
 static void time_frame(void) {
     static uint64_t next_ns;
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_TIME") && !strcmp(getenv("SAVAGEWIND_COOP_TIME"), "0"));
+    if (on < 0) on = sw_on(TIME);
     float hour = test_warp_hour(NULL);
     coop_net_set_hour(local_in_world() ? hour : -1.0f);
     uint64_t now = plat_now_ns();
@@ -114,13 +114,13 @@ static uint64_t world_mem;     // guest scratch: SafeString + text (reset on reb
 
 static bool share_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_SHARE") && !strcmp(getenv("SAVAGEWIND_COOP_SHARE"), "0"));
+    if (on < 0) on = sw_on(SHARE);
     return on;
 }
 static float share_radius(void) {
     static float r = -1;
     if (r < 0) {
-        const char *s = getenv("SAVAGEWIND_COOP_SHARE_RADIUS");
+        const char *s = sw_text(SHARE_RADIUS);
         r = s && atof(s) > 0 ? (float)atof(s) : 40.0f;
     }
     return r;
@@ -146,7 +146,7 @@ static void named_add(const char *name, uint32_t hashid, uint64_t now) {
 static bool beast_on(void);  // (beast.inc)
 static bool quests_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_QUESTS") && !strcmp(getenv("SAVAGEWIND_COOP_QUESTS"), "0"));
+    if (on < 0) on = sw_on(QUESTS);
     return on;
 }
 
@@ -155,7 +155,7 @@ static const char *const rune_flags[] = {  // (RUNESHARE; the -Unlock preset's r
     "IsGet_Obj_RemoteBombCube2", "IsGet_Obj_Magnetglove",    "IsGet_Obj_StopTimer",       "IsGet_Obj_IceMaker"};
 static bool runeshare_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_RUNESHARE") && !strcmp(getenv("SAVAGEWIND_COOP_RUNESHARE"), "0"));
+    if (on < 0) on = sw_on(RUNESHARE);
     return on;
 }
 static bool rune_flag(const char *f) {
@@ -184,7 +184,7 @@ static void far_quest_add(const char *name) {
 }
 static bool far_quest_crc(uint32_t crc) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARQUEST") && !strcmp(getenv("SAVAGEWIND_COOP_FARQUEST"), "0"));
+    if (on < 0) on = sw_on(FARQUEST);
     if (!on) return false;
     for (int i = 0; i < far_quest_n; i++)
         if (far_quest[i] == crc) return true;
@@ -197,7 +197,7 @@ static bool far_quest_flag(const char *f) { return far_quest_crc(crc_of(f)); }
 // overlay ('q:Flag' / 'dep:Flag' lines, build_overlay.py write_mod_quests). Flags a game does not have (a partner
 // without the mod) are never set there. SAVAGEWIND_COOP_MODQUESTS=0: off.
 static void mod_quests_add(void) {
-    const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY"), *off = getenv("SAVAGEWIND_COOP_MODQUESTS");
+    const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY"), *off = sw_text(MODQUESTS);
     if (!dir || !*dir || (off && !strcmp(off, "0"))) return;
     char path[600], ln[160];
     snprintf(path, sizeof path, "%s/coop_quests.txt", dir);

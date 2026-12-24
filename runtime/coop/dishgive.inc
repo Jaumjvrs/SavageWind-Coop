@@ -52,7 +52,7 @@ int coop_dish_status(bool recent_only) {
 
 bool coop_dish_enabled(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DISHGIVE");
+    if (on < 0) on = sw_on(DISHGIVE);
     return on && code_matches();
 }
 

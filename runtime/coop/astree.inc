@@ -21,7 +21,7 @@ static int eq_hand_str(Cpu *c, uint64_t actor, char *s, size_t cap) {
 // hands in its own frame, every 6th call, to compare the real player's pose with the figure's
 static void pose_trace(Cpu *c, uint64_t actor, const char *who) {
     static const char *pre = (const char *)1;
-    if (pre == (const char *)1) pre = getenv("SAVAGEWIND_COOP_POSETRACE");
+    if (pre == (const char *)1) pre = sw_text(POSETRACE);
     if (!pre || !*pre || !actor) return;
     const char *n0 = as_layer_name(as_layer_rec(actor, 0, 0)), *n1 = as_layer_name(as_layer_rec(actor, 1, 0));
     if (strcmp(pre, "*") && !starts(n0, pre)) return;
@@ -213,7 +213,7 @@ static const uint8_t astree_str_kinds[COOP_ASIN_STRS] = {44, 45, 47, 48, 49, 54,
 static bool astree_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_ASTREE");
+        const char *e = sw_text(ASTREE);
         on = e && *e ? strcmp(e, "0") != 0 : ASTREE_DEFAULT;
         if (!coop_anim_expanded_on() || !astree_table_ready()) on = 0;  // (SAVAGEWIND_COOP_ANIMATIONS=0: the oldest, plainest path)
         LOG("[coop] tree mode (the player's own AS trees on the avatar): %s\n", on ? "on" : "off");
@@ -286,7 +286,7 @@ static struct { volatile uint16_t as[3]; } pad_dev;  // `coop padas <0.0> [1.0 [
 static bool climbtop_on(void) {
     static int on = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_CLIMBTOP");
+        on = sw_on(CLIMBTOP);
         LOG("[coop] tree: pull-up at the top of a climb keeps its wall angle (CLIMBTOP): %s\n", on ? "on" : "off");
     }
     return on > 0;
@@ -316,7 +316,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
     static float frame_last[ASTREE_N];
     static int restart_on = -1;
     if (restart_on < 0) {
-        restart_on = look_on("SAVAGEWIND_COOP_ASRESTART");
+        restart_on = sw_on(ASRESTART);
         LOG("[coop] tree: restart of the same AS detected by its time object: %s\n", restart_on ? "on" : "off");
     }
     memset(t, 0, sizeof *t);
@@ -373,7 +373,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
             // the same name and restart counter as the last one and the figure played nothing. Each new start of a
             // WeaponEquip* AS now gets its own counter. SAVAGEWIND_COOP_NGSEQ=0: off.
             static int ngseq_c = -1;
-            if (as_idx[i] && starts(n, "WeaponEquip") && env_on("SAVAGEWIND_COOP_NGSEQ", &ngseq_c)) seq[i]++;
+            if (as_idx[i] && starts(n, "WeaponEquip") && sw_on_c(NGSEQ, &ngseq_c)) seq[i]++;
             // (sitcook, 2026-11-19) event / scene ASes the name table does not know (resting at a fire, the cooking
             // demo): their name was never seen; log it once per change so a play log shows what the real Link plays.
             static unsigned unk_said;
@@ -401,7 +401,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
         static int on = -1;
         static uint16_t ng;
         static uint8_t bow, held;
-        if (on < 0) on = look_on("SAVAGEWIND_COOP_NGBOW"), ng = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WeaponEquipNG"),
+        if (on < 0) on = sw_on(NGBOW), ng = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WeaponEquipNG"),
                     bow = (uint8_t)table_index(coop_as_strings, COOP_AS_STRING_COUNT, "WeaponBow");
         bool playing = on && ng && bow && (t->as[0] == ng || t->as[2 * COOP_AS_LAYERS] == ng);
         if (!playing) held = 0;
@@ -414,7 +414,7 @@ static void astree_build(Cpu *c, uint64_t pa, CoopAsTree *t) {
     // each frame our 0.0 / 1.0 / 1.1 / 2.0 with their clip frames (does a cancelled draw / sheathe start mid-clip?)
     {
         static int et = -1;
-        if (et < 0) et = getenv("SAVAGEWIND_COOP_EQUIPTRACE") && atoi(getenv("SAVAGEWIND_COOP_EQUIPTRACE")) > 0;
+        if (et < 0) et = sw_num(EQUIPTRACE, 0) > 0;
         static unsigned ssaid;
         const int li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
         bool any = false;
@@ -509,14 +509,14 @@ static void astree_settle(CoopAsTree *t) {
     static int pad_on = -1;
     static uint16_t pad_as;
     if (pad_on < 0) {
-        pad_on = look_on("SAVAGEWIND_COOP_PAUSE_PAD");
-        const char *e = getenv("SAVAGEWIND_COOP_PAUSE_PAD_AS");
+        pad_on = sw_on(PAUSE_PAD);
+        const char *e = sw_text(PAUSE_PAD_AS);
         // (2026-11-19, user screenshot user_slate_pose_1118.webp: "bent with arms spread, not using the Slate")
         // ItemCommonReady is one clip, Item_IceMaker_Ready: the Cryonis stance. ItemScopeReady (clip Item_Scope_Ready,
         // in the player's own animations) holds the Slate up in front of the face like the real scope / camera.
         // SAVAGEWIND_COOP_SLATEPOSE=0: ItemCommonReady as before. (The SheikPad* AS use Demo_Common_* clips that do
         // not play on the avatar, polish2.)
-        const char *def = look_on("SAVAGEWIND_COOP_SLATEPOSE") ? "ItemScopeReady" : "ItemCommonReady";
+        const char *def = sw_on(SLATEPOSE) ? "ItemScopeReady" : "ItemCommonReady";
         pad_as = as_name_index(e && *e ? e : def);
         if (!pad_as) pad_as = as_name_index(def);
         if (!pad_as) pad_as = as_name_index("ItemCommonReady");
@@ -534,7 +534,7 @@ static void astree_settle(CoopAsTree *t) {
     // paused the face slot is now sent as it is (same name, same restart counter): nothing starts there.
     // SAVAGEWIND_COOP_FACEHOLD=0: FaceDefault as before.
     static int facehold = -1;
-    if (facehold < 0) facehold = look_on("SAVAGEWIND_COOP_FACEHOLD");
+    if (facehold < 0) facehold = sw_on(FACEHOLD);
     uint16_t face_keep[COOP_AS_LAYERS];
     for (int l = 0; l < COOP_AS_LAYERS; l++) face_keep[l] = t->as[3 * COOP_AS_LAYERS + l];
     for (int i = 0; i < ASTREE_N; i++) t->as[i] = 0;
@@ -559,7 +559,7 @@ static void astree_publish(Cpu *c, uint64_t pa) {
     if (pa && astree_table_ready()) astree_build(c, pa, &t);
     else memset(&t, 0, sizeof t);
     static int settle_on = -1;
-    if (settle_on < 0) settle_on = look_on("SAVAGEWIND_COOP_PAUSE_IDLE");
+    if (settle_on < 0) settle_on = sw_on(PAUSE_IDLE);
     static bool was_paused;
     bool paused = pa && settle_on && local_paused() && (t.flags & COOP_ASTREE_VALID);
     if (paused != was_paused) LOG("[coop] tree: game %s\n", paused ? "paused (menu): the avatar is sent idle" : "running again");
@@ -572,7 +572,7 @@ static void astree_publish(Cpu *c, uint64_t pa) {
     static int nores_on = -1;
     static uint16_t nores_as;
     static uint8_t nores_seq;
-    if (nores_on < 0) nores_on = look_on("SAVAGEWIND_COOP_NORESUME");
+    if (nores_on < 0) nores_on = sw_on(NORESUME);
     if (nores_on && paused && !was_paused) {
         const char *n0 = t.as[0] && t.as[0] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[0]] : "";
         bool oneshot = n0[0] && strcmp(astree_family_idle(n0), n0) && !strstr(n0, "Wait") && !strstr(n0, "Move") &&
@@ -654,7 +654,7 @@ static bool astree_avatar_nocking(void) {
 // SAVAGEWIND_COOP_IDLESYNC=0: off (with an overlay built with it on, the figure then never fidgets).
 static bool idlesync_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_IDLESYNC"),
+    if (on < 0) on = sw_on(IDLESYNC),
                 LOG("[coop] tree: the partner's idle fidgets follow the sender's (idle sync): %s\n", on ? "on" : "off");
     return on;
 }
@@ -859,7 +859,7 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
     // figure blended into it over the AS-to-AS frames, so the hand travelled to the weapon) a draw / sheathe starts
     // with no blend, as the game's own cancelled draw does. SAVAGEWIND_COOP_DRAWSNAP=0: blended, as before.
     static int snap_on = -1;
-    if (snap_on < 0) snap_on = look_on("SAVAGEWIND_COOP_DRAWSNAP");
+    if (snap_on < 0) snap_on = sw_on(DRAWSNAP);
     bool snap = snap_on && name && (starts(name, "WeaponEquip") || starts(name, "CoopEquip") ||
                                     starts(name, "ItemEquipLeft") || starts(name, "GuardEquip"));
     if (snap && s < 3) astree_snapped = true;  // (SNAPHIDE, gear_frame)
@@ -867,7 +867,7 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
         if (astree.targets[k]) {
             if (name) {
                 play_anim_lm(c, astree.targets[k], name, s, l, !snap);
-                if (k && getenv("SAVAGEWIND_COOP_TARGETDIAG")) {  // (dev: does every puppet (hair...) take the AS?)
+                if (k && sw_text(TARGETDIAG)) {  // (dev: does every puppet (hair...) take the AS?)
                     const char *got = as_layer_name(as_layer_rec(astree.targets[k], s, l));
                     static unsigned said;
                     if (strcmp(got, name) && said++ < 60)
@@ -900,7 +900,7 @@ static bool astree_attn_upper(const char *n) {
 }
 static bool astree_guardsync_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_GUARDSYNC"),
+    if (on < 0) on = sw_on(GUARDSYNC),
                 LOG("[coop] tree: shield guard / lock-on upper body like the player (weights, phase order): %s\n", on ? "on" : "off");
     return on;
 }
@@ -930,7 +930,7 @@ static const char *astree_family_idle(const char *n) {
 static struct { uint16_t as; uint8_t seq, replays, ended_frames; bool idle; } astree_end;
 static void astree_ended_guard(Cpu *c) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ENDGUARD");
+    if (on < 0) on = sw_on(ENDGUARD);
     uint64_t a = astree.targets[0];
     int l0 = 0, u0 = 1 * COOP_AS_LAYERS;
     if (!on || !a || !astree.as[l0]) return;
@@ -998,10 +998,10 @@ static bool as_layer_sync_ok(Cpu *c, uint64_t rec) {
 static void astree_phase_lock(Cpu *c) {
     static int on = -1, gate = -1;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_PHASELOCK");
+        on = sw_on(PHASELOCK);
         if (on && LD32(A_AS_SYNC_LAYER) != 0xb940b808u) { on = 0; LOG("[coop] tree: layer phase sync function differs: phase lock off\n"); }
         LOG("[coop] tree: phase lock (avatar layers + armor puppets kept in step) %s\n", on ? "on" : "off");
-        gate = look_on("SAVAGEWIND_COOP_PHASEGATE");
+        gate = sw_on(PHASEGATE);
         if (gate && LD32(A_AS_LAYER_SYNC_OK) != 0xa9be7bfdu) { gate = 0; LOG("[coop] tree: layer sync check differs: phase gate off\n"); }
         LOG("[coop] tree: 1.1 takes 0.0's phase only when the game's check allows (phase gate) %s\n", gate ? "on" : "off");
     }
@@ -1039,7 +1039,7 @@ static void astree_phase_lock(Cpu *c) {
     // g3: the puppets picked the same transition again.)
     // SAVAGEWIND_COOP_CLIPMATCH=0: off.
     static int clipmatch = -1;
-    if (clipmatch < 0) clipmatch = look_on("SAVAGEWIND_COOP_CLIPMATCH");
+    if (clipmatch < 0) clipmatch = sw_on(CLIPMATCH);
     static unsigned clip_said;
     for (int k = 1; k < ASTREE_TARGETS; k++) {
         uint64_t p = astree.targets[k];
@@ -1073,7 +1073,7 @@ static void astree_phase_lock(Cpu *c) {
                             // copy) never does: the puppet plays the copy that always does (SAVAGEWIND_COOP_ARMWAITT=0
                             // off; with an old overlay without it the CoopWait replay below).
                             static int armwait_t = -1;
-                            if (armwait_t < 0) armwait_t = look_on("SAVAGEWIND_COOP_ARMWAITT");
+                            if (armwait_t < 0) armwait_t = sw_on(ARMWAITT);
                             if (armwait_t && !strcmp(na, "Wait") && fa[5] + 0.5f < fp[5]) {
                                 play_anim_l(c, p, "CoopArmWaitT", s, l);
                                 if (!strcmp(as_layer_name(as_layer_rec(p, s, l)), "CoopArmWaitT")) {
@@ -1116,7 +1116,7 @@ static void astree_map(CoopAsTree *t) {
     static int on = -1;
     static uint16_t swimdash, swimmove, slip, slipland;
     if (on < 0) {
-        on = look_on("SAVAGEWIND_COOP_ASMAP");
+        on = sw_on(ASMAP);
         swimdash = as_name_index("SwimDash"), swimmove = as_name_index("SwimMove");
         slip = as_name_index("SlippingDown"), slipland = as_name_index("SlippingDownLand");
         LOG("[coop] tree: AS mapping (SwimDash -> SwimMove, SlippingDown -> SlippingDownLand) %s\n", on ? "on" : "off");
@@ -1131,7 +1131,7 @@ static void astree_map(CoopAsTree *t) {
         // made this mapping was seen before the restart rule and the ended-AS guard above existed: the avatar plays
         // SwimDash again. SAVAGEWIND_COOP_SWIMDASHMAP=1: the old SwimMove stand-in, if the bind pose comes back.)
         static int dashmap = -1;
-        if (dashmap < 0) dashmap = getenv("SAVAGEWIND_COOP_SWIMDASHMAP") && getenv("SAVAGEWIND_COOP_SWIMDASHMAP")[0] == '1';
+        if (dashmap < 0) dashmap = sw_on(SWIMDASHMAP);
         if (dashmap && swimdash && swimmove && from == swimdash) to = swimmove, t->f[0] = 1.0f;  // (kind 0 StickValue: the fast stroke)
         else if (slip && slipland && from == slip) to = slipland;
         if (!to) continue;
@@ -1154,7 +1154,7 @@ static void astree_upper_weight(void) {
     static int on = -1;
     // (coop-multi: static bool zeroed[ASTREE_TARGETS]; -> per avatar, avl)
     // (coop-multi: static uint64_t was[ASTREE_TARGETS]; -> per avatar, avl)
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_UPPER11"),
+    if (on < 0) on = sw_on(UPPER11),
                 LOG("[coop] tree: upper-body actions of 1.1 shown (1.0 weight 0 under them): %s\n", on ? "on" : "off");
     if (!on) return;
     static unsigned said;
@@ -1173,7 +1173,7 @@ static void astree_upper_weight(void) {
         // a hand (gear_frame: upper_hold_in_hand), those loops count as actions too (1.0 weight 0, as on the player).
         // Unarmed idle / walk unchanged. SAVAGEWIND_COOP_HOLDUPPER=0: off.
         static int hold_up = -1;
-        if (hold_up < 0) hold_up = look_on("SAVAGEWIND_COOP_HOLDUPPER");
+        if (hold_up < 0) hold_up = sw_on(HOLDUPPER);
         bool hold_loop = hold_up && upper_hold_in_hand && n1[0] && astree_upper_loop(n1) &&
                          (starts(n1, "Wait") || starts(n1, "Move")) && !astree_attn_upper(n1);
         bool action = n1[0] && (!astree_upper_loop(n1) || hold_loop || (astree_guardsync_on() && astree_attn_upper(n1))) &&
@@ -1207,7 +1207,7 @@ static void astree_horse_aim(Cpu *c, const CoopAsTree *t) {
     // (coop-multi: static bool set[ASTREE_TARGETS]; -> per avatar, avl)
     // (coop-multi: static uint64_t was[ASTREE_TARGETS]; -> per avatar, avl)
     // (coop-multi: static float w01_was[ASTREE_TARGETS]; -> per avatar, avl)
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_HORSEAIM"), LOG("[coop] tree: horseback bow body twist %s\n", on ? "on" : "off");
+    if (on < 0) on = sw_on(HORSEAIM), LOG("[coop] tree: horseback bow body twist %s\n", on ? "on" : "off");
     unsigned v = t ? t->horse_aim[0] | (unsigned)t->horse_aim[1] << 8 : 0;
     static unsigned said;
     for (int k = 0; k < ASTREE_TARGETS; k++) {
@@ -1294,7 +1294,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     // frame). `coop equipon 0|1` switches the EQUIPON promotion live (equipon_dev).
     {
         static int et = -1;
-        if (et < 0) et = getenv("SAVAGEWIND_COOP_EQUIPTRACE") && atoi(getenv("SAVAGEWIND_COOP_EQUIPTRACE")) > 0;
+        if (et < 0) et = sw_num(EQUIPTRACE, 0) > 0;
         static unsigned esaid;
         uint64_t av = astree.targets[0];
         const int li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
@@ -1336,7 +1336,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int equipng_on = -1;
         static uint16_t equipng_idx;
         if (equipng_on < 0) {
-            equipng_on = look_on("SAVAGEWIND_COOP_EQUIPNG");
+            equipng_on = sw_on(EQUIPNG);
             equipng_idx = as_name_index("WeaponEquipNG");
             LOG("[coop] tree: unarmed WeaponEquipNG upper-body promotion: %s\n", equipng_on ? "on" : "off");
         }
@@ -1356,7 +1356,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static uint16_t on_idx, off_idx;
         if (equipon_dev >= 0) equipon_on = equipon_dev, equipon_dev = -1;  // (`coop equipon`, dev)
         if (equipon_on < 0) {
-            equipon_on = look_on("SAVAGEWIND_COOP_EQUIPON");
+            equipon_on = sw_on(EQUIPON);
             on_idx = as_name_index("WeaponEquipOn"), off_idx = as_name_index("WeaponEquipOff");
             LOG("[coop] tree: armed draw/sheathe upper-body promotion: %s\n", equipon_on ? "on" : "off");
         }
@@ -1369,7 +1369,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static uint16_t eq_as;
         static uint8_t eq_seq;
         static bool eq_ok;
-        if (equiplate < 0) equiplate = look_on("SAVAGEWIND_COOP_EQUIPLATE");
+        if (equiplate < 0) equiplate = sw_on(EQUIPLATE);
         bool eq_cand = t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] == t.as[arm];
         // (EQUIPIDLE, 2026-12-09, GitHub #105 "draw / sheathe animations broken"; probe_weap105 EQUIPTRACE: EVERY sheathe
         // starts with the sender's 1.1 still in its idle loop WaitUpper / MoveUpper for 4-9 frames, so EQUIPLATE never
@@ -1377,7 +1377,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         // 1.1 does not count as busy: the draw / sheathe is promoted from its first frame and that loop is dropped while
         // it plays. SAVAGEWIND_COOP_EQUIPIDLE=0: off.
         static int equipidle = -1;
-        if (equipidle < 0) equipidle = look_on("SAVAGEWIND_COOP_EQUIPIDLE");
+        if (equipidle < 0) equipidle = sw_on(EQUIPIDLE);
         bool up_idle = equipidle && t.as[up] && t.as[up] < COOP_AS_NAME_COUNT &&
                        astree_upper_loop(coop_as_names[t.as[up]]) && !starts(coop_as_names[t.as[up]], "WaitAttention") &&
                        !starts(coop_as_names[t.as[up]], "MoveAttention");
@@ -1402,7 +1402,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int stanceoff = -1;
         static uint16_t so_done_as;
         static uint8_t so_done_seq;
-        if (stanceoff < 0) stanceoff = look_on("SAVAGEWIND_COOP_STANCEOFF");
+        if (stanceoff < 0) stanceoff = sw_on(STANCEOFF);
         const char *upn = t.as[up] && t.as[up] < COOP_AS_NAME_COUNT ? coop_as_names[t.as[up]] : "";
         bool so_up_free = !upn[0] || astree_upper_loop(upn) || starts(upn, "WaitAttention") || starts(upn, "MoveAttention");
         // (2026-12-14, play test: in the fighting stance without a shield he still does the shield animation;
@@ -1418,7 +1418,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         // overlay has them (astree_play_all falls back to the plain clip otherwise). SAVAGEWIND_COOP_STANCENS=0: the
         // 12-14 rule (no STANCEOFF without a shield).
         static int stancens = -1;
-        if (stancens < 0) stancens = look_on("SAVAGEWIND_COOP_STANCENS");
+        if (stancens < 0) stancens = sw_on(STANCENS);
         if (!stancens && so_up_free && coop_net_get_remote(&so_rs, &so_age) && !so_rs.gear[COOP_GEAR_SHIELD].name[0])
             so_up_free = false;
         if (stanceoff && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] != t.as[arm] && so_up_free &&
@@ -1462,8 +1462,8 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int eh_on = -1, eh_cut = -1;
         static uint16_t eh_as;
         static uint8_t eh_seq, eh_w;
-        if (eh_on < 0) eh_on = look_on("SAVAGEWIND_COOP_EQUIPHOLD");
-        if (eh_cut < 0) eh_cut = look_on("SAVAGEWIND_COOP_EQUIPCUT");
+        if (eh_on < 0) eh_on = sw_on(EQUIPHOLD);
+        if (eh_cut < 0) eh_cut = sw_on(EQUIPCUT);
         bool eq0 = eh_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
         uint16_t ek = eq0 ? t.as[0] : 0;
         uint8_t es = eq0 ? t.seq[0] : 0;
@@ -1476,7 +1476,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     }
     astree_map(&t);
     if (nodepos_av_on < 0) {
-        nodepos_av_on = look_on("SAVAGEWIND_COOP_NODEPOS_AVATAR");
+        nodepos_av_on = sw_on(NODEPOS_AVATAR);
         LOG("[coop] tree: NodePos puppets follow the avatar's choice: %s\n", nodepos_av_on ? "on" : "off");
     }
     if (astree.active && eat_frame(c, &t, &resync)) return true;  // (coop/eat.inc: the other player eats in the menu)
@@ -1491,7 +1491,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int on = -1;
         static uint16_t off_as, wa_as;
         static uint8_t held;
-        if (on < 0) on = look_on("SAVAGEWIND_COOP_OFFHOLD"),
+        if (on < 0) on = sw_on(OFFHOLD),
                     off_as = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WeaponEquipOff"),
                     wa_as = (uint16_t)table_index(coop_as_names, COOP_AS_NAME_COUNT, "WaitAttention");
         bool off = on && off_as && wa_as && eqc_raw == off_as && t.as[0] == wa_as;  // (as sent: STANCEOFF may have moved it)
@@ -1521,12 +1521,12 @@ static bool astree_frame(Cpu *c, bool resync) {
         static uint16_t ev_as;
         static uint8_t ev_seq, ev_w;
         static uint64_t ev_ns;
-        if (ev_on < 0) ev_on = look_on("SAVAGEWIND_COOP_EQUIPVARIANT");
+        if (ev_on < 0) ev_on = sw_on(EQUIPVARIANT);
         uint64_t now = plat_now_ns();
         bool eq0 = ev_on && t.as[0] && t.as[0] < COOP_AS_NAME_COUNT && starts(coop_as_names[t.as[0]], "WeaponEquipO");
         // (EQUIPCUT: also a draw / sheathe that plays only on the arm, 2.0 as sent; STANCEOFF may have moved it to 1.1)
         static int ev_cut = -1;
-        if (ev_cut < 0) ev_cut = look_on("SAVAGEWIND_COOP_EQUIPCUT");
+        if (ev_cut < 0) ev_cut = sw_on(EQUIPCUT);
         uint16_t ek = eq0 ? t.as[0] : 0;
         uint8_t es = eq0 ? t.seq[0] : 0;
         bool kst = eq0 && start[0];
@@ -1580,7 +1580,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     static uint16_t face_default, fprev_as[COOP_AS_LAYERS], fskip_as[COOP_AS_LAYERS];
     static uint8_t fprev_seq[COOP_AS_LAYERS], fskip_seq[COOP_AS_LAYERS];
     if (retface_on < 0) {
-        retface_on = look_on("SAVAGEWIND_COOP_RETURNFACE");
+        retface_on = sw_on(RETURNFACE);
         face_default = as_name_index("FaceDefault");
         LOG("[coop] tree: a face coming back after the partner's menu is not a new start (RETURNFACE): %s\n",
             retface_on ? "on" : "off");
@@ -1593,7 +1593,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     // avatar is at. SAVAGEWIND_COOP_EQUIPCARRY=0: off.
     {
         static int ns_on = -1;
-        if (ns_on < 0) ns_on = look_on("SAVAGEWIND_COOP_NOSHIELD");
+        if (ns_on < 0) ns_on = sw_on(NOSHIELD);
         const int u0 = 1 * COOP_AS_LAYERS;
         // (2026-12-14, #122 FairoxSama + play test: the partner still sheathes a shield he doesn't have at
         // one timing: in lock-on and when a sheathe cuts a draw the avatar plays the draw / sheathe in 1.1 (1.0 = Wait /
@@ -1611,7 +1611,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     static int eqc_on = -1;
     static uint16_t eqc_as;
     static uint8_t eqc_seq;
-    if (eqc_on < 0) eqc_on = look_on("SAVAGEWIND_COOP_EQUIPCARRY");
+    if (eqc_on < 0) eqc_on = sw_on(EQUIPCARRY);
     bool eqc_is = eqc_on && eqc_raw && eqc_raw < COOP_AS_NAME_COUNT && starts(coop_as_names[eqc_raw], "WeaponEquip");
     const int eqc_li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
     float eqc_frame = 0;
@@ -1633,7 +1633,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     // pose and blends out of it. In a frame where a draw / sheathe starts, layers now stop with no fade, as the
     // player's cut does (arm 5 cm, weapon 13 cm / 21 deg). SAVAGEWIND_COOP_DRAWSTOP=0: off.
     static int drawstop_on = -1;
-    if (drawstop_on < 0) drawstop_on = look_on("SAVAGEWIND_COOP_DRAWSTOP");
+    if (drawstop_on < 0) drawstop_on = sw_on(DRAWSTOP);
     bool eq_starts = false;
     for (int i = 0; drawstop_on && i < ASTREE_N; i++)
         if (start[i] && t.as[i] && i / COOP_AS_LAYERS < 3) {
@@ -1697,7 +1697,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     // avatar really plays in 0.0 / 1.0 / 1.1 and their frames (the throw showed no swing on the avatar)
     {
         static int tt = -1;
-        if (tt < 0) tt = getenv("SAVAGEWIND_COOP_THROWTRACE") && atoi(getenv("SAVAGEWIND_COOP_THROWTRACE")) > 0;
+        if (tt < 0) tt = sw_num(THROWTRACE, 0) > 0;
         static unsigned tsaid;
         if (tt && astree.targets[0] && t.as[0] && starts(coop_as_names[t.as[0]], "WeaponThrow") && tsaid++ < 400) {
             char s[400];

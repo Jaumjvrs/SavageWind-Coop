@@ -41,7 +41,7 @@ static uint64_t lookvoice_ns;  // the last one played (throttle)
 
 static bool lookvoice_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_LOOKVOICE") && !strcmp(getenv("SAVAGEWIND_COOP_LOOKVOICE"), "0"));
+    if (on < 0) on = sw_on(LOOKVOICE);
     return on;
 }
 // (#30) Does this game play look voices at all? Off: a game with no sound, or split player 2 on shared speakers.
@@ -49,7 +49,7 @@ static bool lookvoice_audible(void) {
     static int on = -1, gen;
     if (on < 0 || gen != split_audio_generation()) {  // (Player 2 sound changed live: runtime/split_audio.h)
         gen = split_audio_generation();
-        const char *sw = getenv("SAVAGEWIND_COOP_LOOKVOICESPLIT");
+        const char *sw = sw_text(LOOKVOICESPLIT);
         const char *na = getenv("SAVAGEWIND_NO_AUDIO");
         bool silent = na && *na && strcmp(na, "0");
         on = (sw && !strcmp(sw, "0")) || !(silent || split_audio_shared());
@@ -65,7 +65,7 @@ static bool lookvoice_audible(void) {
 // starts and one already playing is cut (lookvoice_pause_frame, every game frame). SAVAGEWIND_COOP_LVPAUSE=0: off.
 static bool lookvoice_paused(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_LVPAUSE") && !strcmp(getenv("SAVAGEWIND_COOP_LVPAUSE"), "0"));
+    if (on < 0) on = sw_on(LVPAUSE);
     return on && g_site.pause_state && LD32(g_site.pause_state) != 0;
 }
 static void lookvoice_pause_frame(void) {
@@ -79,7 +79,7 @@ static void lookvoice_pause_frame(void) {
 }
 // (#30) The device: split player 2 on its own device plays them there (as runtime/services/audio.c output_device)
 static SDL_AudioDeviceID lookvoice_device(void) {
-    const char *sw = getenv("SAVAGEWIND_COOP_LOOKVOICESPLIT");
+    const char *sw = sw_text(LOOKVOICESPLIT);
     const char *want = sw && !strcmp(sw, "0") ? NULL : split_audio_device();
     if (!want || !*want) return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     int n = 0;
@@ -146,7 +146,7 @@ static int lookvoice_partner_look(void) {
 // voice the Link figure with our character's voice, so its Voice AS is skipped (astree.inc) and Link's bank played.
 static bool lookvoice_link_partner(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_LINKVOICE") && !strcmp(getenv("SAVAGEWIND_COOP_LINKVOICE"), "0"));
+    if (on < 0) on = sw_on(LINKVOICE);
     if (!on || !lookvoice_on()) return false;
     int pid = multi_in_pid();
     if (pid < 0) pid = coop_net_partner_id();
@@ -323,7 +323,7 @@ static bool lookvoice_play_key(const char *key, float dist, int look_override) {
 #define LOOKVOICE_GAP_NS 120000000ull
 static bool facevoice_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_FACEVOICE");
+    if (on < 0) on = sw_on(FACEVOICE);
     return on;
 }
 static void lookvoice_play_as(Cpu *c, const char *as) {

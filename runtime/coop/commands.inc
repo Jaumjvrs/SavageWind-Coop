@@ -1541,7 +1541,7 @@ RT_ON_RESET(coop_reset) {
     memset(&last_local, 0, sizeof last_local);
     magbeam_local_active = false;
     static int resetclean_c = -1;
-    bool clean_new = env_on("SAVAGEWIND_COOP_RESETCLEAN", &resetclean_c);
+    bool clean_new = sw_on_c(RESETCLEAN, &resetclean_c);
     anim_mem = 0;
     outfit_out = 0;
     create_mem = 0;
@@ -1559,7 +1559,6 @@ RT_ON_RESET(coop_reset) {
     memset(stumps_seen, 0, sizeof stumps_seen);
     stumps_next = 0;
     rb_mem = 0;
-    actlist_mem = 0;
     flinch_mem = 0;
     tgt_link_mem = 0;
     brot_mem = 0;

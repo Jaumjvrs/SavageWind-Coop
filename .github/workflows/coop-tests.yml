@@ -25,7 +25,7 @@ jobs:
           update: false
           install: mingw-w64-ucrt-x86_64-clang
       - run: clang -O1 -Iruntime tests/test_coop_net.c -lws2_32 -liphlpapi -o test_coop_net.exe
-      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin utf8; do ./test_coop_net.exe $m || exit 1; done
+      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin startstop utf8; do ./test_coop_net.exe $m || exit 1; done
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian.exe
       - run: ./test_coop_guardian.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed.c -o test_coop_downed.exe && ./test_coop_downed.exe
@@ -40,3 +40,17 @@ jobs:
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_objects.c -o test_coop_objects.exe && ./test_coop_objects.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_share_idempotency.c -o test_coop_share_idempotency.exe && ./test_coop_share_idempotency.exe
       - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_orbcatch.c -o test_coop_orbcatch.exe && ./test_coop_orbcatch.exe
+
+  # The same network tests under clang's checkers: "thread" finds two threads using the same data without a lock,
+  # "address,undefined" finds reads and writes outside a buffer. Any report fails the job.
+  checkers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [thread, "address,undefined"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: clang -O1 -g -fsanitize=${{ matrix.check }} -fno-sanitize=function -fno-sanitize-recover=undefined -Iruntime -D_GNU_SOURCE tests/test_coop_net.c -o test_coop_net -lpthread -lm -ldl
+      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin startstop utf8; do echo "== $m"; setarch -R ./test_coop_net $m || exit 1; done

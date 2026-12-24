@@ -24,7 +24,7 @@ static float AIMF(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 
 static bool aim_on(void) {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_AIM");
+        const char *e = sw_text(AIM);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -201,7 +201,7 @@ static void aim_unlink(Cpu *c) {
 #define BMOD_QUARANTINE_NS 30000000000ull  // (SAVAGEWIND_COOP_BMODREUSE_MS=<ms>: dev override for probes)
 static uint64_t bmod_quarantine_ns(void) {
     static int ms = -1;
-    if (ms < 0) ms = getenv("SAVAGEWIND_COOP_BMODREUSE_MS") ? atoi(getenv("SAVAGEWIND_COOP_BMODREUSE_MS")) : (int)(BMOD_QUARANTINE_NS / 1000000);
+    if (ms < 0) ms = sw_num(BMODREUSE_MS, (int)(BMOD_QUARANTINE_NS / 1000000));
     return ms < 0 ? 0 : (uint64_t)ms * 1000000ull;
 }
 static struct { uint64_t node, at; } bmod_pool[BMOD_POOL];
@@ -212,7 +212,7 @@ static int bmodreuse_c = -1;
 // the same actor would pool a node still linked in that live actor's modifier list, and reuse after 30 s would link it
 // into a second list. The leak is small (0x140 bytes per node); SAVAGEWIND_COOP_BMODREUSE=1 turns the pool on.
 static bool bmodreuse_on(void) {
-    if (bmodreuse_c < 0) bmodreuse_c = getenv("SAVAGEWIND_COOP_BMODREUSE") && !strcmp(getenv("SAVAGEWIND_COOP_BMODREUSE"), "1");
+    if (bmodreuse_c < 0) bmodreuse_c = sw_on(BMODREUSE);
     return bmodreuse_c;
 }
 static void bmod_release(uint64_t *node) {  // (the caller's pointer is cleared)

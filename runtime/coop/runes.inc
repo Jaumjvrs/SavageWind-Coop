@@ -15,7 +15,7 @@
 #define STASIS_ENTRY0 0x60
 static bool stasis_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_STASIS") && !strcmp(getenv("SAVAGEWIND_COOP_STASIS"), "0"));
+    if (on < 0) on = sw_on(STASIS);
     return on;
 }
 // (n5, 2026-11-17: the other player's Stasis did not show on the local screen) The frozen copy is given the look the
@@ -33,7 +33,7 @@ static bool stasis_on(void) {
 static int stasis_fx_mode(void) {  // 0 off, 1 messages, 2 elink
     static int m = -1;
     if (m < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_STASISFX");
+        const char *e = sw_text(STASISFX);
         m = !e || !*e || !strcmp(e, "1") ? 1 : !strcmp(e, "elink") ? 2 : 0;
     }
     return m;
@@ -100,7 +100,7 @@ static bool stasis_msg(Cpu *c, uint64_t actor, uint32_t msg) {
     return true;
 }
 static uint32_t stasis_fx_msg(bool on) {
-    const char *e = getenv(on ? "SAVAGEWIND_COOP_STASISFX_ON" : "SAVAGEWIND_COOP_STASISFX_OFF");
+    const char *e = on ? sw_text(STASISFX_ON) : sw_text(STASISFX_OFF);
     return e && *e ? (uint32_t)strtoul(e, NULL, 16) : on ? STASIS_MSG_LOCK : STASIS_MSG_RELEASE;
 }
 // (n6, STASISCD) After the shown-only lock ends, our manager's own release (FUN_7100b3d194, run by its calc once no
@@ -146,7 +146,7 @@ static void stasis_native_copy(Cpu *c, uint64_t actor, bool start, uint32_t msg)
     }
     if (!start && actor != stasis_shown) return;
     uint64_t mgr = stasis_mgr();
-    if (start && mgr && env_on("SAVAGEWIND_COOP_STASISCD", &stasiscd_c)) {  // (STASISCD: the recharge before)
+    if (start && mgr && sw_on_c(STASISCD, &stasiscd_c)) {  // (STASISCD: the recharge before)
         memcpy(&stasis_cd.saved, (const void *)(uintptr_t)(mgr + STASIS_RECHARGE), 4);
         if (!(stasis_cd.saved >= 0 && stasis_cd.saved < 100000)) stasis_cd.saved = 0;
         stasis_cd.armed = true, stasis_cd.watch = false, stasis_cd.lock_ns = plat_now_ns();
@@ -191,7 +191,7 @@ static void stasis_fx(Cpu *c, uint64_t actor, bool start) {
 #define ICE_KILL_NS 3000000000ull  // a block we asked to break still here after this: deleted by force
 static bool cryonis_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_CRYONIS") && !strcmp(getenv("SAVAGEWIND_COOP_CRYONIS"), "0"));
+    if (on < 0) on = sw_on(CRYONIS);
     return on;
 }
 struct Ice {
@@ -225,11 +225,11 @@ static volatile int ice_dev_make, ice_dev_break;  // `coop icemake`, `coop icebr
                             //  2.5 s and 4 s = full height ~4 m, Link stands on it)
 #define ICE_RUNE_NS 3000000000ull  // our rune aimed this recently: a copy that vanished was broken by our player
 static int icecopy_c = -1, icegrace_c = -1;
-static bool icecopy_on(void) { return env_on("SAVAGEWIND_COOP_ICECOPY", &icecopy_c); }
-static bool icegrace_on(void) { return env_on("SAVAGEWIND_COOP_ICEGRACE", &icegrace_c); }
+static bool icecopy_on(void) { return sw_on_c(ICECOPY, &icecopy_c); }
+static bool icegrace_on(void) { return sw_on_c(ICEGRACE, &icegrace_c); }
 static uint64_t icecopy_ai_ns(void) {
     static int ms = -1;
-    if (ms < 0) ms = getenv("SAVAGEWIND_COOP_ICECOPY_AI_MS") ? atoi(getenv("SAVAGEWIND_COOP_ICECOPY_AI_MS")) : ICECOPY_AI_MS;
+    if (ms < 0) ms = sw_num(ICECOPY_AI_MS, ICECOPY_AI_MS);
     if (ms < 0) ms = 0;
     return (uint64_t)ms * 1000000ull;
 }
@@ -241,7 +241,7 @@ static volatile int ice_dev_copy;  // `coop icecopy` (dev)
 #define ICE_RUNE_CRYONIS 4
 #define ICE_OWN_REACH 60.0f  // metres from our Link: Cryonis cannot reach a block further away
 static int iceown_c = -1;
-static bool iceown_on(void) { return env_on("SAVAGEWIND_COOP_ICEOWN", &iceown_c); }
+static bool iceown_on(void) { return sw_on_c(ICEOWN, &iceown_c); }
 static uint64_t cryonis_aim_ns, aim_seen_ns;
 
 static bool ice_name(const char *n) { return !strcmp(n, ICE_NAME); }
@@ -292,7 +292,7 @@ static int icekeep_c = -1;
 // is kept off there (objects.inc): touching it broke the block (probe 2026-11-17).
 static int icesafe_c = -1;
 static bool ice_mine_near(const float p[3]) {
-    if (!ice_mine_n || !env_on("SAVAGEWIND_COOP_ICESAFE", &icesafe_c)) return false;
+    if (!ice_mine_n || !sw_on_c(ICESAFE, &icesafe_c)) return false;
     for (int i = 0; i < ice_mine_n; i++) {
         const struct Ice *b = &ice_mine[i];
         if (!in_guest(b->actor)) continue;  // (not b->idle: it stays set after a late placement)
@@ -382,7 +382,7 @@ static void ice_frame(Cpu *c) {
     if (here != ice_area || !local_in_world()) {  // (a load: the blocks are gone)
         if (ice_mine_n || ice_copy_n)
             LOG("[coop] cryonis: %d blocks, %d copies forgotten (area change or load)\n", ice_mine_n, ice_copy_n);
-        if (ice_copy_n && here == ice_area && env_on("SAVAGEWIND_COOP_ICEKEEP", &icekeep_c))
+        if (ice_copy_n && here == ice_area && sw_on_c(ICEKEEP, &icekeep_c))
             memcpy(ice_gone_copy, ice_copy, sizeof *ice_copy * (size_t)ice_copy_n), ice_gone_n = ice_copy_n,
                 ice_gone_ns = now;
         else if (here != ice_area)

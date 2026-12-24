@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "../coop_switch.h"
 
 #include "coop_menu.h"
 #include "i18n.h"
@@ -357,7 +358,7 @@ int split_row_slot(int id) {  // whose row: 1 = player 2 .. 3 = player 4
 const char *const k_split_music[SPLIT_MUSIC_COUNT] = {"Auto", "On", "Off"};
 // (2026-12-04) Player 2 sound applies at once to a player 2 who plays (runtime/split_audio.h) unless switched off
 bool split_audio_not_live() {
-    const char *v = getenv("SAVAGEWIND_COOP_SPLITAUDIOLIVE");
+    const char *v = sw_text(SPLITAUDIOLIVE);
     return v && !strcmp(v, "0");
 }
 // (split layout and player 2's controller: g_settings.split_layout / split_pad, saved since 0.1.1)
@@ -388,7 +389,7 @@ int mic_count(void) {
     return 1 + g_nmics + (g_settings.coop_voice_mic[0] && mic_index() < 0 ? 1 : 0);
 }
 bool split_audio_allowed(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_SPLITAUDIO");
+    const char *v = sw_text(SPLITAUDIO);
     return !(v && !strcmp(v, "0"));
 }
 void devices_update(void) {
@@ -495,7 +496,7 @@ bool look_row(int id) { return id == R_LOOK || id == R_LOOK_L; }
 extern "C" void coop_lookapply_restart(void);
 bool look_apply_row(int id) { return id == R_LOOK_APPLY || id == R_LOOK_APPLY_L; }
 bool lookapply_on(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_LOOKAPPLY");
+    const char *v = sw_text(LOOKAPPLY);
     return !(v && !strcmp(v, "0")) && fs_coop_look_count() > 0;
 }
 bool look_pending(void) { return g_settings.coop_look != fs_coop_look_index(); }  // (picked, not the one loaded)
@@ -535,7 +536,7 @@ std::chrono::steady_clock::time_point g_lan_copied_until;  // (0.1.1) the same f
 std::chrono::steady_clock::time_point g_code_copied_until;  // (Issue #12) "Room code" copy feedback (3 s)
 std::chrono::steady_clock::time_point g_status_copied_until;  // (Issue #12) "Co-op" status row copy feedback (3 s)
 bool copycode_on(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_COPYCODE");
+    const char *v = sw_text(COPYCODE);
     return !(v && !strcmp(v, "0"));
 }
 CoopLobbyEntry g_lobby[COOP_MAX_PLAYERS];
@@ -550,7 +551,7 @@ std::string g_save_error;
 int g_save_error_row;
 
 bool saves_on(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_SAVES");
+    const char *v = sw_text(SAVES);
     return !sp_override_active() && (!v || strcmp(v, "0"));
 }
 
@@ -587,12 +588,12 @@ bool leave_armed(void) { return std::chrono::steady_clock::now() < g_leave_armed
 // guests see the host gone, as when a host's game closes); the co-op figures go with the partners' leave paths.
 // Guests still restart (their world was the host's). SAVAGEWIND_COOP_LEAVEKEEP=0: the host restarts too.
 static bool leavekeep(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_LEAVEKEEP");
+    const char *v = sw_text(LEAVEKEEP);
     return !(v && !strcmp(v, "0")) && coop_net_on() && coop_net_is_host() && !coop_net_split_room();
 }
 
 bool stop_only(void) {
-    const char *v = getenv("SAVAGEWIND_COOP_MENUSTOP");
+    const char *v = sw_text(MENUSTOP);
     if ((v && !strcmp(v, "0")) || !coop_net_on() || coop_net_split_room()) return false;
     uint32_t s = 0, r = 0;
     bool known = false;
@@ -656,7 +657,7 @@ static bool split_can_add(void) {
     return coop_net_split_peer(peer, sizeof peer, code, sizeof code);
 }
 static bool split_menu_available(void) {
-    const char *enabled = getenv("SAVAGEWIND_COOP_SPLITMENU");
+    const char *enabled = sw_text(SPLITMENU);
     return (!enabled || strcmp(enabled, "0")) && coop_split_available() && (!coop_net_on() || coop_net_is_host() || split_can_add());
 }
 

@@ -55,7 +55,7 @@ static struct GonePend {
 static int gone_pend_n;
 static bool gone_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_GONE");
+    if (on < 0) on = sw_on(GONE);
     return on && enemyloot_on();
 }
 static bool gone_tag(const char *n) { return !strncmp(n, "LinkTag", 7); }

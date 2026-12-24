@@ -24,19 +24,19 @@ void rt_world_projection(float out[4]);  // (nvn/output_scale.c)
 
 static int looks_tint_c = -1, looks_tags_c = -1, own_tint_c = -1, looks_tag_occlude_c = -1, looks_revive_ui_c = -1;
 static unsigned looks_mats_seq;
-static bool looks_tint_on(void) { return env_on("SAVAGEWIND_COOP_TINT", &looks_tint_c); }
-static bool looks_tags_on(void) { return env_on("SAVAGEWIND_COOP_NAMETAGS", &looks_tags_c); }
-static bool looks_revive_ui_on(void) { return env_on("SAVAGEWIND_COOP_REVIVE_UI", &looks_revive_ui_c); }
+static bool looks_tint_on(void) { return sw_on_c(TINT, &looks_tint_c); }
+static bool looks_tags_on(void) { return sw_on_c(NAMETAGS, &looks_tags_c); }
+static bool looks_revive_ui_on(void) { return sw_on_c(REVIVE_UI, &looks_revive_ui_c); }
 // On again (2026-11-18 dyefix): it was off because dyeing the own Link also recoloured the partners' avatars; the
 // puppets now load their own colour's textures (avatar.inc puppet_dye_holder). Off: SAVAGEWIND_COOP_OWNTINT=0.
 static bool own_tint_on(void) {
     if (own_tint_c < 0) {
-        const char *v = getenv("SAVAGEWIND_COOP_OWNTINT");
+        const char *v = sw_text(OWNTINT);
         own_tint_c = !(v && !strcmp(v, "0"));
     }
     return own_tint_c;
 }
-static bool looks_tag_occlude_on(void) { return env_on("SAVAGEWIND_COOP_TAGOCCLUDE", &looks_tag_occlude_c); }
+static bool looks_tag_occlude_on(void) { return sw_on_c(TAGOCCLUDE, &looks_tag_occlude_c); }
 
 // (botw 1.9.0 native dye) Kochi Dye Shop StainColor frame indices for dyeable armor (*_ftp / *_fsp in the model's
 // FMAA anim list): 0=original, 1=blue, 2=red, 3=yellow, 4=white, 5=black, 6=purple, 7=green.
@@ -54,12 +54,12 @@ static const float looks_tints[COOP_TINT_COUNT][3] = {
 };
 static bool tintfix2_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_TINTFIX2", &on);
+    return sw_on_c(TINTFIX2, &on);
 }
 static float looks_tint_alpha(int tint) {
     static float a = -1;
     if (a < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_TINT_ALPHA");
+        const char *e = sw_text(TINT_ALPHA);
         float def = tintfix2_on() ? 0.18f : 0.30f;
         a = e && *e ? (float)atof(e) : def;
         if (!(a >= 0 && a <= 1)) a = def;
@@ -141,7 +141,7 @@ static uint64_t own_tint_model(uint64_t actor) {
 // Off: SAVAGEWIND_COOP_DYE_NOSTAIN=0. Returns the base frame, or -1 = no native dye.
 static int dye_base_stain(int original) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DYE_NOSTAIN");
+    if (on < 0) on = sw_on(DYE_NOSTAIN);
     if (original >= 0 && original <= 15) return original;
     return original < 0 && on ? 0 : -1;
 }
@@ -546,7 +546,7 @@ static float looks_arrow_radius(void) {
 }
 static bool arrow_onscreen_on(void) {  // (2026-12-02) SAVAGEWIND_COOP_ARROWONSCREEN=0: the old edge-arrow rule
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_ARROWONSCREEN");
+    if (on < 0) on = sw_on(ARROWONSCREEN);
     return on;
 }
 static int downed_tag_secs(int pid);           // (downed.inc)
@@ -560,7 +560,7 @@ static float downed_self_secs(void);           // (downed.inc)
 // actors). SAVAGEWIND_COOP_FARARROW=0: off.
 static int looks_far_players(struct RemoteAv *out, int max) {
     static int on_c = -1;
-    if (!env_on("SAVAGEWIND_COOP_FARARROW", &on_c)) return 0;
+    if (!sw_on_c(FARARROW, &on_c)) return 0;
     uint32_t live = coop_net_players(3.0);
     int me = coop_net_my_id(), n = 0;
     for (int i = 0; i < rav_n; i++)
@@ -624,7 +624,7 @@ static void looks_tags_frame(Cpu *c) {
         // SAVAGEWIND_COOP_TAGCAM=0: the last updated, as before.
         static int tagcam_on = -1;
         float ve[8][3], va[8][3];
-        int nv = cam_ok && env_on("SAVAGEWIND_COOP_TAGCAM", &tagcam_on) ? freecam_game_views(ve, va, 8) : 0;
+        int nv = cam_ok && sw_on_c(TAGCAM, &tagcam_on) ? freecam_game_views(ve, va, 8) : 0;
         const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
         int best = -1;
         float bd = 0;
@@ -848,7 +848,7 @@ static struct {
 } fig_tint;
 static void figure_tint_frame(Cpu *c) {
     static int on_c = -1;
-    if (!own_tint_on() || !env_on("SAVAGEWIND_COOP_FIGTINT", &on_c) || !local_paused()) {
+    if (!own_tint_on() || !sw_on_c(FIGTINT, &on_c) || !local_paused()) {
         fig_tint.logged = false;
         return;
     }

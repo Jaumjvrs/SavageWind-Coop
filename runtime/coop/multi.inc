@@ -27,13 +27,13 @@ static int multi_cur = -1;                  // its player id
 
 static bool multi_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MULTI");
+    if (on < 0) on = sw_on(MULTI);
     return on;
 }
 static int multi_max_avatars(void) {
     static int n = -1;
     if (n < 0) {
-        const char *e = getenv("SAVAGEWIND_COOP_MAX_AVATARS");
+        const char *e = sw_text(MAX_AVATARS);
         n = e && *e ? atoi(e) : COOP_MAX_PLAYERS - 1;
         if (n < 0) n = 0;
         if (n > COOP_MAX_PLAYERS - 1) n = COOP_MAX_PLAYERS - 1;
@@ -94,7 +94,7 @@ static void multi_npc_inputs(uint64_t a) {
 // sword (grass.inc); the physics-object claim check (col_near_avatar) looks at every body. SAVAGEWIND_COOP_MULTIBODY=0:
 // extra avatars have no body (as before n4).
 static int multibody_c = -1;
-static bool multibody_on(void) { return env_on("SAVAGEWIND_COOP_MULTIBODY", &multibody_c); }
+static bool multibody_on(void) { return sw_on_c(MULTIBODY, &multibody_c); }
 
 // The receive half of the avatar pipeline (rt_coop_game_frame), for the player coop_net_view points at.
 static void multi_run(Cpu *c) {
@@ -170,7 +170,7 @@ static void rav_update(void) {
 #define MULTI_DRAW_M 250.0f
 #define MULTI_KEEP_M 300.0f
 static int multifar_c = -1;
-static bool multifar_on(void) { return env_on("SAVAGEWIND_COOP_MULTIFAR", &multifar_c); }
+static bool multifar_on(void) { return sw_on_c(MULTIFAR, &multifar_c); }
 static uint32_t multi_pick(int me, int partner, uint32_t live, int max) {
     float d[COOP_MAX_PLAYERS];
     uint32_t cand = 0, out = 0;

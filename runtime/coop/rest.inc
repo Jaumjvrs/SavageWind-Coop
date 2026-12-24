@@ -48,7 +48,7 @@ static struct {
 // SAVAGEWIND_COOP_RESTTP=0: off.
 static bool resttp_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_RESTTP", &on);
+    return sw_on_c(RESTTP, &on);
 }
 static int rest_me(void) {
     int me = coop_net_my_id();
@@ -67,7 +67,7 @@ static void rest_failed(uint8_t proposer) {
 
 static bool rest_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_REST") && !strcmp(getenv("SAVAGEWIND_COOP_REST"), "0"));
+    if (on < 0) on = sw_on(REST);
     return on != 0;
 }
 
@@ -354,7 +354,7 @@ static void rest_frame(Cpu *c) {
         // name, so look at the called cutscene too (story.inc). SAVAGEWIND_COOP_RESTCALL=0: as before.
         static int restcall = -1;
         char cf[48], ce[48];
-        if (!starts(flow, "Demo007_") && env_on("SAVAGEWIND_COOP_RESTCALL", &restcall) && calldemo_current(ev, cf, ce) &&
+        if (!starts(flow, "Demo007_") && sw_on_c(RESTCALL, &restcall) && calldemo_current(ev, cf, ce) &&
             starts(cf, "Demo007_")) {
             snprintf(flow, sizeof flow, "%s", cf);
             snprintf(entry, sizeof entry, "%s", ce);
@@ -364,7 +364,7 @@ static void rest_frame(Cpu *c) {
     // time_hold_until_ns), and the jump is still looked for 4 s after the scene ends (in case the game sets the hour
     // as it closes). SAVAGEWIND_COOP_RESTFIX=0: as before.
     static int restfix = -1;
-    bool fix = env_on("SAVAGEWIND_COOP_RESTFIX", &restfix);
+    bool fix = sw_on_c(RESTFIX, &restfix);
     bool in_rest = starts(flow, "Demo007_");
     if (in_rest && fix) time_hold_until_ns = now + 4000000000ull, rst_watch_until_ns = now + 4000000000ull;
     if (in_rest || (fix && rst.in_demo007 && now < rst_watch_until_ns)) {

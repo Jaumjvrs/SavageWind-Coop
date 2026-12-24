@@ -32,7 +32,7 @@
 // the DROPRACE fix below (2026-11-12): the guest now gives its one back.
 static bool drops_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_DROPS") && !strcmp(getenv("SAVAGEWIND_COOP_DROPS"), "0"));
+    if (on < 0) on = sw_on(DROPS);
     return on;
 }
 // ---- (protocol 34; play-test 3: a drop only appeared for the other player when the dropper closed the
@@ -51,14 +51,14 @@ static bool drops_on(void) {
 // the same frame. SAVAGEWIND_COOP_MENUDROP=0 / SAVAGEWIND_COOP_DROPEARLY=0 turn (a) / (b) off (protocol 33 behaviour).
 static bool menudrop_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_MENUDROP");
+    if (on < 0) on = sw_on(MENUDROP);
     return on;
 }
 // (102, DROPVEL; Reddit play report 2026-11-28: "thrown items should show while flying") SAVAGEWIND_COOP_DROPVEL=0: a
 // moving drop is sent without its speed (the copy falls straight down where it was, as before).
 static bool dropvel_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPVEL");
+    if (on < 0) on = sw_on(DROPVEL);
     return on;
 }
 // (2026-11-28, THROWFIX) Prefer rigid body linear velocity, never send 0-vel on creation frame, poll pouch immediately
@@ -68,7 +68,7 @@ static bool dropvel_on(void) {
 #define DROP_VEL_ARC_MAX 24.0f  // (THROWARC: real WeaponThrow has AI air-drag/ground-braking that a spawned Drop copy lacks; 24 m/s matches its landing arc)
 static bool throwfix_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_THROWFIX");
+    if (on < 0) on = sw_on(THROWFIX);
     return on;
 }
 // (2026-11-29, THROWARC) Tighten thrown weapon landing offset: wait until the weapon is clear of Link's arm swing
@@ -76,7 +76,7 @@ static bool throwfix_on(void) {
 // DROP_VEL_ARC_MAX (24 m/s) to match WeaponThrow's AI braking. SAVAGEWIND_COOP_THROWARC=0: off (THROWFIX behaviour).
 static bool throwarc_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_THROWARC");
+    if (on < 0) on = sw_on(THROWARC);
     return on;
 }
 // (2026-11-30, SMOOTH_THROW) Stop melee swings from triggering false-positive throws (require WeaponThrow AS or
@@ -85,12 +85,12 @@ static bool throwarc_on(void) {
 // drop_kick. SAVAGEWIND_COOP_SMOOTH_THROW=0: off (old THROWARC behaviour).
 static bool smooth_throw_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_SMOOTH_THROW", &on);
+    return sw_on_c(SMOOTH_THROW, &on);
 }
 // (108, THROWPOSE) A moving drop carries its orientation and angular velocity (6-DOF tumbling on both screens).
 static bool throwpose_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_THROWPOSE", &on);
+    return sw_on_c(THROWPOSE, &on);
 }
 // (2026-12-05, THROWREPLAY; user: the partner's thrown weapon "isn't 1:1 with how it looks when you throw it yourself")
 // The thrower's game sends the flying weapon's pose every 50 ms; the copy used to fly on its own physics between them
@@ -103,16 +103,16 @@ static bool throwpose_on(void) {
 #define DROP_RS 12
 static bool throwreplay_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_THROWREPLAY", &on);
+    return sw_on_c(THROWREPLAY, &on);
 }
 static bool throwpath_log(void) {  // SAVAGEWIND_COOP_THROWPATH=1 (dev): per frame, the flying weapon on both sides
     static int on = -1;
-    if (on < 0) on = getenv("SAVAGEWIND_COOP_THROWPATH") && atoi(getenv("SAVAGEWIND_COOP_THROWPATH")) > 0;
+    if (on < 0) on = sw_num(THROWPATH, 0) > 0;
     return on;
 }
 static bool dropearly_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPEARLY");
+    if (on < 0) on = sw_on(DROPEARLY);
     return on;
 }
 // (2026-11-30, GitHub Issue #13) Cooking food at a lit cooking pot (Item_CookSet*) tosses the 1-5 held ingredients into
@@ -121,7 +121,7 @@ static bool dropearly_on(void) {
 // SAVAGEWIND_COOP_COOKNODROP=0: off.
 static bool cooknodrop_on(void) {
     static int on = -1;
-    return env_on("SAVAGEWIND_COOP_COOKNODROP", &on);
+    return sw_on_c(COOKNODROP, &on);
 }
 static uint64_t drops_cook_until_ns;
 static uint64_t fire_chem(Cpu *c, uint64_t a);
@@ -267,7 +267,7 @@ static struct { char name[COOP_DROP_NAME]; uint64_t at_ns; uint32_t id; } drop_p
 #define DROP_RACE_NS 3000000000ull
 static bool droprace_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_DROPRACE");
+    if (on < 0) on = sw_on(DROPRACE);
     return on;
 }
 static struct { uint32_t id; char name[COOP_DROP_NAME]; int32_t base; uint64_t until_ns; bool give; } drop_race[4];
@@ -292,7 +292,7 @@ static CoopDrop drop_far_q[DROP_FAR_MAX];
 static int drop_far_n;
 static bool fardrop_on(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("SAVAGEWIND_COOP_FARDROP") && !strcmp(getenv("SAVAGEWIND_COOP_FARDROP"), "0"));
+    if (on < 0) on = sw_on(FARDROP);
     return on;
 }
 static int drop_far_find(uint32_t id) {
@@ -330,7 +330,7 @@ static int drop_far_find(uint32_t id) {
 #define TREEDROP_MUTE_NS 10000000000ull
 static bool treedrop_on(void) {
     static int on = -1;
-    if (on < 0) on = look_on("SAVAGEWIND_COOP_TREEDROP");
+    if (on < 0) on = sw_on(TREEDROP);
     return on && drops_on();
 }
 static bool treedrop_one(void) { return enemyloot_on(); }  // (SAVAGEWIND_COOP_ONEWORLD=1: one per world, gate.inc)
@@ -829,7 +829,7 @@ static void drops_throw_hit(struct Drop *d, const float prev[3], const float p[3
     // goes the way the weapon last flew AT the avatar (the frame of the hit may already be the bounce).
     float to[3] = {am[3] - prev[0], 0, am[11] - prev[2]}, tl = sqrtf(to[0] * to[0] + to[2] * to[2]);
     if (tl > 1e-3f && (dir[0] * to[0] + dir[2] * to[2]) / tl > 0.3f) memcpy(d->fly_dir, dir, 12);
-    if (getenv("SAVAGEWIND_COOP_THROWTRACE"))
+    if (sw_text(THROWTRACE))
         LOG("[coop] throwtrace %s: at %.2f %.2f %.2f, %.2f m from the body axis, %.1f m/s, dir %.2f %.2f\n",
             d->name, p[0], p[1], p[2], dist, v, dir[0], dir[2]);
     if (dist > THROW_BODY_R) return;
@@ -1027,7 +1027,7 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
     if (type == COOP_EV_DROP_GONE) {
         if (len != (int)sizeof(CoopDropGone)) return;
         static int delay_ms = -1;
-        if (delay_ms < 0) delay_ms = getenv("SAVAGEWIND_COOP_DROPGONE_DELAY_MS") ? atoi(getenv("SAVAGEWIND_COOP_DROPGONE_DELAY_MS")) : 0;
+        if (delay_ms < 0) delay_ms = sw_num(DROPGONE_DELAY_MS, 0);
         if (delay_ms > 0 && !drop_gone_replay && drop_gone_held_n < 4) {
             memcpy(drop_gone_held[drop_gone_held_n].data, data, sizeof(CoopDropGone));
             drop_gone_held[drop_gone_held_n++].at_ns = now + (uint64_t)delay_ms * 1000000ull;
