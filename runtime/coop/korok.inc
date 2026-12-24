@@ -573,6 +573,14 @@ static bool korok_own_scene(Cpu *c, uint32_t hash) {
     if (!r || !player_info_ptr()) return false;
     uint64_t prm = LD64(r + 0x70);
     if (in_guest(prm) && LD8(prm)) return false;  // (hide-and-seek: KOROKSTAND marks ours found, no scene)
+    // (KOROKFAR, GitHub #31, 2026-12-24: one seed too many at a Magnesis block puzzle) The block one player moves moves in
+    // both games, so both solve the puzzle and both play the found scene, also with our Link farther off (their guest:
+    // 11 m from the Korok, so the 8 m below let the partner's share through). This Korok's scene is pending, or it is
+    // found and the running event is the found scene: ours, at any distance. SAVAGEWIND_COOP_KOROKFAR=0: 8 m only.
+    static int far_c = -1;
+    if (env_on("SAVAGEWIND_COOP_KOROKFAR", &far_c) &&
+        (LD8(r + 0x82) || (LD8(r + 0x80) && framepace_in_event() && !strncmp(framepace_event_name(), "Demo017_", 8))))
+        return true;
     const float *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88), *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
     float dx = m[3] - me[0], dz = m[11] - me[2];
     return (LD8(r + 0x80) || LD8(r + 0x82) || event_running()) && dx * dx + dz * dz < 64.0f;

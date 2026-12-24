@@ -9,7 +9,7 @@
 //  - the owner's game runs the NPC (its own AI and schedule) and sends where it stands (its actor matrix: feet +
 //    facing, COOP_ENEMY_MTXPOS) and the AS it plays in slot 0 (Walk / Wait / Talk / Sit ...);
 //  - the other game's copy has its AI off (the skip-AI bit, enemies.inc enemy_ai), is moved there gently (30% a frame,
-//    a snap only over 8 m) and plays the same AS; its animation keeps running through the thawed jobs (enemies.inc
+//    a snap only over 8 m, NPCFAR: unseen) and plays the same AS; its animation keeps running through the thawed jobs (enemies.inc
 //    thaw_call: npc_thawed / npc_reapply);
 //  - a follower whose own player is close to the NPC (NPC_TALK_R: about to talk, trading) or whose game runs an event
 //    (talk, cutscene: evcalm_held) never follows: its NPC runs its own AI, so talking, shops, quest choices and
@@ -82,6 +82,9 @@ static struct Npc {
     float off[3];         // follower with a body: body position minus matrix position (when it began to follow)
     float shown[3], rot[4];  // follower: the pose we put it in (feet, quaternion)
     char playing[32];     // follower: the owner's AS we last told it to play
+    uint32_t back;        // follower: frames the game had set it back > 8 m from the pose we put it in
+    uint32_t back0;       // (NPCFAR) back when it was last put far away
+    bool far, stuck;      // (NPCFAR) far from the owner's: own AI until unseen / (stuck) until they are close
     char name[48];
 } npcs[NPC_SYNC_MAX];
 static int npc_count;
@@ -249,6 +252,59 @@ static void npc_owner(struct Npc *n, const CoopState *rs, bool partner_here, boo
     n->mine = !n->guest_runs || lock;
 }
 
+// (NPCFAR, GitHub #31, 2026-12-24: "NPCs appear and vanish out of nowhere, then settle") A load or some scenes put a
+// game's townspeople back at their first spots (Kakariko's walkers: 64-91 m from where the partner's game had them). The
+// follower's copy was then written to the partner's spot in plain view; and one that is fixed to its spot was set back by
+// the game again and again: here and there by turns (test_npcfar.sh). Now a copy more than NPC_FAR_M off runs its own AI
+// until neither spot is on our screen, and is put there then; one the game sets back runs its own AI until the two are
+// within NPC_NEAR_M. SAVAGEWIND_COOP_NPCFAR=0: off (written there at once, as before).
+#define NPC_FAR_M 8.0f
+#define NPC_NEAR_M 5.0f
+#define NPC_BACK_MAX 3       // set back by the game in this many frames: left alone
+#define NPC_SEEN_R 80.0f     // farther from the camera than this: not seen
+#define NPC_SEEN_COS 0.60f   // within ~53 deg of the view direction: on screen (16:9 shows ~40 deg to each side)
+static bool npcfar_on(void) {
+    static int on = -1;
+    return env_on("SAVAGEWIND_COOP_NPCFAR", &on);
+}
+static bool npc_on_screen(const float p[3]) {
+    float eye[8][3], at[8][3];
+    int nv = freecam_game_views(eye, at, 8);
+    for (int i = 0; i < nv && i < 8; i++) {
+        float fl = 0, dl = 0, dot = 0;
+        for (int k = 0; k < 3; k++) {
+            float f = at[i][k] - eye[i][k], d = p[k] + (k == 1 ? 1.0f : 0.0f) - eye[i][k];
+            fl += f * f, dl += d * d, dot += f * d;
+        }
+        if (!(fl > 1e-6f) || !(dl < NPC_SEEN_R * NPC_SEEN_R)) continue;
+        if (dl < 4.0f || dot > NPC_SEEN_COS * sqrtf(fl * dl)) return true;
+    }
+    return false;
+}
+// (dev) `coop npcmove <hash> x y z`: an NPC our game runs is kept there for 40 s, drifting 0.6 m/s in x (as a walker);
+// with the game's own actor move, f(actor, Matrix34f *, 0, 1) (test_npcfar.sh)
+static struct { volatile uint32_t hash; float pos[3]; uint64_t from_ns; } npc_mv;
+static void npc_move_dev(Cpu *c, uint64_t now) {
+    if (!npc_mv.hash) return;
+    if (!npc_mv.from_ns) npc_mv.from_ns = now;
+    if (now - npc_mv.from_ns > 40000000000ull) { npc_mv.hash = 0; return; }
+    static uint64_t mem;
+    if (!mem) mem = (uint64_t)(uintptr_t)hle_alloc(0x40);
+    for (int i = 0; mem && i < npc_count; i++) {
+        struct Npc *n = &npcs[i];
+        if (n->hash != npc_mv.hash || !n->actor || n->following || !npc_alive(n)) continue;
+        uint64_t fn = LD64(LD64(n->actor) + 0x2a8);
+        if (fn < 0x7000000000ull || fn >= 0x7003000000ull) continue;
+        memcpy((void *)(uintptr_t)mem, (const void *)(uintptr_t)(n->actor + ACTOR_MTX), 48);
+        float *m = (float *)(uintptr_t)mem;
+        m[3] = npc_mv.pos[0] + 0.6f * (float)((double)(now - npc_mv.from_ns) / 1e9), m[7] = npc_mv.pos[1], m[11] = npc_mv.pos[2];
+        Cpu saved = *c;
+        c->x[0] = n->actor, c->x[1] = mem, c->x[2] = 0, c->x[3] = 1;
+        guest_call(c, fn);
+        *c = saved;
+    }
+}
+
 // ---- follower: the owner's pose and AS
 static void npc_follow(Cpu *c, struct Npc *n) {
     float p[3], rot[4];
@@ -262,6 +318,30 @@ static void npc_follow(Cpu *c, struct Npc *n) {
     float ql = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
     if (!(ql > 0.8f && ql < 1.2f)) { npc_release(n, "bad rotation"); return; }
     const float *am = (const float *)(uintptr_t)(n->actor + ACTOR_MTX);
+    if (n->following) {
+        float bx = am[3] - n->shown[0], bz = am[11] - n->shown[2];
+        if (bx * bx + bz * bz > 64.0f) n->back++;
+    }
+    if (npcfar_on()) {
+        float cur[3] = {am[3], am[7], am[11]}, g2 = 0;
+        for (int k = 0; k < 3; k++) g2 += (p[k] - cur[k]) * (p[k] - cur[k]);
+        if (n->following && !n->stuck && n->back - n->back0 >= NPC_BACK_MAX) {
+            n->stuck = n->far = true;
+            LOG("[coop] npc %s %u: the game sets it back (%.1f m): runs its own AI until they are close (NPCFAR)\n", n->name,
+                n->hash, sqrtf(g2));
+        }
+        if (n->stuck && g2 < NPC_NEAR_M * NPC_NEAR_M) n->stuck = false;
+        if (n->stuck || (g2 > NPC_FAR_M * NPC_FAR_M && (npc_on_screen(cur) || npc_on_screen(p)))) {
+            if (!n->far)
+                LOG("[coop] npc %s %u: %.1f m from the other side's, seen: its own AI until it is not (NPCFAR)\n", n->name,
+                    n->hash, sqrtf(g2));
+            n->far = true;
+            npc_release(n, "far from the other side's");
+            return;
+        }
+        if (g2 > NPC_FAR_M * NPC_FAR_M && !n->following) n->back0 = n->back;
+        n->far = false;
+    }
     if (!n->following) {
         uint64_t body = enemy_body(n->actor);
         n->body = body;
@@ -342,6 +422,7 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
     if (paused != was_paused) LOG("[coop] npc: %s (%d tracked)\n", paused ? "paused: the other player runs our NPCs" :
                                   "unpaused", npc_count);
     was_paused = paused;
+    npc_move_dev(c, now);
     int pub = 0;
     for (int i = 0; i < npc_count; i++) {
         struct Npc *n = &npcs[i];
@@ -392,9 +473,9 @@ static int npc_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 const float *mt = (const float *)(uintptr_t)(n->actor + ACTOR_MTX);
                 char cur[64];
                 player_as_name(c, n->actor, cur, sizeof cur);
-                LOG("[coop] npcpos %u %s at %.2f %.2f %.2f as %s %s%s dist %.1f\n", n->hash, n->name, mt[3], mt[7],
+                LOG("[coop] npcpos %u %s at %.2f %.2f %.2f as %s %s%s back %u dist %.1f\n", n->hash, n->name, mt[3], mt[7],
                     mt[11], cur[0] ? cur : "-", n->following ? "follows" : n->mine ? "runs" : "waits",
-                    n->lock ? " (close)" : "", n->dist);
+                    n->lock ? " (close)" : "", n->back, n->dist);
             }
             if (npc_report) LOG("[coop] npc: %d tracked, %s\n", npc_count, coop_net_is_host() ? "host" : "guest");
             npc_report = 0;

@@ -1,5 +1,24 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.5 (2026-12-24)
+
+For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.5 plays with 0.7.1 to 0.7.4, but each fix works in the game of
+the player who has it, so it is best when everyone updates.
+
+#### Fixed (all three reported by Buzzina-dev, #31)
+- **One Korok seed too many at a block puzzle**: when both players' games solved the same Magnesis block puzzle and one
+  player stood more than 8 m from the Korok, that player got a second seed. Now it is one each.
+- **Ore broken by a partner far away was lost for you**: past about 28 m the rock disappeared in your game without dropping
+  anything. Now it waits and breaks, with its drops, when you come near.
+- **Villagers who appear and disappear**: after a load or some scenes a villager can stand far from where the partner's game has
+  them. They then jumped across the village in plain view, or flickered between two places. Now they carry on by themselves and
+  change place only while you are not looking.
+
+#### Known
+- Tested with two games on one PC, with the Korok and the villagers' distance set up by test commands.
+- The report also says some ore rocks do not break at all. That was not found in the logs and may still happen.
+- PRs #153 and #166 are not included.
+
 ## 0.7.4 (2026-12-24)
 
 For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.4 plays with 0.7.3, 0.7.2 and 0.7.1. Only a PC with

@@ -708,6 +708,7 @@ static void obj_send_ev(const struct Obj *o, int kind, const float vel[3]) {
 #define BRK_NEAR_M 40.0f           // a vanish this close to one of us is a break (unloads happen far away)
 #define BRK_WAIT_NS 250000000ull   // a vanish is sent after this (a load in between drops it)
 #define BRK_MASS 6                 // more vanishes than this within the wait: a load, nothing sent
+#define BRK_FAR_M 28.0f              // (BREAKFAR) farther than this from our Link the game may not run it
 #define BRK_KILL_NS 1500000000ull  // the game's break did not remove our copy by then: delete it
 #define FB_HIT_M 4.0f              // a lone vanish within this distance of our Link counts as a break
 #define BRK_MAX 128
@@ -774,6 +775,7 @@ static struct Brk {
     uint64_t life_at;
     int32_t life_first;
     bool life_tried, hit;
+    bool far_wait;  // (BREAKFAR) broken by the partner, waits for our Link
 } brks[BRK_MAX];
 static int brk_n;
 static bool brk_ow, fb_together;  // (set by objects_frame: we are in the overworld / near the partner)
@@ -973,8 +975,14 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
 // Per frame (objects_frame, together, in the world): break-only things that vanished, our forced breaks that did
 // not happen, then the waiting vanishes out.
 static volatile uint32_t brk_del_dev;  // `coop brkdel <hash>` (dev): delete our break-only thing as the game would
+static volatile bool brk_ev_dev;       // `coop brkdel <hash> event`: as if the other player had broken it instead
 static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjNear *nr, bool overworld) {
     uint32_t del = brk_del_dev;
+    if (del && brk_ev_dev) {
+        brk_del_dev = 0, brk_ev_dev = false;
+        LOG("[coop] break: dev event %u: %s\n", del, brk_apply(c, del, me, false) ? "taken" : "not in the list");
+        del = 0;
+    }
     if (del) {
         brk_del_dev = 0;
         int i = 0;
@@ -1004,6 +1012,33 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
             continue;
         }
         if (b->kill_ns) {
+            // (BREAKFAR, GitHub #31, 2026-12-24: ore the partner broke was gone here, with nothing dropped) The game does
+            // not run a rock this far from our Link: life 0 breaks nothing there (nor later: it is not looked at again), and
+            // 1.5 s later the rock was deleted without its drops. Now it gets its life back, waits, and is broken (its own
+            // effect and drops) once we have been near for 1.5 s. SAVAGEWIND_COOP_BREAKFAR=0: off (deleted at any distance).
+            static int far_c = -1;
+            float kd = dist3(b->pos, me);
+            if (overworld && !b->kill_despawn && now >= b->kill_ns && env_on("SAVAGEWIND_COOP_BREAKFAR", &far_c)) {
+                if (kd > BRK_FAR_M) {
+                    if (!b->far_wait) {
+                        uint64_t la = brk_life_addr(c, b->actor);
+                        if (la && (int32_t)LD32(la) <= 0) ST32(la, b->life_first > 0 ? (uint32_t)b->life_first : 1u);
+                        LOG("[coop] break: %s %u: %.0f m from us: breaks when we come near (BREAKFAR)\n", b->name, b->hash, kd);
+                    }
+                    b->far_wait = true;
+                    b->kill_ns = now + BRK_KILL_NS;
+                    continue;
+                }
+                if (b->far_wait) {
+                    b->far_wait = false;
+                    b->kill_ns = now + BRK_KILL_NS;
+                    bool k = brk_kill(c, b->actor);
+                    LOG("[coop] break: %s %u: we are near it now (%.0f m): %s (BREAKFAR)\n", b->name, b->hash, kd,
+                        k ? "broken (life 0)" : "no life to take");
+                    if (k) loot_break(b->name, b->hash, b->pos, false);
+                    continue;
+                }
+            }
             if (now >= b->kill_ns) {
                 bool deferred = false;
                 if (brk_despawn(c, b->actor, overworld, &deferred)) {

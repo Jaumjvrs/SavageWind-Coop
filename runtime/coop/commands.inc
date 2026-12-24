@@ -1328,6 +1328,13 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] npcpos ... / npc: N tracked)");
         return;
     }
+    if (argc == 6 && !strcmp(argv[1], "npcmove")) {  // coop npcmove <hash> x y z (dev, npc.inc)
+        for (int i = 0; i < 3; i++) npc_mv.pos[i] = strtof(argv[3 + i], NULL);
+        npc_mv.from_ns = 0;
+        npc_mv.hash = (uint32_t)strtoul(argv[2], NULL, 10);
+        control_field_int(r, "hash", (int64_t)npc_mv.hash);
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "enemylook")) {  // coop enemylook 0|1 (dev): ENEMYLOOK off / on
         enemylook_mode = atoi(argv[2]) ? 1 : 0;
         control_field_str(r, "enemylook", enemylook_mode ? "on" : "off");
@@ -1450,7 +1457,9 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued (see the log: [coop] refuse / spawn hold)");
         return;
     }
-    if (argc == 3 && !strcmp(argv[1], "brkdel")) {  // coop brkdel <hash> (dev): delete a break-only thing here
+    if ((argc == 3 || (argc == 4 && !strcmp(argv[3], "event"))) && !strcmp(argv[1], "brkdel")) {
+        // coop brkdel <hash> [event] (dev): delete a break-only thing here / as if the other player had broken it
+        brk_ev_dev = argc == 4;
         brk_del_dev = (uint32_t)strtoul(argv[2], NULL, 10);
         control_field_str(r, "state", "queued (see the log: [coop] break: dev delete)");
         return;
