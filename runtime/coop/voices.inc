@@ -327,7 +327,7 @@ static bool facevoice_on(void) {
     return on;
 }
 static void lookvoice_play_as(Cpu *c, const char *as) {
-    if (!lookvoice_on() || !avatar.actor || !local_in_world() || !player_info_ptr()) return;
+    if (!lookvoice_on() || !rp->avatar.actor || !local_in_world() || !player_info_ptr()) return;
     bool face = !strncmp(as, "Face", 4);
     if (face && !facevoice_on()) return;
     // (their key is conditional in the AS - a breath on some runs, a grunt on hard landings - and they start often)
@@ -351,13 +351,13 @@ static void lookvoice_play_as(Cpu *c, const char *as) {
             const char *key = lookvoice_keys[i].key;
             bool ok;
             if (game) {
-                ok = xl_event(c, avatar.actor, key, XL_EV_SLINK);
+                ok = xl_event(c, rp->avatar.actor, key, XL_EV_SLINK);
                 static int said;
                 if (said++ < 20) LOG("[coop] look voice: %s -> %s on the Link figure's own sound set: %s\n", as, key, ok ? "fired" : "no sound set");
             } else {
                 // distance from our own Link (player_info + 0x88), not the world origin
                 float q[3];
-                float d = actor_dist(avatar.actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), q);
+                float d = actor_dist(rp->avatar.actor, (const float *)(uintptr_t)(player_info_ptr() + 0x88), q);
                 ok = lookvoice_play_key(key, d, link ? LOOKVOICE_GAME : 0);
             }
             if (ok) lookvoice_ns = now;

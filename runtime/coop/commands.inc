@@ -77,6 +77,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "menu", argv[2]);
         return;
     }
+    if (argc >= 3 && !strcmp(argv[1], "bonus")) { wb_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "sharedinv")) { sharedinv_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "rest")) { rest_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "korok")) { korok_cmd(argc, argv, r); return; }
@@ -350,7 +351,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "armor")) {
-        if (!avatar.actor && !req.actor && argc == 3) { control_fail(r, "Spawn an actor first"); return; }
+        if (!rp->avatar.actor && !req.actor && argc == 3) { control_fail(r, "Spawn an actor first"); return; }
         if (strlen(argv[2]) >= sizeof puppet.armor_name) { control_fail(r, "Name too long"); return; }
         if (argc == 4) {  // `coop armor <name> player|<actor address>`: choose the wearer (test)
             uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0;
@@ -358,7 +359,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
                                                              : strtoull(argv[3], NULL, 0);
             if (!puppet.armor_parent) { control_fail(r, "No such wearer"); return; }
         }
-        if (!puppet.armor_parent) puppet.armor_parent = avatar.actor ? avatar.actor : req.actor;
+        if (!puppet.armor_parent) puppet.armor_parent = rp->avatar.actor ? rp->avatar.actor : req.actor;
         snprintf(puppet.armor_name, sizeof puppet.armor_name, "%s", argv[2]);
         puppet.armor = 1;
         control_field_str(r, "state", "queued");
@@ -726,12 +727,12 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if (argc == 3 && !strcmp(argv[1], "asin")) {  // coop asin <actor hex|player|avatar>: its AS input table, to the log
         uint64_t pinfo = player_info_ptr();
         asdev.dump = !strcmp(argv[2], "player") ? (pinfo ? LD64(pinfo + 0x60) : 0)
-                   : !strcmp(argv[2], "avatar") ? avatar.actor : strtoull(argv[2], NULL, 16);
+                   : !strcmp(argv[2], "avatar") ? rp->avatar.actor : strtoull(argv[2], NULL, 16);
         control_field_str(r, "state", "queued (see the log: [coop] asin ...)");
         return;
     }
     if (argc == 5 && !strcmp(argv[1], "asw")) {  // coop asw <actor hex|avatar> <kind> <value>: one input write (dev)
-        asdev.w_actor = !strcmp(argv[2], "avatar") ? avatar.actor : strtoull(argv[2], NULL, 16);
+        asdev.w_actor = !strcmp(argv[2], "avatar") ? rp->avatar.actor : strtoull(argv[2], NULL, 16);
         asdev.w_kind = atoi(argv[3]);
         snprintf(asdev.w_val, sizeof asdev.w_val, "%s", argv[4]);
         asdev.write = 1;
@@ -1439,7 +1440,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "pmprofile")) {
         // Test: make an actor's profile read "PauseMenuPlayer" (the armor code accepts such a wearer,
         // FUN_7101173368). Profile SafeString = *(actor+0x570) + 0x68; its text pointer is at +8.
-        uint64_t a = argc == 3 ? strtoull(argv[2], NULL, 0) : (avatar.actor ? avatar.actor : puppet.armor_parent);
+        uint64_t a = argc == 3 ? strtoull(argv[2], NULL, 0) : (rp->avatar.actor ? rp->avatar.actor : puppet.armor_parent);
         uint64_t param = a ? LD64(a + 0x570) : 0;
         if (!param || !code_matches()) { control_fail(r, "No actor"); return; }
         ST64(param + 0x70, 0x700165ae9bull);  // the game's own "PauseMenuPlayer" string
@@ -1447,7 +1448,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "outfit")) {
-        if (!avatar.actor && !req.actor) { control_fail(r, "Nothing to dress (spawn an actor first)"); return; }
+        if (!rp->avatar.actor && !req.actor) { control_fail(r, "Nothing to dress (spawn an actor first)"); return; }
         puppet.outfit = 1;
         control_field_str(r, "state", "queued");
         return;
@@ -1465,7 +1466,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if (argc == 2 && !strcmp(argv[1], "despawn")) {
-        if (!avatar.actor && !req.actor) { control_fail(r, "Nothing to despawn (spawn an actor first)"); return; }
+        if (!rp->avatar.actor && !req.actor) { control_fail(r, "Nothing to despawn (spawn an actor first)"); return; }
         puppet.despawn = 1;
         control_field_str(r, "state", "queued");
         return;
@@ -1479,10 +1480,10 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "link", a);
         snprintf(a, sizeof a, "0x%llx", (unsigned long long)req.actor);
         control_field_str(r, "actor_ptr", a);
-        snprintf(a, sizeof a, "0x%llx", (unsigned long long)avatar.actor);
+        snprintf(a, sizeof a, "0x%llx", (unsigned long long)rp->avatar.actor);
         control_field_str(r, "avatar", a);
-        control_field_int(r, "avatar_frames", avatar.frames);
-        control_field_int(r, "avatar_area", (int)avatar.area);
+        control_field_int(r, "avatar_frames", rp->avatar.frames);
+        control_field_int(r, "avatar_area", (int)rp->avatar.area);
         if (req.state == COOP_FAILED) control_field_str(r, "why", req.why);
         control_field_int(r, "puppet_mode", puppet.mode);
         control_field_int(r, "puppet_frames", puppet.frames);
@@ -1531,7 +1532,7 @@ void control_coop_init(void) {
 RT_ON_RESET(coop_reset) {
     memset(&req, 0, sizeof req);
     memset(&puppet, 0, sizeof puppet);
-    if (multi_sampled) multi_restore(&multi_pristine);
+    rp_partner = (PlayerState)PLAYER_FRESH;
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
         free(multi_ctx[p]);
         multi_ctx[p] = NULL;

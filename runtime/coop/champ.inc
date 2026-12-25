@@ -141,16 +141,7 @@ static void champ_publish(Cpu *c, uint64_t pa, CoopAsTree *t) {
     t->champ = coop_champ_ok(v, t->flags) ? v : 0;
 }
 
-// ---- the receiver (game thread, per avatar: coop.c and multi_run; `champ` is swapped per avatar: multi.inc)
-static struct {
-    uint64_t mem;     // 5 effect handles of 0x20 (hle_alloc: never freed, kept over a multi context reset)
-    uint64_t actor;
-    bool on[4], init;
-    uint8_t count;
-    uint16_t use_was;
-    uint64_t retry_ns[4];
-    unsigned said;
-} champ;
+// ---- the receiver (game thread, per avatar: coop.c and multi_run; state: rp->champ)
 static const char *champ_held_key(int i, unsigned n, char *buf, size_t cap) {
     static const char *const keys[4] = {"Kago_Shield", NULL, "Kago_Range", "Kago_Ready"};
     if (i != 1) return keys[i];
@@ -166,20 +157,20 @@ static void champ_kill(Cpu *c, uint64_t h) {
 }
 static void champ_stop_all(Cpu *c) {
     for (int i = 0; i < 4; i++) {
-        if (champ.mem && champ.on[i]) champ_kill(c, champ.mem + (uint64_t)i * 0x20);
-        champ.on[i] = false;
+        if (rp->champ.mem && rp->champ.on[i]) champ_kill(c, rp->champ.mem + (uint64_t)i * 0x20);
+        rp->champ.on[i] = false;
     }
 }
 static void champ_frame(Cpu *c) {
-    uint64_t a = avatar.actor;
-    bool ok_av = champ_on() && a && avatar_alive() && avatar.frames >= 6 && local_in_world();
-    if (!ok_av || a != champ.actor) {
-        if (champ.actor) champ_stop_all(c);
-        champ.actor = ok_av ? a : 0, champ.init = false;
+    uint64_t a = rp->avatar.actor;
+    bool ok_av = champ_on() && a && avatar_alive() && rp->avatar.frames >= 6 && local_in_world();
+    if (!ok_av || a != rp->champ.actor) {
+        if (rp->champ.actor) champ_stop_all(c);
+        rp->champ.actor = ok_av ? a : 0, rp->champ.init = false;
         if (!ok_av) return;
     }
-    if (!champ.mem) champ.mem = (uint64_t)(uintptr_t)hle_alloc(0x20 * 5);
-    if (!champ.mem) return;
+    if (!rp->champ.mem) rp->champ.mem = (uint64_t)(uintptr_t)hle_alloc(0x20 * 5);
+    if (!rp->champ.mem) return;
     CoopAsTree t;
     double age = 99;
     bool have = coop_net_remote_astree(&t, &age), fresh = have && age < 0.5 && (t.flags & COOP_ASTREE_VALID);
@@ -188,43 +179,43 @@ static void champ_frame(Cpu *c) {
     // Persistent keys: kept alive while the sender shows them (restarted at most every 0.5 s if one ends).
     unsigned n = (v & COOP_CHAMP_COUNT_MASK) >> COOP_CHAMP_COUNT_SHIFT;
     for (int i = 0; i < 4; i++) {
-        uint64_t h = champ.mem + (uint64_t)i * 0x20;
-        bool want = v >> i & 1, live = champ.on[i] && elink_live_effect(h);
+        uint64_t h = rp->champ.mem + (uint64_t)i * 0x20;
+        bool want = v >> i & 1, live = rp->champ.on[i] && elink_live_effect(h);
         if (!want) {
-            if (champ.on[i]) {
+            if (rp->champ.on[i]) {
                 champ_kill(c, h);
-                if (champ.said++ < 80) LOG("[coop] champ: the other player's %s off\n", i == 1 ? "shield count" : champ_held_key(i, 0, NULL, 0));
+                if (rp->champ.said++ < 80) LOG("[coop] champ: the other player's %s off\n", i == 1 ? "shield count" : champ_held_key(i, 0, NULL, 0));
             }
-            champ.on[i] = false;
+            rp->champ.on[i] = false;
             continue;
         }
-        bool recount = i == 1 && live && champ.count != n;
-        if ((live && !recount) || now < champ.retry_ns[i]) continue;
+        bool recount = i == 1 && live && rp->champ.count != n;
+        if ((live && !recount) || now < rp->champ.retry_ns[i]) continue;
         if (live) champ_kill(c, h);
-        champ.retry_ns[i] = now + 500000000ull;
+        rp->champ.retry_ns[i] = now + 500000000ull;
         char buf[32];
         const char *key = champ_held_key(i, n, buf, sizeof buf);
         memset((void *)(uintptr_t)h, 0, 0x20);
         bool fired = xl_event_h(c, a, key, XL_EV_ELINK, h);
-        champ.on[i] = fired && elink_live_effect(h);
+        rp->champ.on[i] = fired && elink_live_effect(h);
         // (2026-11-19 test: Kago_Shield fires on the avatar but never lives - Kago_ShieldCount_N is the visible
         // orange bubble. A key that does not start is tried again only after 10 s.)
-        if (!champ.on[i]) champ.retry_ns[i] = now + 10000000000ull;
-        if (i == 1) champ.count = (uint8_t)n;
-        if (champ.said++ < 80)
+        if (!rp->champ.on[i]) rp->champ.retry_ns[i] = now + 10000000000ull;
+        if (i == 1) rp->champ.count = (uint8_t)n;
+        if (rp->champ.said++ < 80)
             LOG("[coop] champ: the other player's %s on the avatar: %s\n", key,
-                champ.on[i] ? "playing" : fired ? "fired, no live effect (no such key?)" : "not fired (no effect set)");
+                rp->champ.on[i] ? "playing" : fired ? "fired, no live effect (no such key?)" : "not fired (no effect set)");
     }
     // One-shots: each 2-bit use counter that moved since the last fresh tree.
     if (!fresh) {
-        if (!have || age > 2.0) champ.init = false;  // (a long gap: take the next counters as they are)
+        if (!have || age > 2.0) rp->champ.init = false;  // (a long gap: take the next counters as they are)
         return;
     }
     uint16_t uses = v >> 8;
-    if (!champ.init) { champ.init = true, champ.use_was = uses; return; }
-    if (uses == champ.use_was) return;
+    if (!rp->champ.init) { rp->champ.init = true, rp->champ.use_was = uses; return; }
+    if (uses == rp->champ.use_was) return;
     for (int k = 0; k < COOP_CHAMP_USES; k++) {
-        if (((uses ^ champ.use_was) >> (2 * k) & 3) == 0) continue;
+        if (((uses ^ rp->champ.use_was) >> (2 * k) & 3) == 0) continue;
         char buf[40];
         const char *key = k == COOP_CHAMP_URBOSA ? "Kago_Lightning" : k == COOP_CHAMP_MIPHA ? "Kago_Heal" :
                           k == COOP_CHAMP_REVALI ? "Kago_Wind" : buf;
@@ -232,13 +223,13 @@ static void champ_frame(Cpu *c) {
             unsigned lv = (v & COOP_CHAMP_BREAK_MASK) >> COOP_CHAMP_BREAK_SHIFT;
             snprintf(buf, sizeof buf, "Kago_ShieldBrokenCount_%02u", lv >= 1 && lv <= 3 ? lv : 1);
         }
-        uint64_t h = champ.mem + 4 * 0x20;
+        uint64_t h = rp->champ.mem + 4 * 0x20;
         memset((void *)(uintptr_t)h, 0, 0x20);
         bool fired = xl_event_h(c, a, key, XL_EV_ELINK, h), live = fired && elink_live_effect(h);
         xl_event(c, a, key, XL_EV_SLINK);
-        if (champ.said++ < 80)
+        if (rp->champ.said++ < 80)
             LOG("[coop] champ: the other player used %s: %s on the avatar %s\n", champ_use_name[k], key,
                 live ? "playing" : fired ? "fired, no live effect (no such key?)" : "not fired (no effect set)");
     }
-    champ.use_was = uses;
+    rp->champ.use_was = uses;
 }

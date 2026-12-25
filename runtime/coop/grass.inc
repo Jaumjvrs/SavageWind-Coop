@@ -34,13 +34,6 @@ static bool grass_rustle_on(void) {
 }
 
 static uint64_t grass_mem;  // guest buffer: the position (3 floats)
-static struct {
-    uint8_t seq;
-    bool have_prev;
-    float tip_prev[3];
-    unsigned cuts, said, rustles, rustle_said;
-    char no_cut_said[32];
-} grass;
 static volatile float grass_dev_r, grass_dev_rustle_r;  // `coop grasscut/grassrustle <radius>` (dev)
 
 // The game's grass, or 0 when the terrain has none loaded now.
@@ -134,14 +127,14 @@ static void grass_walk(Cpu *c, const CoopState *rs) {
     static unsigned said;
     int mode = grass_bend_mode();
     if (!mode) return;
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float pos[3] = {am[3], am[7], am[11]};
     uint64_t now = plat_now_ns();
-    bool cont = last_av == avatar.actor && last_ns && now - last_ns < 200000000ull;
+    bool cont = last_av == rp->avatar.actor && last_ns && now - last_ns < 200000000ull;
     float dt = cont ? (float)((now - last_ns) / 1e9) : 0;
     float v[3] = {0, 0, 0};
     if (dt > 1e-3f) v[0] = (pos[0] - last[0]) / dt, v[2] = (pos[2] - last[2]) / dt;
-    memcpy(last, pos, 12), last_ns = now, last_av = avatar.actor;
+    memcpy(last, pos, 12), last_ns = now, last_av = rp->avatar.actor;
     bool ground = rs->anim == COOP_ANIM_WALK || rs->anim == COOP_ANIM_RUN || rs->anim == COOP_ANIM_DASH ||
                   rs->anim == COOP_ANIM_SQUAT_MOVE;
     float speed = sqrtf(v[0] * v[0] + v[2] * v[2]);
@@ -203,16 +196,16 @@ static void grass_frame(Cpu *c) {
     if (!grass_on()) return;
     CoopState rs;
     double age = 99;
-    if (!coop_net_get_remote(&rs, &age) || age > 0.5 || !avatar.actor || !avatar_alive() || avatar.frames < 6 ||
+    if (!coop_net_get_remote(&rs, &age) || age > 0.5 || !rp->avatar.actor || !avatar_alive() || rp->avatar.frames < 6 ||
         !local_in_world()) {
-        grass.have_prev = false;
+        rp->grass.have_prev = false;
         return;
     }
     grass_walk(c, &rs);
     const CoopGear *gear = &rs.gear[COOP_GEAR_WEAPON];
     // (HOLDARM sends Weapon_Lsword_* on COOP_BONE_ARM_R instead of COOP_BONE_WEAPON_R: accept both held-weapon bones)
     if (!grass_attack_anim(rs.anim) || !gear->name[0] || !grass_weapon_bone(gear->bone)) {
-        grass.have_prev = false;
+        rp->grass.have_prev = false;
         return;
     }
     bool blunt = weapon_blunt(gear->name);
@@ -220,20 +213,20 @@ static void grass_frame(Cpu *c) {
     bool spear_skip = is_spear && grass_spear_on();
     bool no_cut = blunt || spear_skip;
     if (no_cut) {
-        if (strncmp(grass.no_cut_said, gear->name, sizeof grass.no_cut_said - 1)) {
-            snprintf(grass.no_cut_said, sizeof grass.no_cut_said, "%.31s", gear->name);
+        if (strncmp(rp->grass.no_cut_said, gear->name, sizeof rp->grass.no_cut_said - 1)) {
+            snprintf(rp->grass.no_cut_said, sizeof rp->grass.no_cut_said, "%.31s", gear->name);
             LOG("[coop] grass: the other player's %s %s: no grass cut\n", gear->name,
                 blunt ? "is blunt" : "is a spear");
         }
         if (!grass_rustle_on()) {
-            grass.have_prev = false;
+            rp->grass.have_prev = false;
             return;
         }
     } else {
-        grass.no_cut_said[0] = 0;
+        rp->grass.no_cut_said[0] = 0;
     }
-    bool fresh = rs.anim_seq != grass.seq;
-    if (fresh) grass.seq = rs.anim_seq, grass.have_prev = false;
+    bool fresh = rs.anim_seq != rp->grass.seq;
+    if (fresh) rp->grass.seq = rs.anim_seq, rp->grass.have_prev = false;
     uint64_t g = grass_obj();
     if (!g) return;
     // (2026-11-14: the charged sword move on one screen cut much more grass than on the other;
@@ -245,14 +238,14 @@ static void grass_frame(Cpu *c) {
         // The game's per-attack scale S was never found; the spin's blast is sized
         // by eye: a cut radius of 4 m + 0.75 m per charge level, SAVAGEWIND_COOP_SPINCUT=<metres> to tune. The game's
         // cut covers about R / 2: centre R = 2 * radius, plus 12 overlapping circles at 60% for a solid disc.)
-        const float *a0 = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+        const float *a0 = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
         static float base = -1;
         if (base < 0) {
             const char *e = sw_text(SPINCUT);
             base = e ? (float)atof(e) : 4.0f;
             if (!(base >= 1.0f && base <= 15.0f)) base = 4.0f;
         }
-        unsigned lv = astree_charge_lv;
+        unsigned lv = rp->astree_charge_lv;
         float eff = base + 0.75f * (float)(lv > 2 ? 2 : lv), r = eff * 2.0f;
         float ctr[3] = {a0[3], a0[7] + 0.3f, a0[11]};
         int got = grass_cut(c, g, ctr, r, 8.0f);
@@ -267,10 +260,10 @@ static void grass_frame(Cpu *c) {
     // The blade, as pvp_melee draws it: the weapon's bone (Weapon_R, or Arm_2_R for Weapon_Lsword_* with HOLDARM)
     // carried by this frame's move of the avatar, times the weapon's matrix relative to that bone; the blade runs
     // along the weapon's y axis.
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float b[12], m[12], inv[12], delta[12], bn[12];
-    if (!bone_matrix(c, avatar.actor, coop_bone_name[gear->bone], b)) return;
-    if (avatar.have_prev && mtx_inv(avatar.mtx_prev, inv)) {
+    if (!bone_matrix(c, rp->avatar.actor, coop_bone_name[gear->bone], b)) return;
+    if (rp->avatar.have_prev && mtx_inv(rp->avatar.mtx_prev, inv)) {
         mtx_mul(am, inv, delta);
         mtx_mul(delta, b, bn);
         memcpy(b, bn, sizeof b);
@@ -298,15 +291,15 @@ static void grass_frame(Cpu *c) {
     if (rad < 1.2f) rad = 1.2f;
     if (!no_cut) {
         int got = grass_cut(c, g, tip, rad, fo);
-        if (grass.have_prev) {  // (a swing moves the blade ~0.3 m a frame: also halfway from the last frame's centre)
-            float h[3] = {(tip[0] + grass.tip_prev[0]) * 0.5f, (tip[1] + grass.tip_prev[1]) * 0.5f,
-                          (tip[2] + grass.tip_prev[2]) * 0.5f};
+        if (rp->grass.have_prev) {  // (a swing moves the blade ~0.3 m a frame: also halfway from the last frame's centre)
+            float h[3] = {(tip[0] + rp->grass.tip_prev[0]) * 0.5f, (tip[1] + rp->grass.tip_prev[1]) * 0.5f,
+                          (tip[2] + rp->grass.tip_prev[2]) * 0.5f};
             grass_cut(c, g, h, rad, fo);
         }
-        memcpy(grass.tip_prev, tip, 12), grass.have_prev = true;
-        grass.cuts++;
-        if (grass.said < 60) {
-            grass.said++;
+        memcpy(rp->grass.tip_prev, tip, 12), rp->grass.have_prev = true;
+        rp->grass.cuts++;
+        if (rp->grass.said < 60) {
+            rp->grass.said++;
             LOG("[coop] grass: the other player's %s (seq %u) cuts r %.2f at %.2f %.2f %.2f (game %d)\n",
                 coop_anim_as[rs.anim], (unsigned)rs.anim_seq, rad, tip[0], tip[1], tip[2], got);
         }
@@ -339,15 +332,15 @@ static void grass_frame(Cpu *c) {
         }
         grass_rustle(c, g, sp, srad);
         if (no_cut) {
-            if (grass.have_prev) {
-                float h[3] = {(sp[0] + grass.tip_prev[0]) * 0.5f, (sp[1] + grass.tip_prev[1]) * 0.5f,
-                              (sp[2] + grass.tip_prev[2]) * 0.5f};
+            if (rp->grass.have_prev) {
+                float h[3] = {(sp[0] + rp->grass.tip_prev[0]) * 0.5f, (sp[1] + rp->grass.tip_prev[1]) * 0.5f,
+                              (sp[2] + rp->grass.tip_prev[2]) * 0.5f};
                 grass_rustle(c, g, h, srad);
             }
-            memcpy(grass.tip_prev, sp, 12), grass.have_prev = true;
-            grass.rustles++;
-            if (grass.rustle_said < 60) {
-                grass.rustle_said++;
+            memcpy(rp->grass.tip_prev, sp, 12), rp->grass.have_prev = true;
+            rp->grass.rustles++;
+            if (rp->grass.rustle_said < 60) {
+                rp->grass.rustle_said++;
                 LOG("[coop] grass: the other player's %s (%s, seq %u) rustles r %.2f at %.2f %.2f %.2f\n",
                     coop_anim_as[rs.anim], gear->name, (unsigned)rs.anim_seq, srad, sp[0], sp[1], sp[2]);
             }

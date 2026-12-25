@@ -1,5 +1,32 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.6 (2026-12-25)
+
+**Merry Christmas, everyone! Thank you for playing, reporting and helping.** 🎄
+
+For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.6 plays with 0.7.1 to 0.7.5.1. Two fixes, a clearer
+launcher message, and the second part of the cleanup inside the code.
+
+#### Fixed
+- **Shared weapons lost their bonus** (#176, reported by rvsting). A weapon, bow or shield with a bonus (attack up, durability up,
+  long throw...) arrived plain at the other players. Now the bonus goes along: from chests and rewards, with Shared inventory, and
+  when you drop one for a friend. Both players need 0.7.6; with an older version it arrives plain, as before.
+- **The other players lost their armor and hair in the Divine Beast boss fights** (#175, reported by CarlosEvCode). The mod hid them
+  on purpose, because of a crash in November. That crash no longer happened in our tests, so they stay dressed now.
+
+#### Changed
+- **The launcher says why it cannot find your game files** (discussion #174, Viktorfire): Savage Wind is not set up yet, the `Co-op`
+  folder is one folder too deep, or it is somewhere else.
+- Inside the code only: what the mod knows about each other player is kept in one place per player, instead of being copied in and
+  out every frame. Nothing should look or play differently.
+
+#### Known
+- If the game crashes in a Divine Beast boss fight, start it with `SAVAGEWIND_COOP_ARMORBOSS=1` (hides armor and hair there again) and
+  please send the log.
+- Tested with two and three games on one PC, with the boss's life lowered; not tested online.
+- A weapon you already got plain stays plain. `SAVAGEWIND_COOP_WEAPONBONUS=0` turns the new bonus sharing off.
+- PRs #153 and #166 are not included.
+
 ## 0.7.5.1 (2026-12-24)
 
 For Savage Wind 0.7.2-beta.1. The co-op protocol stays 129: 0.7.5.1 plays with 0.7.1 to 0.7.5. A small release: two fixes found in

@@ -2730,6 +2730,27 @@ static void check_for_update(HINSTANCE inst, const wchar_t *coop, const wchar_t 
     apply_update(inst, coop, game, self_exe, &rel, remote_ver, allow_local, mutex);
 }
 
+/* The game's files aren't where they must be: say which of the two reasons it is (GitHub discussion 174: one text for
+   both sent a player with a correctly placed folder looking for the wrong thing). */
+static void no_game_files(const wchar_t *coop, const wchar_t *game, const wchar_t *wanted) {
+    Path exe, above;
+    join(exe, game, L"savagewind.exe");
+    if (is_file(exe))
+        fail(L"The Co-op folder is in the right place, but Savage Wind's game files aren't set up yet.\n\n"
+             L"Open Savage Wind (savagewind.exe) without co-op, choose \"Set up game files\" and check that the game "
+             L"starts. Then open Savage Wind Co-op again.\n\nMissing file:\n%ls", wanted);
+    wcscpy(above, game);
+    parent(above);
+    if (*above) {
+        join(exe, above, L"savagewind.exe");
+        if (is_file(exe))
+            fail(L"The Co-op folder is one folder too deep.\n\nMove this folder:\n%ls\n\ninto this one, next to "
+                 L"savagewind.exe:\n%ls", coop, above);
+    }
+    fail(L"Put the Co-op folder inside your Savage Wind folder, next to savagewind.exe.\n\nIt is here now:\n%ls\n\n"
+         L"There is no savagewind.exe in:\n%ls", coop, game);
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show) {
     (void)previous;
     (void)command;
@@ -2817,9 +2838,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE previous, PWSTR command, int show)
     join(extracted, game, L"extracted");
     join(romfs, extracted, L"romfs");
     join(title_pack, romfs, L"Pack\\TitleBG.pack");
-    if (!is_file(title_pack))
-        fail(L"Put the Co-op folder inside your Savage Wind folder, next to savagewind.exe, "
-             L"and make sure Savage Wind itself works first");
+    if (!is_file(title_pack)) no_game_files(coop, game, title_pack);
 
     cleanup_updater_leftovers(coop, self_exe);
     check_for_update(inst, coop, game, self_exe, current_ver, mutex);

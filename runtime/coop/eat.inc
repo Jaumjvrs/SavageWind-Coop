@@ -118,44 +118,44 @@ static void eat_publish(Cpu *c, CoopAsTree *t, bool paused) {
     astree_pad_until_ns = 0;  // (no Slate in the hand while eating: avatar.inc gear)
 }
 
-// ---- receiver (state in astree.eat: per avatar, coop/multi.inc swaps astree)
+// ---- receiver (state in rp->astree.eat)
 // Each frame while the avatar plays the trees, before the normal play loop: true while the eat animation runs (the
 // loop is skipped); *resync is set on the frame it ends (every layer played again: the menu pose comes back).
 static bool eat_frame(Cpu *c, const CoopAsTree *t, bool *resync) {
     if (!eat_on()) return false;
     uint64_t now = plat_now_ns();
-    if (t->eat && t->eat <= COOP_EAT_MAX && (!astree.eat.had || t->eat_seq != astree.eat.seq)) {
-        astree.eat.had = true, astree.eat.seq = t->eat_seq, astree.eat.kind = t->eat;
-        astree.eat.active = true, astree.eat.start_ns = now;
-        astree.rx = *t, astree.have = 1;
+    if (t->eat && t->eat <= COOP_EAT_MAX && (!rp->astree.eat.had || t->eat_seq != rp->astree.eat.seq)) {
+        rp->astree.eat.had = true, rp->astree.eat.seq = t->eat_seq, rp->astree.eat.kind = t->eat;
+        rp->astree.eat.active = true, rp->astree.eat.start_ns = now;
+        rp->astree.rx = *t, rp->astree.have = 1;
         for (int k = 0; k < ASTREE_TARGETS; k++)
-            if (astree.targets[k]) astree_write(astree.targets[k], t);
+            if (rp->astree.targets[k]) astree_write(rp->astree.targets[k], t);
         const char *b = eat_body[t->eat];
         astree_play_all(c, b, 0, 0);
         astree_play_all(c, b, 1, 0);
         astree_play_all(c, NULL, 1, 1);
         astree_play_all(c, eat_face[t->eat], 3, 0);
-        const char *now0 = astree.targets[0] ? as_layer_name(as_layer_rec(astree.targets[0], 0, 0)) : "";
+        const char *now0 = rp->astree.targets[0] ? as_layer_name(as_layer_rec(rp->astree.targets[0], 0, 0)) : "";
         LOG("[coop] eat: the other player %s: avatar plays %s + %s (use %u; 0.0 now '%s')\n", eat_case[t->eat], b,
             eat_face[t->eat], t->eat_seq, now0);
         return true;
     }
-    if (!astree.eat.active) return false;
-    astree.rx = *t, astree.have = 1;
+    if (!rp->astree.eat.active) return false;
+    rp->astree.rx = *t, rp->astree.have = 1;
     for (int k = 0; k < ASTREE_TARGETS; k++)
-        if (astree.targets[k]) astree_write(astree.targets[k], t);
-    uint64_t el = now - astree.eat.start_ns;
-    const char *n0 = astree.targets[0] ? as_layer_name(as_layer_rec(astree.targets[0], 0, 0)) : "";
+        if (rp->astree.targets[k]) astree_write(rp->astree.targets[k], t);
+    uint64_t el = now - rp->astree.eat.start_ns;
+    const char *n0 = rp->astree.targets[0] ? as_layer_name(as_layer_rec(rp->astree.targets[0], 0, 0)) : "";
     const char *why = NULL;
-    if (el > 200000000ull && strcmp(n0, eat_body[astree.eat.kind])) why = n0[0] ? "replaced" : "clip over";
+    if (el > 200000000ull && strcmp(n0, eat_body[rp->astree.eat.kind])) why = n0[0] ? "replaced" : "clip over";
     else if (!t->eat && el > 300000000ull) why = "the other player's menu Link stopped";
     else if (el > 8000000000ull) why = "8 s";
     if (!why) {
         astree_phase_lock(c);  // (armor puppets in step with the avatar's clip)
         return true;
     }
-    astree.eat.active = false;
+    rp->astree.eat.active = false;
     *resync = true;
-    LOG("[coop] eat: avatar's %s over after %.1f s (%s): back to the tree\n", eat_body[astree.eat.kind], el / 1e9, why);
+    LOG("[coop] eat: avatar's %s over after %.1f s (%s): back to the tree\n", eat_body[rp->astree.eat.kind], el / 1e9, why);
     return false;
 }

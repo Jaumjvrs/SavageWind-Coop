@@ -69,25 +69,6 @@ static const char *avatar_actor_name(void) {
     return m;
 }
 #define AVATAR_ACTOR avatar_actor_name()
-static struct {
-    uint64_t actor;
-    unsigned frames;     // since it was created
-    uint64_t retry_ns;   // no new attempt before this
-    float pos[3], yaw;   // drawn (smoothed toward the received state)
-    int anim;            // COOP_ANIM_* playing, -1: none yet
-    int look;            // (104; 109) the partner's look this figure was made for (0: Link's figure)
-    uint32_t area;       // the area it was created in (a stage load deletes it)
-    uint64_t unit;       // its proc unit and id when created (avatar_alive: the game's handle test)
-    uint32_t unit_id;
-    char as[32];         // the AS it plays in slot 0
-    uint8_t anim_seq;    // (protocol 19) action sequence counter
-    int anim_upper;      // (protocol 22) COOP_ANIM_UPPER_* playing, 0: none
-    uint8_t anim_upper_seq; // (protocol 22) upper action sequence counter
-    char as_upper[32];   // (protocol 22) the AS it plays in slot 1
-    char as_face[40];    // (protocol 25) the face AS it plays in slot 3
-    float mtx_prev[12];  // its matrix before this frame's move (the one its bones were last computed with)
-    bool have_prev;
-} avatar;
 // SAVAGEWIND_COOP_LOOK_LOG=1: log every AS slot change and the gear found (tuning the avatar's states)
 static volatile int aim_diag_dev;  // `coop aimdiag` (dev): aim diagnostic + look log on without environment variables
 static bool coop_look_log(void) {
@@ -815,8 +796,8 @@ static void publish_local(Cpu *c) {
 #define UNIT_ID 0x40
 #define UNIT_ACTOR 0x48
 static void avatar_take_handle(void) {
-    avatar.unit = in_guest(avatar.actor) ? LD64(avatar.actor + PROC_UNIT) : 0;
-    avatar.unit_id = avatar.unit ? LD32(avatar.actor + PROC_ID) : 0;
+    rp->avatar.unit = in_guest(rp->avatar.actor) ? LD64(rp->avatar.actor + PROC_UNIT) : 0;
+    rp->avatar.unit_id = rp->avatar.unit ? LD32(rp->avatar.actor + PROC_ID) : 0;
 }
 static bool av_ptr_alive(uint64_t a, uint64_t u, uint32_t id) {
     if (!in_guest(a) || !in_guest(u)) return false;
@@ -829,7 +810,7 @@ static bool av_ptr_alive(uint64_t a, uint64_t u, uint32_t id) {
     return !strncmp(n, "Dm_CoopLnk", 10) || !strncmp(n, "Dm_CoopLink", 11);
 }
 static bool avatar_alive(void) {
-    return av_ptr_alive(avatar.actor, avatar.unit, avatar.unit_id);
+    return av_ptr_alive(rp->avatar.actor, rp->avatar.unit, rp->avatar.unit_id);
 }
 
 static void avatar_inputs_reset(void);
@@ -839,10 +820,10 @@ static void wbind_forget(uint64_t actor);
 static void forget_actor(uint64_t actor) {
     if (!actor) return;
     wbind_forget(actor);  // (WBIND: off the puppet before it or the avatar goes)
-    if (avatar.actor == actor) {
+    if (rp->avatar.actor == actor) {
         avatar_inputs_reset();
-        avatar.actor = 0, avatar.unit = 0, avatar.unit_id = 0;
-        avatar.frames = 0, avatar.have_prev = false;
+        rp->avatar.actor = 0, rp->avatar.unit = 0, rp->avatar.unit_id = 0;
+        rp->avatar.frames = 0, rp->avatar.have_prev = false;
     } else {
         astree_forget_target(actor);
     }
@@ -887,7 +868,7 @@ static const char *glider_actor(void) {
     static signed char have[16];  // per look: 0 unknown, 1 the overlay has its puppet, -1 not
     static char name[16][24];
     if (on < 0) on = sw_on(LOOKGLIDER);
-    int look = avatar.look;
+    int look = rp->avatar.look;
     if (!on || look <= 0 || look >= 16) return GLIDER_ACTOR;
     if (!have[look]) {
         snprintf(name[look], sizeof name[look], "%s%c", GLIDER_ACTOR, look == 1 ? 'M' : 'A' + look - 2);
@@ -1792,13 +1773,8 @@ static void local_look(Cpu *c, uint64_t pa, CoopState *s) {
 }
 
 // -- the avatar side
-struct Pup { uint64_t actor, unit, retry_ns; uint32_t id, area; unsigned frames; bool said; uint8_t bow_pose; char name[48]; uint64_t bind; };  // (bind: HAIRBIND)
 #define A_BIND_DETACH 0x7001533760ull  // (HAIRBIND: clears actor+0x4d0)
-static struct Pup gear_pup[COOP_GEAR_COUNT], armor_pup[COOP_ARMOR_SLOTS], held_pup[COOP_HELD_ITEMS];
-static struct Pup quiver_pup;  // (QUIVER, gear_frame)
-static struct Pup nock_pup;  // (NOCK, gear_frame)
 static bool astree_avatar_nocking(void);  // (coop/astree.inc) the avatar's 1.1 plays BowReload / BowCharge
-static bool upper_hold_in_hand;  // (HOLDUPPER) set by gear_frame, read by coop/astree.inc astree_upper_weight; per avatar (multi.inc)
 static bool pup_alive(const struct Pup *p) {
     if (!in_guest(p->actor) || !in_guest(p->unit)) return false;
     return LD32(p->unit + UNIT_ID) == p->id && LD64(p->unit + UNIT_ACTOR) == p->actor && LD8(p->actor + PROC_STATE) != 3;
@@ -1806,7 +1782,7 @@ static bool pup_alive(const struct Pup *p) {
 static void hairneck_unlink(Cpu *c, struct Pup *p);  // (HAIRNECK, coop/ragdoll.inc)
 static void pup_drop(Cpu *c, struct Pup *p) {
     uint64_t a = p->actor;
-    if (p == &armor_pup[0]) hairneck_unlink(c, p);
+    if (p == &rp->armor_pup[0]) hairneck_unlink(c, p);
     // (split-screen playtest 2026-11-26, after a shrine door scene: "a piece of link was left flying". The scene's end
     // makes us "not in the world" for 3 s with no stage load; the avatar itself was deleted, its puppets were only
     // forgotten and stayed where they were. Now a live puppet is deleted unless the area changed (a load deletes it).)
@@ -1839,7 +1815,7 @@ static bool pup_need(Cpu *c, struct Pup *p, const char *want) {
     if (now < p->retry_ns || spawn_hold() || spawn_gap_busy(want)) return false;  // (spawn hold / 150 ms gap: wait cleanly)
     p->retry_ns = now + 2000000000ull;
     float am[12], at[3];  // (created at the avatar, then put in place)
-    memcpy(am, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof am);
+    memcpy(am, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof am);
     at[0] = am[3], at[1] = am[7] - pup_spawn_drop, at[2] = am[11];
     p->actor = spawn_now(c, want, at);
     if (!p->actor) {
@@ -1874,9 +1850,9 @@ static void glider_trail(uint64_t actor, bool moving) {
     if (on < 0) on = sw_on(GLIDERTRAIL);
     if (!on || !in_guest(actor)) return;
     float v[3] = {0, 0, 0};
-    if (moving && avatar.have_prev) {
-        const float *now = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
-        v[0] = now[3] - avatar.mtx_prev[3], v[1] = now[7] - avatar.mtx_prev[7], v[2] = now[11] - avatar.mtx_prev[11];
+    if (moving && rp->avatar.have_prev) {
+        const float *now = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
+        v[0] = now[3] - rp->avatar.mtx_prev[3], v[1] = now[7] - rp->avatar.mtx_prev[7], v[2] = now[11] - rp->avatar.mtx_prev[11];
         for (int i = 0; i < 3; i++)
             if (!isfinite(v[i]) || fabsf(v[i]) > 5.0f) v[i] = 0;  // (a warp, not a glide)
     }
@@ -1897,7 +1873,6 @@ static void glider_trail(uint64_t actor, bool moving) {
 // is deleted (its effects go with it) and glider_wait_frame parks a fresh one. SAVAGEWIND_COOP_GLIDERTAILKEY=0: off.
 #define A_XLINK_EVENT 0x700159f00cull
 #define S_XLINK_TAIL 0x70016550c2ull  // ("Tail" in the game's own strings; checked before use)
-static struct { uint64_t actor; uint32_t id; int frames; bool fired; } gtail;
 static void glider_tail_key(Cpu *c, struct Pup *p, bool gliding) {
     static int on = -1;
     if (on < 0) {
@@ -1905,22 +1880,22 @@ static void glider_tail_key(Cpu *c, struct Pup *p, bool gliding) {
         LOG("[coop] look: paraglider wing-tip trails (effect key Tail on the glider puppet): %s\n", on ? "on" : "off");
     }
     if (!on || !p->actor) return;
-    if (gtail.actor != p->actor || gtail.id != p->id) gtail.actor = p->actor, gtail.id = p->id, gtail.frames = 0, gtail.fired = false;
+    if (rp->gtail.actor != p->actor || rp->gtail.id != p->id) rp->gtail.actor = p->actor, rp->gtail.id = p->id, rp->gtail.frames = 0, rp->gtail.fired = false;
     if (!gliding) {
-        gtail.frames = 0;
-        if (gtail.fired) {
+        rp->gtail.frames = 0;
+        if (rp->gtail.fired) {
             LOG("[coop] look: glide over: paraglider puppet replaced (its trails end with it)\n");
             pup_drop(c, p);
-            gtail.actor = 0, gtail.fired = false;
+            rp->gtail.actor = 0, rp->gtail.fired = false;
         }
         return;
     }
-    if (gtail.fired || ++gtail.frames < 4) return;
+    if (rp->gtail.fired || ++rp->gtail.frames < 4) return;
     Cpu saved = *c;
     c->x[0] = p->actor, c->x[1] = S_XLINK_TAIL, c->x[2] = 0, c->x[3] = 0;
     guest_call(c, A_XLINK_EVENT);
     *c = saved;
-    gtail.fired = true;
+    rp->gtail.fired = true;
     LOG("[coop] look: paraglider puppet trails on (effect key Tail)\n");
 }
 // DEV probe (SAVAGEWIND_COOP_XPROBE=1): the effect-set (ELink) properties of an actor: user instance =
@@ -1958,7 +1933,7 @@ static void xprobe_frame(uint64_t glider_pup) {
     if (now - last < 1000000000ull) return;
     last = now;
     xprobe_dump("gliderpup", glider_pup);
-    xprobe_dump("avatar", avatar.actor);
+    xprobe_dump("avatar", rp->avatar.actor);
     if (held[COOP_GEAR_GLIDER].name[0] && held_alive(&held[COOP_GEAR_GLIDER])) xprobe_dump("myglider", held[COOP_GEAR_GLIDER].actor);
 }
 // true when it handled the glider puppet this frame (parked); false: gear_frame's usual path (want "" drops it).
@@ -1969,13 +1944,13 @@ static bool glider_wait_frame(Cpu *c, struct Pup *p, const char *want) {
         LOG("[coop] look: paraglider puppet waits under the avatar: %s\n", on ? "on" : "off");
     }
     if (want[0] || !on) return false;
-    if (!(avatar.actor && avatar_alive() && avatar.frames >= 6)) return false;
+    if (!(rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6)) return false;
     glider_tail_key(c, p, false);  // (a puppet that showed trails is replaced)
     bool had = p->actor != 0;
     if (!pup_need(c, p, glider_actor())) return true;
     if (!had) LOG("[coop] look: paraglider puppet ready (parked %.0f m under the avatar)\n", GLIDER_PARK_M);
     float m[12];
-    memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+    memcpy(m, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof m);
     m[7] -= GLIDER_PARK_M;
     memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
     memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
@@ -1986,12 +1961,12 @@ static bool glider_wait_frame(Cpu *c, struct Pup *p, const char *want) {
 
 // A gear piece's matrix on the avatar this frame: its bone (carried along the avatar's move of this frame) times rel.
 static bool avatar_bone_now(Cpu *c, const char *bone, float b[12]) {
-    if (!bone_matrix(c, avatar.actor, bone, b)) return false;
+    if (!bone_matrix(c, rp->avatar.actor, bone, b)) return false;
     // The bone is where the last model update put it, with the avatar's matrix of before this frame's move: carry
     // it along that move (else the gear trails the avatar by a frame of motion when it runs or jumps).
     float inv[12], delta[12], bn[12];
-    if (avatar.have_prev && mtx_inv(avatar.mtx_prev, inv)) {
-        mtx_mul((const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), inv, delta);
+    if (rp->avatar.have_prev && mtx_inv(rp->avatar.mtx_prev, inv)) {
+        mtx_mul((const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), inv, delta);
         mtx_mul(delta, b, bn);
         memcpy(b, bn, sizeof bn);
     }
@@ -2028,12 +2003,10 @@ static bool wbind_dev(void) {
     if (d < 0) d = sw_text(WBIND) && *sw_text(WBIND);
     return d;
 }
-// One per hand item: COOP_GEAR_WEAPON / _SHIELD / _BOW (per avatar: multi.inc MULTI_SWAP wbinds). The code below works
+// One per hand item: COOP_GEAR_WEAPON / _SHIELD / _BOW (per avatar: rp->wbinds). The code below works
 // on `wbind` = the slot selected by wbind_use().
-struct WBind { uint64_t mem, actor; bool connected; float off[12], prev_off[12], prev_bone[12]; bool have_prev; unsigned n; };
-static struct WBind wbinds[3];
 static int wb_slot;
-#define wbind (wbinds[wb_slot])
+#define wbind (rp->wbinds[wb_slot])
 static const char *const wbind_item[3] = {"weapon", "shield", "bow"};
 // (WBIND order log, re_weapon_bind.md 7d) the game's calc jobs of the avatar (a) and the weapon puppet (p), in the order
 // the worker threads ran them: 1 = stage 1 start, 3 = stage 1 end (its model calc done), 2 / 4 = stage 2 start / end
@@ -2049,7 +2022,7 @@ static float wb5_off[12];
 static volatile uint32_t wb5_placed, wb5_ready, wb5_early;
 static void wbind_job_note(uint64_t a, int stage) {
     if (!a || !wbind_dev()) return;
-    int who = a == avatar.actor ? 'a' : a == wb_pup ? 'p' : a == wb_pups[1] ? 's' : a == wb_pups[2] ? 'b' : 0;
+    int who = a == rp->avatar.actor ? 'a' : a == wb_pup ? 'p' : a == wb_pups[1] ? 's' : a == wb_pups[2] ? 'b' : 0;
     if (!who) return;
     uint32_t i = __atomic_fetch_add(&wb_ord_idx, 1, __ATOMIC_RELAXED);
     wb_ord[i & 255].stage = (uint8_t)stage, wb_ord[i & 255].who = (uint8_t)who;
@@ -2057,7 +2030,7 @@ static void wbind_job_note(uint64_t a, int stage) {
 // (mode 5, from the puppet's stage 2 on a worker thread: its own buffer, never the shared bone_mem)
 static void wbind5_place(Cpu *c, uint64_t pup) {
     if (multi_foreign()) return;
-    uint64_t av = avatar.actor;
+    uint64_t av = rp->avatar.actor;
     if (wbind_mode() != 5 || !pup || pup != wb_pup || !wb5_mem || !in_guest(av) || !LD64(av + 0x4e0)) return;
     if ((LD8(av + 0x685) >> (LD32(0x7001e93910ull) & 7)) & 1) wb5_ready++;
     else wb5_early++;
@@ -2098,7 +2071,7 @@ static void wbind_key_drop(Cpu *c, uint64_t mem) {
     if (!on || !c || !mem) return;
     uint64_t model = LD64(mem + 0x48);
     if (!model) return;
-    uint64_t av = avatar.actor;
+    uint64_t av = rp->avatar.actor;
     if (!wbind_code_ok() || LD32(0x7000f78d88ull) == 0 || !in_guest(av) || LD64(av + 0x4e0) != model) {
         static unsigned said;
         if (said++ < 10) LOG("[coop] wbind: bone key's model %llx is not the avatar's now: left alone\n", (unsigned long long)model);
@@ -2140,7 +2113,7 @@ static void wbind_release(Cpu *c, const char *why) {
 static void wbind_forget(uint64_t actor) {
     int keep = wb_slot;
     for (wb_slot = 0; wb_slot < 3; wb_slot++)
-        if (wbind.actor && (actor == wbind.actor || actor == avatar.actor))
+        if (wbind.actor && (actor == wbind.actor || actor == rp->avatar.actor))
             wbind_release(kernel_current_cpu(), actor == wbind.actor ? "puppet deleted" : "avatar deleted");
     wb_slot = keep;
 }
@@ -2151,7 +2124,7 @@ static bool wbind_left_on(void) {  // (2026-12-15) the shield and the bow in the
     return on;
 }
 static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bool held, const char *bone) {
-    if (!wbind_mode() || !pup || !avatar.actor || slot < 0 || slot > 2 || !wbind_code_ok()) return false;
+    if (!wbind_mode() || !pup || !rp->avatar.actor || slot < 0 || slot > 2 || !wbind_code_ok()) return false;
     wb_slot = slot;
     if (slot && (wbind_mode() == 5 || !wbind_left_on())) held = false;  // (mode 5: the weapon only)
     if (!held) {  // (on the back / hip: unbound, placed by the mod)
@@ -2175,7 +2148,7 @@ static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bo
             k += snprintf(ord + k, sizeof ord - k, "%c%d ", wb_ord[ord_seen & 255].who, wb_ord[ord_seen & 255].stage);
     }
     float b[12], braw[12] = {0}, inv[12];
-    if (wbind_dev() && !bone_matrix(c, avatar.actor, bone, braw)) return false;
+    if (wbind_dev() && !bone_matrix(c, rp->avatar.actor, bone, braw)) return false;
     if (wbind_dev() && wbind.actor == pup && wbind.have_prev) {  // (measure: what the game posed last frame vs the hand it was drawn with)
         const float *P = (const float *)(uintptr_t)(pup + ACTOR_MTX);
         float e[12], ep[12];
@@ -2186,8 +2159,8 @@ static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bo
                          (braw[11] - wbind.prev_bone[11]) * (braw[11] - wbind.prev_bone[11]));
         if (wbind.n++ < 4000 && (mv > 0.05f || !(wbind.n % 30)))
             LOG("[coop] wbind: %s: hand moved %.3f m; weapon vs this hand %.3f m, vs last frame's hand %.3f m (bone %d, av 685 %x 64 %x, pup 685 %x 518 %x 64 %x 88 %llx, ctr %u; m5 %u placed %u ready %u early; jobs %s)\n",
-                wbind_item[slot], mv, d, dp, wbind.mem ? (int)(int16_t)LD16(wbind.mem + 0x62) : -2, LD8(avatar.actor + 0x685),
-                LD32(avatar.actor + 0x64), LD8(pup + 0x685), LD8(pup + 0x518), LD32(pup + 0x64),
+                wbind_item[slot], mv, d, dp, wbind.mem ? (int)(int16_t)LD16(wbind.mem + 0x62) : -2, LD8(rp->avatar.actor + 0x685),
+                LD32(rp->avatar.actor + 0x64), LD8(pup + 0x685), LD8(pup + 0x518), LD32(pup + 0x64),
                 (unsigned long long)LD64(pup + 0x88), LD32(0x7001e93910ull), wb5_placed, wb5_ready, wb5_early, ord);
     }
     if (wbind_mode() == 5) {  // (fallback: no game bind; the stage 2 hook places it, enemies.inc stasisfoe_ai_job)
@@ -2227,7 +2200,7 @@ static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bo
         ST32(wbind.mem + 0x60, 0xffffffffu);
         ST8(wbind.mem + 0x18, 0);
         ST32(wbind.mem + 0x98, 2);
-        c->x[0] = wbind.mem + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+        c->x[0] = wbind.mem + 8, c->x[1] = rp->avatar.actor, c->x[2] = 0;
         guest_call(c, 0x7001517e60ull);
         bool linked = c->x[0] & 1;
         *c = saved;
@@ -2235,9 +2208,9 @@ static bool wbind_frame(Cpu *c, int slot, uint64_t pup, const float want[12], bo
         uint64_t conn = 0;
         // (mode 3/4, re_weapon_bind.md section 7: the bind's calc only reads the avatar when the requester is the avatar
         // (bind+0x20) or the puppet's calc parent; 4 = both)
-        if (wbind_mode() >= 3) ST64(wbind.mem + 0x20, avatar.actor);
+        if (wbind_mode() >= 3) ST64(wbind.mem + 0x20, rp->avatar.actor);
         if (wbind_mode() == 2 || wbind_mode() == 4) {
-            c->x[0] = pup, c->x[1] = avatar.actor, c->x[2] = 0;
+            c->x[0] = pup, c->x[1] = rp->avatar.actor, c->x[2] = 0;
             guest_call(c, 0x7001516488ull);
             conn = c->x[0];
             *c = saved;
@@ -2282,7 +2255,7 @@ static void gear_diag_recv(Cpu *c, const CoopState *rs, int k, const CoopGear *g
     if (!aim_diag_on() || k < 0 || k >= COOP_GEAR_COUNT) return;
     float b[12];
     if (!(rs->aim_flags & COOP_AIM_ON) || (g->bone != COOP_BONE_WEAPON_L && g->bone != COOP_BONE_WEAPON_R) ||
-        !bone_matrix(c, avatar.actor, coop_bone_name[g->bone], b)) {
+        !bone_matrix(c, rp->avatar.actor, coop_bone_name[g->bone], b)) {
         have_pred[k] = false;
         return;
     }
@@ -2291,12 +2264,12 @@ static void gear_diag_recv(Cpu *c, const CoopState *rs, int k, const CoopGear *g
         float dx = b[3] - pred[k][0], dy = b[7] - pred[k][1], dz = b[11] - pred[k][2];
         err = sqrtf(dx * dx + dy * dy + dz * dz);
     }
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float p[3] = {b[3], b[7], b[11]}, inv[12], delta[12], mv = 0;
-    if (avatar.have_prev && mtx_inv(avatar.mtx_prev, inv)) {  // (this frame's prediction, as gear_world)
+    if (rp->avatar.have_prev && mtx_inv(rp->avatar.mtx_prev, inv)) {  // (this frame's prediction, as gear_world)
         mtx_mul(am, inv, delta);
         for (int r = 0; r < 3; r++) p[r] = delta[r * 4] * b[3] + delta[r * 4 + 1] * b[7] + delta[r * 4 + 2] * b[11] + delta[r * 4 + 3];
-        float dx = am[3] - avatar.mtx_prev[3], dy = am[7] - avatar.mtx_prev[7], dz = am[11] - avatar.mtx_prev[11];
+        float dx = am[3] - rp->avatar.mtx_prev[3], dy = am[7] - rp->avatar.mtx_prev[7], dz = am[11] - rp->avatar.mtx_prev[11];
         mv = sqrtf(dx * dx + dy * dy + dz * dz);
     }
     memcpy(pred[k], p, sizeof p);
@@ -2304,13 +2277,13 @@ static void gear_diag_recv(Cpu *c, const CoopState *rs, int k, const CoopGear *g
     uint64_t now = plat_now_ns();
     if (now < next_ns[k] || err < 0) return;
     next_ns[k] = now + 500000000ull;
-    uint64_t r10 = as_layer_rec(avatar.actor, 1, 0), r11 = as_layer_rec(avatar.actor, 1, 1);
+    uint64_t r10 = as_layer_rec(rp->avatar.actor, 1, 0), r11 = as_layer_rec(rp->avatar.actor, 1, 1);
     float w10 = -1, w11 = -1;
     if (r10) memcpy(&w10, (void *)(uintptr_t)(r10 + 0x10), 4);
     if (r11) memcpy(&w11, (void *)(uintptr_t)(r11 + 0x10), 4);
     LOG("[coop] aimdiag avatar: %s on %s: hand predicted vs drawn %.3f m, avatar moved %.3f m this frame; slot 1 weights "
         "1.0 %.2f 1.1 %.2f; AS 0.0 %s 1.0 %s 1.1 %s; aim %d %d\n",
-        g->name, coop_bone_name[g->bone], err, mv, w10, w11, as_layer_name(as_layer_rec(avatar.actor, 0, 0)),
+        g->name, coop_bone_name[g->bone], err, mv, w10, w11, as_layer_name(as_layer_rec(rp->avatar.actor, 0, 0)),
         as_layer_name(r10), as_layer_name(r11), rs->aim_pitch, rs->aim_yaw);
 }
 
@@ -2322,7 +2295,7 @@ static void held_items_frame(Cpu *c, const CoopState *rs, bool show) {
     float bm[12];
     bool have_bm = false;
     for (int i = 0; i < COOP_HELD_ITEMS; i++) {
-        struct Pup *p = &held_pup[i];
+        struct Pup *p = &rp->held_pup[i];
         char want[48] = "";
         if (ok && rs->held[i].name[0]) {
             snprintf(want, sizeof want, "Dm_CoopW_%.31s", rs->held[i].name);
@@ -2356,14 +2329,6 @@ static void held_items_frame(Cpu *c, const CoopState *rs, bool show) {
 // (protocol 50) The avatar's red hurt flash, every frame (game thread). Fades over HURT_FLASH_NS from the rising edge
 // of the partner's COOP_FLAG_HURT, as the player's own (alpha 0.5 -> 0); the colour is cleared once at the end.
 #define HURT_FLASH_NS 800000000ull  // (24 frames at the game's 30 fps)
-static struct {
-    uint64_t start_ns;
-    bool was, lit;
-    unsigned shown;
-    int tint, tint_frames;
-    uint64_t tint_actor, tint_armors[COOP_ARMOR_SLOTS];
-    uint8_t tint_stains[COOP_ARMOR_SLOTS];  // (104) the partner's real armor dyes last applied (armor_real_stain)
-} hurt_flash;
 // (104, 2026-11-28) The partner's real dye of an armor piece (the armor actor's StainColor, +0x858) rides byte
 // COOP_ARMOR_STAIN of its 32-byte name, after the name's terminator: stain + 1, 0 = not known (an older build, a name
 // too long). "The original colour" is that dye, not frame 0 of the dye animation: the Hylian set's own colour is
@@ -2931,15 +2896,15 @@ static void hairdump_model(Cpu *c, uint64_t actor, const char *what) {
 static void hairdump_frame(Cpu *c) {
     static unsigned done_seq[8];
     int pid = multi_in_pid();
-    if (pid < 0 || pid >= 8 || done_seq[pid] == hairdump_seq || !avatar.actor || !avatar_alive()) return;
+    if (pid < 0 || pid >= 8 || done_seq[pid] == hairdump_seq || !rp->avatar.actor || !avatar_alive()) return;
     done_seq[pid] = hairdump_seq;
     char what[80];
-    snprintf(what, sizeof what, "p%d look %d body", pid, avatar.look);
-    hairdump_model(c, avatar.actor, what);
+    snprintf(what, sizeof what, "p%d look %d body", pid, rp->avatar.look);
+    hairdump_model(c, rp->avatar.actor, what);
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
-        if (!armor_pup[i].actor || !pup_alive(&armor_pup[i])) continue;
-        snprintf(what, sizeof what, "p%d look %d %s", pid, avatar.look, armor_pup[i].name);
-        hairdump_model(c, armor_pup[i].actor, what);
+        if (!rp->armor_pup[i].actor || !pup_alive(&rp->armor_pup[i])) continue;
+        snprintf(what, sizeof what, "p%d look %d %s", pid, rp->avatar.look, rp->armor_pup[i].name);
+        hairdump_model(c, rp->armor_pup[i].actor, what);
     }
 }
 // (2026-12-02 coop-hair) The hair puppet's textures. Armor_Default_Head (and its look copies) samples the hair
@@ -2958,7 +2923,7 @@ static bool hair_tex_on(void) {
 }
 static uint64_t hair_tex_mem;  // archive 0x140, options 0x20, path 0x80, reserve scratch 0x60
 static void hair_tex_bind(Cpu *c, struct Pup *p) {
-    if (!hair_tex_on() || !avatar.actor || !p->actor) return;
+    if (!hair_tex_on() || !rp->avatar.actor || !p->actor) return;
     uint64_t svt = LD64(A_SAFESTRING_VT_PTR);
     if (!in_guest(svt)) return;
     boot_mem(&hair_tex_mem, 0x300);
@@ -2966,7 +2931,7 @@ static void hair_tex_bind(Cpu *c, struct Pup *p) {
     uint64_t archive = hair_tex_mem, options = archive + 0x140, path = options + 0x20, scratch = path + 0x80;
     uint64_t info = scratch + 0x60;  // (A_DYE_MODEL_FILES out, 0xa0 bytes)
     if (info + 0xa0 > hair_tex_mem + 0x300) return;
-    uint64_t profile = LD64(avatar.actor + 0x570), model_list = in_guest(profile) ? LD64(profile + 0x90) : 0;
+    uint64_t profile = LD64(rp->avatar.actor + 0x570), model_list = in_guest(profile) ? LD64(profile + 0x90) : 0;
     if (!in_guest(model_list)) return;
     dye_call(c, A_DYE_MODEL_FILES, model_list, info, 0);
     uint64_t folder = LD64(info + 0x88);
@@ -3044,31 +3009,31 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
     if (hairdump_seq) hairdump_frame(c);
     uint64_t now = plat_now_ns();
     bool hurt = hurt_flash_on() && have && (rs->flags & COOP_FLAG_HURT);
-    if (hurt && !hurt_flash.was) {
-        hurt_flash.start_ns = now;
-        if (hurt_flash.shown++ < 40) LOG("[coop] avatar: the other player was hurt: red flash\n");
+    if (hurt && !rp->hurt_flash.was) {
+        rp->hurt_flash.start_ns = now;
+        if (rp->hurt_flash.shown++ < 40) LOG("[coop] avatar: the other player was hurt: red flash\n");
     }
-    hurt_flash.was = hurt;
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
-    float t = hurt_flash.start_ns ? (float)((double)(now - hurt_flash.start_ns) / HURT_FLASH_NS) : 1.0f;
+    rp->hurt_flash.was = hurt;
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
+    float t = rp->hurt_flash.start_ns ? (float)((double)(now - rp->hurt_flash.start_ns) / HURT_FLASH_NS) : 1.0f;
     bool on = hurt_flash_on() && av && t < 1.0f;
     uint64_t ready_armors[COOP_ARMOR_SLOTS] = {0};
     for (int i = 0; av && i < COOP_ARMOR_SLOTS; i++)
-        if (armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i])) ready_armors[i] = armor_pup[i].actor;
+        if (rp->armor_pup[i].actor && rp->armor_pup[i].frames >= 6 && pup_alive(&rp->armor_pup[i])) ready_armors[i] = rp->armor_pup[i].actor;
     uint8_t stains[COOP_ARMOR_SLOTS] = {0};
     for (int i = 0; have && i < COOP_ARMOR_SLOTS; i++) stains[i] = (uint8_t)(armor_real_stain(rs->armor[i]) + 1);
-    bool armor_changed = av && (memcmp(ready_armors, hurt_flash.tint_armors, sizeof ready_armors) != 0 ||
-                                memcmp(stains, hurt_flash.tint_stains, sizeof stains) != 0);
+    bool armor_changed = av && (memcmp(ready_armors, rp->hurt_flash.tint_armors, sizeof ready_armors) != 0 ||
+                                memcmp(stains, rp->hurt_flash.tint_stains, sizeof stains) != 0);
     float tcol[4] = {0, 0, 0, 0};
     int tint = av && looks_tint_color(looks_cur_tint(), tcol) ? looks_cur_tint() : 0;
-    bool retint = !on && av && (tint != hurt_flash.tint || armor_changed ||
-                                (tint && (avatar.actor != hurt_flash.tint_actor || ++hurt_flash.tint_frames >= TINT_REFRESH)));
-    if (!on && !hurt_flash.lit && !retint) return;
+    bool retint = !on && av && (tint != rp->hurt_flash.tint || armor_changed ||
+                                (tint && (rp->avatar.actor != rp->hurt_flash.tint_actor || ++rp->hurt_flash.tint_frames >= TINT_REFRESH)));
+    if (!on && !rp->hurt_flash.lit && !retint) return;
     if (!hurt_color_mem) hurt_color_mem = (uint64_t)(uintptr_t)hle_alloc(0x10);
     if (!hurt_color_mem) return;
     if (!av) {
-        hurt_flash.lit = false, hurt_flash.tint = 0;
-        memset(hurt_flash.tint_armors, 0, sizeof hurt_flash.tint_armors);
+        rp->hurt_flash.lit = false, rp->hurt_flash.tint = 0;
+        memset(rp->hurt_flash.tint_armors, 0, sizeof rp->hurt_flash.tint_armors);
         return;
     }
     float col[4] = {0, 0, 0, 0};
@@ -3076,8 +3041,8 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
     else memcpy(col, tcol, sizeof col);
     if (on) {
         for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-            if (ready_armors[i]) model_damage_color(c, ready_armors[i], col, false, armor_pup[i].name);
-        model_damage_color(c, avatar.actor, col, false, "body");
+            if (ready_armors[i]) model_damage_color(c, ready_armors[i], col, false, rp->armor_pup[i].name);
+        model_damage_color(c, rp->avatar.actor, col, false, "body");
     } else {
         static const float zero[4] = {0, 0, 0, 0};
         static int def_notint = -1;
@@ -3087,34 +3052,34 @@ static void hurt_flash_frame(Cpu *c, const CoopState *rs, bool have) {
             if (!ready_armors[i]) continue;
             // (2026-11-29: Linkle shorts/underwear colour looked off on partner avatar; matches looks.inc:173
             // which skips Armor_Default* on own Link so hair/shorts are never dyed or cloth-tinted.)
-            if (skip_def && strstr(armor_pup[i].name, "Armor_Default")) {
-                model_damage_color(c, ready_armors[i], zero, false, armor_pup[i].name);
+            if (skip_def && strstr(rp->armor_pup[i].name, "Armor_Default")) {
+                model_damage_color(c, ready_armors[i], zero, false, rp->armor_pup[i].name);
                 continue;
             }
             worn++;
             int st = !tint && stains[i] && real_stain_on() ? stains[i] - 1 : stain;  // (the original: the real dye)
-            if (armor_native_dye(c, ready_armors[i], i, st, armor_pup[i].name, -1)) {
+            if (armor_native_dye(c, ready_armors[i], i, st, rp->armor_pup[i].name, -1)) {
                 native_n++;
-                model_damage_color(c, ready_armors[i], zero, false, armor_pup[i].name);
+                model_damage_color(c, ready_armors[i], zero, false, rp->armor_pup[i].name);
             } else {
-                model_damage_color(c, ready_armors[i], col, tint != 0, armor_pup[i].name);
+                model_damage_color(c, ready_armors[i], col, tint != 0, rp->armor_pup[i].name);
             }
         }
         bool body_clothed = tintfix2_on() &&
-            ((ready_armors[1] && !strstr(armor_pup[1].name, "Armor_Default")) ||
-             (ready_armors[2] && !strstr(armor_pup[2].name, "Armor_Default")));
-        if (body_clothed) model_damage_color(c, avatar.actor, zero, false, "body");
-        else model_damage_color(c, avatar.actor, col, tint != 0, "body");
-        if (tint != hurt_flash.tint || avatar.actor != hurt_flash.tint_actor || armor_changed)
+            ((ready_armors[1] && !strstr(rp->armor_pup[1].name, "Armor_Default")) ||
+             (ready_armors[2] && !strstr(rp->armor_pup[2].name, "Armor_Default")));
+        if (body_clothed) model_damage_color(c, rp->avatar.actor, zero, false, "body");
+        else model_damage_color(c, rp->avatar.actor, col, tint != 0, "body");
+        if (tint != rp->hurt_flash.tint || rp->avatar.actor != rp->hurt_flash.tint_actor || armor_changed)
             LOG("[coop] looks: avatar of player %d in colour %d (stain %d: %d native-dyed + %d cloth-tinted%s)\n",
                 multi_in_pid(), tint, stain, native_n, worn - native_n, body_clothed ? "" : ", body");
     }
-    hurt_flash.lit = on;
-    hurt_flash.tint = on ? -1 : tint;  // (after a flash: the colour again at once)
-    hurt_flash.tint_actor = avatar.actor, hurt_flash.tint_frames = 0;
+    rp->hurt_flash.lit = on;
+    rp->hurt_flash.tint = on ? -1 : tint;  // (after a flash: the colour again at once)
+    rp->hurt_flash.tint_actor = rp->avatar.actor, rp->hurt_flash.tint_frames = 0;
     if (!on) {
-        memcpy(hurt_flash.tint_armors, ready_armors, sizeof ready_armors);
-        memcpy(hurt_flash.tint_stains, stains, sizeof stains);
+        memcpy(rp->hurt_flash.tint_armors, ready_armors, sizeof ready_armors);
+        memcpy(rp->hurt_flash.tint_stains, stains, sizeof stains);
     }
 }
 // The bow's grip follows Weapon_L, but the limbs and string have their own animation. Replay that animation on
@@ -3199,7 +3164,6 @@ static bool chem_puppet(const char *name) {
 // weapon in hand and stops it when it goes on their back or the puppet changes.
 static bool xl_event_h(Cpu *c, uint64_t actor, const char *key, int mode, uint64_t handle);  // (coop/avatarfx.inc)
 static uint64_t elink_live_effect(uint64_t handle);                                          // (coop/avatarfx.inc)
-static struct { uint64_t actor, h; bool on; } chemfx;
 static const char *chem_key(const char *weapon) {
     if (!starts(weapon, "Weapon_Sword_") && !starts(weapon, "Weapon_Lsword_") && !starts(weapon, "Weapon_Spear_")) return NULL;
     size_t n = strlen(weapon);
@@ -3209,14 +3173,14 @@ static const char *chem_key(const char *weapon) {
          : !strcmp(t, "_035") ? "Chemical_Electricity" : NULL;
 }
 static void chem_hold_stop(Cpu *c) {
-    if (chemfx.h && chemfx.on && elink_live_effect(chemfx.h)) {
+    if (rp->chemfx.h && rp->chemfx.on && elink_live_effect(rp->chemfx.h)) {
         Cpu saved = *c;
-        c->x[0] = chemfx.h;
+        c->x[0] = rp->chemfx.h;
         guest_call(c, 0x700056d010ull);  // (A_FX_KILL)
         *c = saved;
     }
-    if (chemfx.h) memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
-    chemfx.on = false;
+    if (rp->chemfx.h) memset((void *)(uintptr_t)rp->chemfx.h, 0, 0x20);
+    rp->chemfx.on = false;
 }
 static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
     if (!chem_puppet(p->name)) return;
@@ -3225,24 +3189,24 @@ static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
         play_anim(c, p->actor, "ChemFull", 0);
         p->bow_pose = 1;
     }
-    if (chemfx.actor != p->actor) {  // (a new puppet: the old one's effect went with it)
-        if (chemfx.h) memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
-        chemfx.actor = p->actor, chemfx.on = false;
+    if (rp->chemfx.actor != p->actor) {  // (a new puppet: the old one's effect went with it)
+        if (rp->chemfx.h) memset((void *)(uintptr_t)rp->chemfx.h, 0, 0x20);
+        rp->chemfx.actor = p->actor, rp->chemfx.on = false;
         if (p->bow_pose == 2) p->bow_pose = 1;
     }
     uint8_t want = g->bone == COOP_BONE_WEAPON_R ? 2 : 1;
     // (the game can end a held effect, e.g. a load or the pause menu's switch: hold it again)
-    if (want == 2 && chemfx.on && !elink_live_effect(chemfx.h)) chemfx.on = false, p->bow_pose = 1;
+    if (want == 2 && rp->chemfx.on && !elink_live_effect(rp->chemfx.h)) rp->chemfx.on = false, p->bow_pose = 1;
     if (want == p->bow_pose) return;
     const char *key = chem_key(g->name);
     bool ok = false;
     if (want == 2 && key) {
-        if (!chemfx.h) chemfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-        if (chemfx.h) {
+        if (!rp->chemfx.h) rp->chemfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+        if (rp->chemfx.h) {
             chem_hold_stop(c);
-            memset((void *)(uintptr_t)chemfx.h, 0, 0x20);
-            ok = xl_event_h(c, p->actor, key, 0, chemfx.h) && elink_live_effect(chemfx.h);
-            chemfx.on = ok;
+            memset((void *)(uintptr_t)rp->chemfx.h, 0, 0x20);
+            ok = xl_event_h(c, p->actor, key, 0, rp->chemfx.h) && elink_live_effect(rp->chemfx.h);
+            rp->chemfx.on = ok;
         }
     } else {
         chem_hold_stop(c);
@@ -3255,18 +3219,17 @@ static void gear_chem_pose(Cpu *c, const CoopGear *g, struct Pup *p) {
             want == 2 ? (ok ? key : key ? "key held, no effect" : "no element key") : "element stopped");
 }
 
-static struct { CoopGear shown[COOP_GEAR_COUNT]; uint8_t held_n[COOP_GEAR_COUNT]; } gearlag;
 static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = sw_on(SWORD);
-    bool av = avatar.actor && avatar_alive();
+    bool av = rp->avatar.actor && avatar_alive();
     bool weapon_placed = false;
     wb_frame_no++;
     held_items_frame(c, rs, on && av && have);
-    diag_wpn_actor[1] = gear_pup[COOP_GEAR_WEAPON].actor;
-    if (av) pod_diag(c, "avatar", avatar.actor);
+    diag_wpn_actor[1] = rp->gear_pup[COOP_GEAR_WEAPON].actor;
+    if (av) pod_diag(c, "avatar", rp->avatar.actor);
     for (int k = 0; k < COOP_GEAR_COUNT; k++) {
-        struct Pup *p = &gear_pup[k];
+        struct Pup *p = &rp->gear_pup[k];
         char want[48] = "";
         const CoopGear *g = have ? &rs->gear[k] : NULL;
         if (on && av && g && g->name[0] && g->bone > COOP_BONE_NONE && g->bone < COOP_BONE_COUNT)
@@ -3282,10 +3245,10 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (lag < 0) lag = sw_num(GEARLAG, 1);
         CoopGear gd;
         if (lag > 0 && g) {
-            if (!strcmp(gearlag.shown[k].name, g->name) && gearlag.shown[k].bone != g->bone &&
-                gearlag.shown[k].bone != COOP_BONE_NONE && gearlag.held_n[k] < lag)
-                gearlag.held_n[k]++, gd = gearlag.shown[k];
-            else gearlag.held_n[k] = 0, gd = *g, gearlag.shown[k] = *g;
+            if (!strcmp(rp->gearlag.shown[k].name, g->name) && rp->gearlag.shown[k].bone != g->bone &&
+                rp->gearlag.shown[k].bone != COOP_BONE_NONE && rp->gearlag.held_n[k] < lag)
+                rp->gearlag.held_n[k]++, gd = rp->gearlag.shown[k];
+            else rp->gearlag.held_n[k] = 0, gd = *g, rp->gearlag.shown[k] = *g;
             g = &gd;
         }
         float m[12];
@@ -3340,7 +3303,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
     }
     astree_snapped = false;  // (SNAPHIDE: one frame)
     // (HOLDUPPER, coop/astree.inc astree_upper_weight) the partner holds a weapon or a bow in a hand
-    upper_hold_in_hand = have && ((rs->gear[COOP_GEAR_WEAPON].name[0] && (rs->gear[COOP_GEAR_WEAPON].bone == COOP_BONE_WEAPON_R ||
+    rp->upper_hold_in_hand = have && ((rs->gear[COOP_GEAR_WEAPON].name[0] && (rs->gear[COOP_GEAR_WEAPON].bone == COOP_BONE_WEAPON_R ||
                                    rs->gear[COOP_GEAR_WEAPON].bone == COOP_BONE_ARM_R)) ||
                                   (rs->gear[COOP_GEAR_BOW].name[0] && rs->gear[COOP_GEAR_BOW].bone == COOP_BONE_WEAPON_L));
     // (QUIVER, see quiver_rel) the partner has a bow: a quiver on the avatar's back, where ours sits on our Link
@@ -3349,7 +3312,7 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (q_on < 0) q_on = sw_on(QUIVER) && pack_exists("Dm_CoopW_Quiver_001");
         const CoopGear *bow = have ? &rs->gear[COOP_GEAR_BOW] : NULL;
         bool want = q_on && on && av && bow && bow->name[0] && bow->bone > COOP_BONE_NONE && bow->bone < COOP_BONE_COUNT;
-        if (pup_need(c, &quiver_pup, want ? "Dm_CoopW_Quiver_001" : "")) {
+        if (pup_need(c, &rp->quiver_pup, want ? "Dm_CoopW_Quiver_001" : "")) {
             CoopGear q;
             memset(&q, 0, sizeof q);
             static int qpod = -1;
@@ -3358,14 +3321,14 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
             memcpy(q.rel, qpod ? quiver_pod_rel : quiver_rel, sizeof q.rel);
             float m[12];
             if (gear_world(c, &q, m)) {
-                memcpy((void *)(uintptr_t)(quiver_pup.actor + ACTOR_MTX), m, sizeof m);
-                memcpy((void *)(uintptr_t)(quiver_pup.actor + ACTOR_MTX2), m, sizeof m);
+                memcpy((void *)(uintptr_t)(rp->quiver_pup.actor + ACTOR_MTX), m, sizeof m);
+                memcpy((void *)(uintptr_t)(rp->quiver_pup.actor + ACTOR_MTX2), m, sizeof m);
                 // (dev, QUIVERTRACE) the puppet in the avatar's own frame, to compare with the sender's quiver
                 static int qt = -1;
                 static unsigned qn, qsaid;
                 if (qt < 0) qt = sw_num(QUIVERTRACE, 0) > 0;
                 float ai[12], r[12];
-                if (qt && qn++ % 15 == 0 && qsaid++ < 400 && mtx_inv((const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), ai)) {
+                if (qt && qn++ % 15 == 0 && qsaid++ < 400 && mtx_inv((const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), ai)) {
                     mtx_mul(ai, m, r);
                     LOG("[coop] quiverpup: in actor %.3f %.3f %.3f x %.2f %.2f %.2f t %llu\n", r[3], r[7], r[11], r[0], r[4], r[8],
                         (unsigned long long)(plat_now_ns() / 1000000ull));
@@ -3379,15 +3342,15 @@ static bool gear_frame(Cpu *c, const CoopState *rs, bool have) {
         if (n_on < 0) n_on = sw_on(NOCK) && pack_exists("Dm_CoopW_NormalArrow");
         const CoopGear *bow = have ? &rs->gear[COOP_GEAR_BOW] : NULL;
         bool want = n_on && on && av && bow && bow->name[0] && bow->bone == COOP_BONE_WEAPON_L && astree_avatar_nocking();
-        if (pup_need(c, &nock_pup, want ? "Dm_CoopW_NormalArrow" : "")) {
+        if (pup_need(c, &rp->nock_pup, want ? "Dm_CoopW_NormalArrow" : "")) {
             CoopGear q;
             memset(&q, 0, sizeof q);
             q.bone = COOP_BONE_WEAPON_R;
             memcpy(q.rel, nock_rel, sizeof q.rel);
             float m[12];
             if (gear_world(c, &q, m)) {
-                memcpy((void *)(uintptr_t)(nock_pup.actor + ACTOR_MTX), m, sizeof m);
-                memcpy((void *)(uintptr_t)(nock_pup.actor + ACTOR_MTX2), m, sizeof m);
+                memcpy((void *)(uintptr_t)(rp->nock_pup.actor + ACTOR_MTX), m, sizeof m);
+                memcpy((void *)(uintptr_t)(rp->nock_pup.actor + ACTOR_MTX2), m, sizeof m);
             }
         }
     }
@@ -3402,7 +3365,7 @@ static void armor_puppet(const char *armor, char out[48]) {
     // (2026-12-21, #146) a look that changes only armor models has no _M figure, so avatar.look stays 0 (Link's
     // figure); the armor puppets still follow the partner's look from the network (their packs exist for the
     // armors that look changes; pack_exists falls back to Dm_CoopA_ for the rest).
-    int look = avatar.look > 0 ? avatar.look : partner_look();
+    int look = rp->avatar.look > 0 ? rp->avatar.look : partner_look();
     if (look > 0) {  // (104; 109) that look's copy when it changes this armor (Dm_CoopM_ / Dm_CoopM<n>_)
         if (look == 1) snprintf(p, sizeof p, "Dm_CoopM_%.31s", armor);
         else snprintf(p, sizeof p, "Dm_CoopM%c_%.31s", 'A' + look - 2, armor);
@@ -3413,14 +3376,13 @@ static void armor_puppet(const char *armor, char out[48]) {
 }
 
 // Body parts under the clothes hidden (every group shown first, then each piece hides what it covers).
-static char outfit_done[COOP_ARMOR_SLOTS * 48];
 static void outfit_apply(Cpu *c) {
-    uint64_t mc = LD64(avatar.actor + ACTOR_MODEL);
+    uint64_t mc = LD64(rp->avatar.actor + ACTOR_MODEL);
     if (!in_guest(mc)) return;
-    show_body(c, avatar.actor);
-    char key[sizeof outfit_done] = "";
+    show_body(c, rp->avatar.actor);
+    char key[sizeof rp->outfit_done] = "";
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
-        struct Pup *p = &armor_pup[i];
+        struct Pup *p = &rp->armor_pup[i];
         if (!p->actor || !pup_alive(p)) continue;
         uint64_t am = LD64(p->actor + ACTOR_MODEL);
         if (!in_guest(am)) continue;
@@ -3430,18 +3392,15 @@ static void outfit_apply(Cpu *c) {
         *c = saved;
         strncat(key, p->name, sizeof key - strlen(key) - 1);
     }
-    if (strcmp(key, outfit_done)) LOG("[coop] look: avatar body hidden under \"%s\"\n", key);
-    memcpy(outfit_done, key, sizeof key);
+    if (strcmp(key, rp->outfit_done)) LOG("[coop] look: avatar body hidden under \"%s\"\n", key);
+    memcpy(rp->outfit_done, key, sizeof key);
 }
 
-// No armor puppets during a Divine Beast boss fight (2026-11-13). Seen 4 times in the Rudania fight (both players in
-// the Flamebreaker set): after the boss intro reloads the area, the avatar comes back, its first armor puppet is
-// created, the next one fails ("could not create": the game is out of actor memory with the boss loaded), and the
-// game then crashes in its own model setup (guest FUN_7100f7913c / FUN_7100f77144, a failed allocation falls back to
-// a null buffer). Waiting 1 s or 10 s, or a bigger instSize, did not help; without armor puppets the whole fight
-// passed. So from Appear_PGanon<X> until Clear_Remains<X> the avatar shows Link's plain body (puppets deleted). (Until
-// Die_PGanon<X> was not enough: the guest crashed the same way at the next reload after the boss died.)
-// SAVAGEWIND_COOP_ARMORBOSS=0: armor kept anyway. Other memory-heavy places may need the same: not known.
+// SAVAGEWIND_COOP_ARMORBOSS=1: no armor puppets (no hair, no pouch) during a Divine Beast boss fight, from Appear_PGanon<X>
+// until Clear_Remains<X>. This was the rule from 2026-11-13 on: the game crashed in its own model setup
+// (guest FUN_7100f7913c / FUN_7100f77144) when the armor came back after the arena reload, 4 times in Rudania. Players saw
+// a bald partner in underwear (#175). On 2026-12-24 it no longer happened: all four beasts to the end, 8 outfits, two arena
+// reloads each, with the armor on (which later fix cured it is not known). Kept as a switch in case it comes back.
 static int beast_here(void);
 static int gdt_get_bool(const char *name);
 static bool armor_boss_fight(void) {
@@ -3493,7 +3452,6 @@ static bool default_lower_on(void) {
     return on;
 }
 
-static bool armor_resync;  // a new armor puppet is ready: replay the avatar's AS on everyone (same phase)
 // (dev, HEADCMP) the hair cloth bone compared: SAVAGEWIND_COOP_HEADCMP_CLOTH (Link: Hair_A_6, Zelda's Ballad: Hair_5_C)
 static const char *hc_cloth(void) { const char *e = sw_text(HEADCMP_CLOTH); return e && *e ? e : "Hair_A_6"; }
 static const char *hc_ref(void) { const char *e = sw_text(HEADCMP_CLOTHREF); return e && *e ? e : "Hair_Root"; }
@@ -3557,7 +3515,7 @@ static void hp_layers(Cpu *c, uint64_t a, char *s, size_t cap) {
 static bool hairbind(Cpu *c, struct Pup *p) {
     static int on = -1;
     if (on < 0) on = sw_num(HAIRBIND, 0) > 0;
-    if (!on || !in_guest(avatar.actor) || !in_guest(p->actor)) {
+    if (!on || !in_guest(rp->avatar.actor) || !in_guest(p->actor)) {
         if (p->bind) ST64(p->bind + 0x20, 0);
         return false;
     }
@@ -3589,7 +3547,7 @@ static bool hairbind(Cpu *c, struct Pup *p) {
                 *c = saved;
             }
         ST32(obj + 0x28, n), ST64(obj + 0x30, arr + 8), ST32(obj + 0x3c, 1);
-        c->x[0] = obj + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+        c->x[0] = obj + 8, c->x[1] = rp->avatar.actor, c->x[2] = 0;
         guest_call(c, A_BIND_SETWEARER);
         *c = saved;
         c->x[0] = pa, c->x[1] = obj;
@@ -3597,11 +3555,11 @@ static bool hairbind(Cpu *c, struct Pup *p) {
         *c = saved;
         p->bind = obj;
         LOG("[coop] hairbind: %s bound to the body (%u bone slots; body +0x64 %u +0x685 %x; pup +0x518 %x)\n", p->name, n,
-            LD32(avatar.actor + 0x64), LD8(avatar.actor + 0x685), LD32(pa + 0x518));
+            LD32(rp->avatar.actor + 0x64), LD8(rp->avatar.actor + 0x685), LD32(pa + 0x518));
         return false;
     }
     Cpu saved = *c;  // (each frame, as the armor AI does: the body may have been made again)
-    c->x[0] = p->bind + 8, c->x[1] = avatar.actor, c->x[2] = 0;
+    c->x[0] = p->bind + 8, c->x[1] = rp->avatar.actor, c->x[2] = 0;
     guest_call(c, A_BIND_SETWEARER);
     *c = saved;
     // (research 2026-12-12 evening: the game does call the apply in the generic actor
@@ -3610,14 +3568,14 @@ static bool hairbind(Cpu *c, struct Pup *p) {
     // bind+0x20 when set (the game's own parent path 0x70012233ac sets it). SAVAGEWIND_COOP_HAIRBINDREQ=0: not set.)
     static int req = -1;
     if (req < 0) req = sw_on(HAIRBINDREQ);
-    if (req) ST64(p->bind + 0x20, avatar.actor);
+    if (req) ST64(p->bind + 0x20, rp->avatar.actor);
     static unsigned said;
     if (said < 3 && p->frames > 40 + said * 300)
     {
         uint64_t pinfo = player_info_ptr(), pl = pinfo ? LD64(pinfo + 0x60) : 0;
         said++, LOG("[coop] hairbind: map %u bones, state %u, pup +0x4d0 %s; body +0x685 %x, our Link +0x64 %x +0x685 %x\n",
                     LD32(p->bind + 0x38), LD32(p->bind + 0x3c), LD64(pa + 0x4d0) == p->bind ? "ours" : "NOT ours",
-                    LD8(avatar.actor + 0x685), in_guest(pl) ? LD32(pl + 0x64) : 0, in_guest(pl) ? LD8(pl + 0x685) : 0);
+                    LD8(rp->avatar.actor + 0x685), in_guest(pl) ? LD32(pl + 0x64) : 0, in_guest(pl) ? LD8(pl + 0x685) : 0);
     }
     // (live 2026-12-12: the game never ran the apply for our puppet (map stayed empty, state 1) although real Link's
     // hair bind is set up the same way (+0x8b0, map 8, state 2)) we call the apply 0x700118f6c0(bind, puppet) ourselves
@@ -3643,8 +3601,8 @@ static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
     if (on < 0) on = sw_on(HEADFIX);
     if (!on) return false;
     float bh[12], ph[12], br[12], pr[12], bri[12], pri[12], hb[12], hp[12], hpi[12], d[12], t[12], corr[12];
-    if (!bone_matrix(c, avatar.actor, "Head", bh) || !bone_matrix(c, pup, "Head", ph) ||
-        !bone_matrix(c, avatar.actor, "Root", br) || !bone_matrix(c, pup, "Root", pr) || !mtx_inv(br, bri) ||
+    if (!bone_matrix(c, rp->avatar.actor, "Head", bh) || !bone_matrix(c, pup, "Head", ph) ||
+        !bone_matrix(c, rp->avatar.actor, "Root", br) || !bone_matrix(c, pup, "Root", pr) || !mtx_inv(br, bri) ||
         !mtx_inv(pr, pri))
         return false;
     mtx_mul(bri, bh, hb), mtx_mul(pri, ph, hp);
@@ -3682,11 +3640,11 @@ static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
     // head in place but left it tilted (user's play 14:29: 0.5 cm off, still 10 degrees). A pup head 20 degrees off
     // (dev probe) showed the actor matrix's rotation reaches the bones in full.
     mtx_mul(br, d, t), mtx_mul(t, bri, corr);
-    mtx_mul(corr, (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX), out);
+    mtx_mul(corr, (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), out);
     for (int k = 0; k < 12; k++)
         if (!isfinite(out[k])) return false;
     // the corrected root must stay near the body's (the head is ~1.6 m up: 75 degrees about it moves the feet ~2 m)
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float ex = out[3] - am[3], ey = out[7] - am[7], ez = out[11] - am[11];
     if (ex * ex + ey * ey + ez * ez > 2.5f * 2.5f) return false;
     static unsigned said;
@@ -3699,9 +3657,9 @@ static bool headfix(Cpu *c, uint64_t pup, float out[12]) {
 static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = sw_on(ARMOR);
-    bool av = avatar.actor && avatar_alive() && !armor_boss_fight(), changed = false;
+    bool av = rp->avatar.actor && avatar_alive() && !armor_boss_fight(), changed = false;
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
-        struct Pup *p = &armor_pup[i];
+        struct Pup *p = &rp->armor_pup[i];
         char want[48] = "";
         if (on && av && have) armor_puppet(rs->armor[i], want);
         if (i == 0 && on && av && have && !rs->armor[0][0] && hair_on()) armor_puppet(HAIR_ARMOR, want);
@@ -3713,14 +3671,14 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
             continue;
         }
         p->frames++;
-        if (p->frames == 6) armor_resync = true, changed = true;  // (its AS and model are ready by then)
+        if (p->frames == 6) rp->armor_resync = true, changed = true;  // (its AS and model are ready by then)
         if (p->frames == 6) hair_tex_bind(c, p);  // (2026-12-02 coop-hair: the body's hair textures)
         float fixed[12];
         if (i == 0 && p->frames >= 6 && hairbind(c, p)) continue;  // (HAIRBIND: the game places it from the body)
         // (HAIRNECK, coop/ragdoll.inc: the trunk-to-head bones placed by modifiers; the actor matrix stays the body's)
         if (i == 0 && p->frames >= 6 && hairneck(c, p)) {
-            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
-            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), 48);
+            memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX2), 48);
             continue;
         }
         if (i == 0 && p->frames >= 6 && headfix(c, p->actor, fixed)) {
@@ -3728,8 +3686,8 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
             memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), fixed, 48);
             continue;
         }
-        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), 48);
-        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), 48);
+        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), 48);
+        memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX2), 48);
         // (dev, 2026-12-15 play test: maybe his lower body is also getting moved) SAVAGEWIND_COOP_LOWERCMP=1: every 6
         // frames, slots 1/2 puppet bones vs the avatar body's same bones in world space (should be ~0)
         static int lc = -1;
@@ -3819,10 +3777,10 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
                 in_guest(b) ? (unsigned long long)LD64(b) : 0ull, in_guest(b) ? LD32(b + 0x38) : 0, in_guest(b) ? LD32(b + 0x3c) : 0,
                 in_guest(b) ? LD8(b + 0x40) : 0, LD32(own_hair + 0x518), LD32(own_hair + 0x520), (unsigned long long)pa,
                 in_guest(pa) ? (unsigned long long)LD64(pa + 0x680) : 0ull, in_guest(pa) ? LD32(pa + 0x64) : 0,
-                in_guest(avatar.actor) ? (unsigned long long)LD64(avatar.actor + 0x680) : 0ull,
-                in_guest(avatar.actor) ? LD32(avatar.actor + 0x64) : 0);
+                in_guest(rp->avatar.actor) ? (unsigned long long)LD64(rp->avatar.actor + 0x680) : 0ull,
+                in_guest(rp->avatar.actor) ? LD32(rp->avatar.actor + 0x64) : 0);
         }
-        uint64_t who[2] = {own_hair, (av && armor_pup[0].actor && pup_alive(&armor_pup[0])) ? armor_pup[0].actor : 0};
+        uint64_t who[2] = {own_hair, (av && rp->armor_pup[0].actor && pup_alive(&rp->armor_pup[0])) ? rp->armor_pup[0].actor : 0};
         for (int w = 0; w < 2; w++) {
             uint64_t a = who[w];
             if (!in_guest(a) || LD8(a + PROC_STATE) == 3) continue;
@@ -3860,20 +3818,20 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
             hpn++, LOG("[coop] headpath own t %.4f %.4f %.4f %.4f tip %.4f %.4f %.4f\n", t, m[3], m[7], m[11], tip[3], tip[7],
                        tip[11]);
         }
-        if (av && armor_pup[0].actor && armor_pup[0].frames >= 6 && pup_alive(&armor_pup[0]) &&
-            bone_matrix(c, armor_pup[0].actor, "Head", m)) {
-            const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
-            if (!bone_matrix(c, armor_pup[0].actor, hc_cloth(), tip)) memset(tip, 0, sizeof tip);
+        if (av && rp->armor_pup[0].actor && rp->armor_pup[0].frames >= 6 && pup_alive(&rp->armor_pup[0]) &&
+            bone_matrix(c, rp->armor_pup[0].actor, "Head", m)) {
+            const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
+            if (!bone_matrix(c, rp->armor_pup[0].actor, hc_cloth(), tip)) memset(tip, 0, sizeof tip);
             float bh[12] = {0}, cx = 0, cy = 0, cz = 0;  // (the body's own Head bone, and the camera: freecam view)
-            if (!bone_matrix(c, avatar.actor, "Head", bh)) memset(bh, 0, sizeof bh);
+            if (!bone_matrix(c, rp->avatar.actor, "Head", bh)) memset(bh, 0, sizeof bh);
             float eye[3], at[3];
             if (freecam_game_view(eye, at)) cx = eye[0], cy = eye[1], cz = eye[2];
             hpn++, LOG("[coop] headpath copy t %.4f %.4f %.4f %.4f actor %.4f %.4f %.4f tip %.4f %.4f %.4f body %.4f %.4f %.4f "
                        "rot %.3f cam %.2f %.2f %.2f as %s\n", t, m[3], m[7], m[11], am[3], am[7], am[11], tip[3], tip[7], tip[11],
                        bh[3], bh[7], bh[11], m[0] * bh[0] + m[4] * bh[4] + m[8] * bh[8] + m[1] * bh[1] + m[5] * bh[5] + m[9] * bh[9] +
-                       m[2] * bh[2] + m[6] * bh[6] + m[10] * bh[10], cx, cy, cz, avatar.as);
+                       m[2] * bh[2] + m[6] * bh[6] + m[10] * bh[10], cx, cy, cz, rp->avatar.as);
             char lb[400], lh[400];
-            hp_layers(c, avatar.actor, lb, sizeof lb), hp_layers(c, armor_pup[0].actor, lh, sizeof lh);
+            hp_layers(c, rp->avatar.actor, lb, sizeof lb), hp_layers(c, rp->armor_pup[0].actor, lh, sizeof lh);
             LOG("[coop] headpath layers body%s | hair%s\n", lb, lh);
             // each trunk bone: the angle between body and hair (world), and the hair bone's offset (cm)
             static const char *const chain[] = {"Root", "Skl_Root", "Waist", "Spine_1", "Spine_2", "Neck", "Head", "Ankle_L", "Ankle_R"};
@@ -3881,7 +3839,7 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
             size_t cn = 0;
             for (int k = 0; k < 9; k++) {
                 float x[12], y[12];
-                if (!bone_matrix(c, avatar.actor, chain[k], x) || !bone_matrix(c, armor_pup[0].actor, chain[k], y)) {
+                if (!bone_matrix(c, rp->avatar.actor, chain[k], x) || !bone_matrix(c, rp->armor_pup[0].actor, chain[k], y)) {
                     cn += (size_t)snprintf(cb + cn, sizeof cb - cn, " %s -", chain[k]);
                     continue;
                 }
@@ -3891,28 +3849,28 @@ static void armor_frame(Cpu *c, const CoopState *rs, bool have) {
                 cn += (size_t)snprintf(cb + cn, sizeof cb - cn, " %s %.1f/%.0f", chain[k],
                                        acosf(fmaxf(-1, fminf(1, (tr - 1) / 2))) * 57.2958f, dd * 100);
             }
-            const float *vb = (const float *)(uintptr_t)(avatar.actor + 0x400), *vh = (const float *)(uintptr_t)(armor_pup[0].actor + 0x400);
+            const float *vb = (const float *)(uintptr_t)(rp->avatar.actor + 0x400), *vh = (const float *)(uintptr_t)(rp->armor_pup[0].actor + 0x400);
             LOG("[coop] headpath chain%s | vel body %.3f %.3f %.3f hair %.3f %.3f %.3f\n", cb, vb[0], vb[1], vb[2], vh[0], vh[1], vh[2]);
         }
     }
-    if (hc && av && armor_pup[0].actor && armor_pup[0].frames >= 6 && pup_alive(&armor_pup[0]) && !(++hcf % 6) && hcn < 20000) {
+    if (hc && av && rp->armor_pup[0].actor && rp->armor_pup[0].frames >= 6 && pup_alive(&rp->armor_pup[0]) && !(++hcf % 6) && hcn < 20000) {
         float a[12], b[12];
         static const char *hcb; if (!hcb) { hcb = sw_text(HEADCMP_BONE); if (!hcb || !*hcb) hcb = "Hair_Root"; }
         {   // the hair cloth: Hair_B_Havok (a cloth-driven bone) in the puppet's Hair_Root frame; constant = no cloth
             float r[12], h[12], ri[12], rel[12];
             static uint64_t scanned_pup;
-            if (armor_pup[0].actor != scanned_pup) { scanned_pup = armor_pup[0].actor; hc_scan(c, "hair puppet", scanned_pup); }
-            if (bone_matrix(c, armor_pup[0].actor, hc_ref(), r) && bone_matrix(c, armor_pup[0].actor, hc_cloth(), h) &&
+            if (rp->armor_pup[0].actor != scanned_pup) { scanned_pup = rp->armor_pup[0].actor; hc_scan(c, "hair puppet", scanned_pup); }
+            if (bone_matrix(c, rp->armor_pup[0].actor, hc_ref(), r) && bone_matrix(c, rp->armor_pup[0].actor, hc_cloth(), h) &&
                 mtx_inv(r, ri)) {
                 mtx_mul(ri, h, rel);
                 LOG("[coop] headcmp: cloth bone %s in %s frame %.4f %.4f %.4f\n", hc_cloth(), hc_ref(), rel[3], rel[7], rel[11]);
             } else LOG("[coop] headcmp: cloth bone not readable\n");
         }
-        if (bone_matrix(c, avatar.actor, hcb, a) && bone_matrix(c, armor_pup[0].actor, hcb, b)) {
+        if (bone_matrix(c, rp->avatar.actor, hcb, a) && bone_matrix(c, rp->armor_pup[0].actor, hcb, b)) {
             hcn++;
             float dx = a[3] - b[3], dy = a[7] - b[7], dz = a[11] - b[11];
             LOG("[coop] headcmp: %s anim %d body head %.3f %.3f %.3f, hair puppet head %.3f %.3f %.3f, off %.3f m, "
-                "rot dot %.3f %.3f %.3f\n", avatar.as, avatar.anim, a[3], a[7], a[11], b[3], b[7], b[11],
+                "rot dot %.3f %.3f %.3f\n", rp->avatar.as, rp->avatar.anim, a[3], a[7], a[11], b[3], b[7], b[11],
                 sqrtf(dx * dx + dy * dy + dz * dz), a[0] * b[0] + a[4] * b[4] + a[8] * b[8],
                 a[1] * b[1] + a[5] * b[5] + a[9] * b[9], a[2] * b[2] + a[6] * b[6] + a[10] * b[10]);
         }
@@ -3937,29 +3895,29 @@ static void look_log(const CoopState *rs, bool have) {
                     s->held[i].name, s->held[i].pos[0], s->held[i].pos[1], s->held[i].pos[2]);
     }
     for (int i = 0; i < COOP_HELD_ITEMS; i++)
-        if (held_pup[i].actor) LOG("[coop] look: held item puppet %d %s\n", i, held_pup[i].name);
+        if (rp->held_pup[i].actor) LOG("[coop] look: held item puppet %d %s\n", i, rp->held_pup[i].name);
     char pups[400] = "";
     for (int k = 0; k < COOP_GEAR_COUNT; k++)
-        if (gear_pup[k].actor) strncat(pups, " ", sizeof pups - strlen(pups) - 1), strncat(pups, gear_pup[k].name, sizeof pups - strlen(pups) - 1);
+        if (rp->gear_pup[k].actor) strncat(pups, " ", sizeof pups - strlen(pups) - 1), strncat(pups, rp->gear_pup[k].name, sizeof pups - strlen(pups) - 1);
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-        if (armor_pup[i].actor) strncat(pups, " ", sizeof pups - strlen(pups) - 1), strncat(pups, armor_pup[i].name, sizeof pups - strlen(pups) - 1);
-    LOG("[coop] look: avatar %llx plays %s; puppets%s\n", (unsigned long long)avatar.actor, avatar.as, pups);
+        if (rp->armor_pup[i].actor) strncat(pups, " ", sizeof pups - strlen(pups) - 1), strncat(pups, rp->armor_pup[i].name, sizeof pups - strlen(pups) - 1);
+    LOG("[coop] look: avatar %llx plays %s; puppets%s\n", (unsigned long long)rp->avatar.actor, rp->avatar.as, pups);
 }
 
 // Play an AS on the avatar and on its armor puppets in a specific slot (0 = lower/base, 1 = upper body).
 static void avatar_play_slot(Cpu *c, const char *name, int slot) {
     if (!name || !*name) return;
-    play_anim(c, avatar.actor, name, slot);
+    play_anim(c, rp->avatar.actor, name, slot);
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-        if (armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i]))
-            play_anim(c, armor_pup[i].actor, name, slot);
+        if (rp->armor_pup[i].actor && rp->armor_pup[i].frames >= 6 && pup_alive(&rp->armor_pup[i]))
+            play_anim(c, rp->armor_pup[i].actor, name, slot);
 }
 
 static void avatar_stop_slot(Cpu *c, int slot) {
-    stop_anim(c, avatar.actor, slot);
+    stop_anim(c, rp->avatar.actor, slot);
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-        if (armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i]))
-            stop_anim(c, armor_pup[i].actor, slot);
+        if (rp->armor_pup[i].actor && rp->armor_pup[i].frames >= 6 && pup_alive(&rp->armor_pup[i]))
+            stop_anim(c, rp->armor_pup[i].actor, slot);
 }
 
 static void avatar_play(Cpu *c, const char *name) {
@@ -3982,17 +3940,6 @@ static void avatar_play(Cpu *c, const char *name) {
 #define A_BONEACC_ADD 0x7001533770ull
 #define BONEACC_STRIDE 0xb0  // (0xa8 bytes each)
 #define BONEACC_MTX 0x68
-#define EAR_TARGETS 2        // the avatar, its head armor puppet
-#define EAR_ROWS 160
-static struct {
-    uint64_t mem;                 // 2 targets x 2 accessors, then the bone names (SafeStrings + text)
-    uint64_t acc[EAR_TARGETS];    // each target's accessor pair now (a fresh block per actor, see ears_attach)
-    uint64_t actor[EAR_TARGETS];  // what each pair is registered on
-    unsigned id[EAR_TARGETS];     // (its actor id: a new actor at the same address gets new accessors)
-    int rows;                     // coop_ear_rotate.txt: armor name -> degrees
-    struct { char name[40]; float deg[3]; } row[EAR_ROWS];
-    char shown[40];
-} ears = {.rows = -1};
 
 static bool ears_on(void) {
     static int on = -1;
@@ -4007,32 +3954,32 @@ static bool ears_on(void) {
 }
 
 static void ears_load(void) {
-    ears.rows = 0;
+    rp->ears.rows = 0;
     const char *dir = getenv("SAVAGEWIND_ROMFS_OVERLAY");
     char path[600], line[160];
     snprintf(path, sizeof path, "%s/coop_ear_rotate.txt", dir ? dir : "");
     FILE *f = dir && *dir ? fopen(path, "r") : NULL;
-    while (f && ears.rows < EAR_ROWS && fgets(line, sizeof line, f)) {
+    while (f && rp->ears.rows < EAR_ROWS && fgets(line, sizeof line, f)) {
         char n[64];
         float x, y, z;
-        if (sscanf(line, "%63s %f %f %f", n, &x, &y, &z) == 4 && strlen(n) < sizeof ears.row[0].name &&
+        if (sscanf(line, "%63s %f %f %f", n, &x, &y, &z) == 4 && strlen(n) < sizeof rp->ears.row[0].name &&
             isfinite(x) && isfinite(y) && isfinite(z) && fabsf(x) <= 180 && fabsf(y) <= 180 && fabsf(z) <= 180) {
-            snprintf(ears.row[ears.rows].name, sizeof ears.row[0].name, "%s", n);
-            ears.row[ears.rows].deg[0] = x, ears.row[ears.rows].deg[1] = y, ears.row[ears.rows].deg[2] = z;
-            ears.rows++;
+            snprintf(rp->ears.row[rp->ears.rows].name, sizeof rp->ears.row[0].name, "%s", n);
+            rp->ears.row[rp->ears.rows].deg[0] = x, rp->ears.row[rp->ears.rows].deg[1] = y, rp->ears.row[rp->ears.rows].deg[2] = z;
+            rp->ears.rows++;
         }
     }
     if (f) fclose(f);
-    LOG("[coop] ears: %d head armors fold the ears%s\n", ears.rows, f ? "" : " (no coop_ear_rotate.txt: re-run the overlay setup)");
+    LOG("[coop] ears: %d head armors fold the ears%s\n", rp->ears.rows, f ? "" : " (no coop_ear_rotate.txt: re-run the overlay setup)");
 }
 
 // Register the pair of target t on actor a (a fresh actor: the accessors are built anew).
 static void ears_attach(Cpu *c, int t, uint64_t a) {
-    if (!ears.mem) {
-        ears.mem = (uint64_t)(uintptr_t)hle_alloc(0x400);
-        if (!ears.mem) return;
-        memset((void *)(uintptr_t)ears.mem, 0, 0x400);
-        uint64_t s = ears.mem + EAR_TARGETS * 2 * BONEACC_STRIDE;  // two SafeStrings, then their text
+    if (!rp->ears.mem) {
+        rp->ears.mem = (uint64_t)(uintptr_t)hle_alloc(0x400);
+        if (!rp->ears.mem) return;
+        memset((void *)(uintptr_t)rp->ears.mem, 0, 0x400);
+        uint64_t s = rp->ears.mem + EAR_TARGETS * 2 * BONEACC_STRIDE;  // two SafeStrings, then their text
         memcpy((void *)(uintptr_t)(s + 0x20), "Ear_L", 6);
         memcpy((void *)(uintptr_t)(s + 0x30), "Ear_R", 6);
         for (int k = 0; k < 2; k++) {
@@ -4040,14 +3987,14 @@ static void ears_attach(Cpu *c, int t, uint64_t a) {
             ST64(s + (uint64_t)k * 0x10 + 8, s + 0x20 + (uint64_t)k * 0x10);
         }
     }
-    uint64_t names = ears.mem + EAR_TARGETS * 2 * BONEACC_STRIDE;
+    uint64_t names = rp->ears.mem + EAR_TARGETS * 2 * BONEACC_STRIDE;
     // (2026-11-20, a tester's crashes 1 and 3 at shrine entry: the old actor is finalized later than we see it go, and it
     // still had our accessors in its list; zeroing that same memory for the new actor broke the old one's list ->
     // read at 0x8 in actor finalize, x26 = old head armor + 0x524. Every attach gets fresh memory now (never freed).)
     uint64_t pair = (uint64_t)(uintptr_t)hle_alloc(2 * BONEACC_STRIDE);
     if (!pair) return;
     memset((void *)(uintptr_t)pair, 0, 2 * BONEACC_STRIDE);
-    ears.acc[t] = pair;
+    rp->ears.acc[t] = pair;
     for (int k = 0; k < 2; k++) {
         uint64_t acc = pair + (uint64_t)k * BONEACC_STRIDE;
         Cpu saved = *c;
@@ -4059,23 +4006,23 @@ static void ears_attach(Cpu *c, int t, uint64_t a) {
         guest_call(c, A_BONEACC_ADD);
         *c = saved;
     }
-    ears.actor[t] = a, ears.id[t] = LD32(a + PROC_ID);
+    rp->ears.actor[t] = a, rp->ears.id[t] = LD32(a + PROC_ID);
     LOG("[coop] ears: accessors on %s %llx (bound: %d %d)\n", t ? "head armor" : "avatar", (unsigned long long)a,
         (int)LD8(pair + 8), (int)LD8(pair + BONEACC_STRIDE + 8));
 }
 
 static void ears_frame(Cpu *c, const CoopState *rs, bool have) {
     if (!ears_on()) return;
-    if (ears.rows < 0) ears_load();
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
-    uint64_t tgt[EAR_TARGETS] = {av ? avatar.actor : 0,
+    if (rp->ears.rows < 0) ears_load();
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
+    uint64_t tgt[EAR_TARGETS] = {av ? rp->avatar.actor : 0,
                                  0};  // (2026-11-20: the head armor puppet never bound them (bound: 0 0) and
                                        // it is the one that crashed at shrine entry: not used any more)
     // the rotation of the head armor worn now (identity: none, or one that leaves the ears alone)
     const float *deg = NULL;
     const char *head = have ? rs->armor[0] : "";
-    for (int i = 0; i < ears.rows && head[0]; i++)
-        if (!strcmp(ears.row[i].name, head)) deg = ears.row[i].deg;
+    for (int i = 0; i < rp->ears.rows && head[0]; i++)
+        if (!strcmp(rp->ears.row[i].name, head)) deg = rp->ears.row[i].deg;
     float m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     if (deg) {
         const float r = 3.14159265f / 180;
@@ -4086,17 +4033,17 @@ static void ears_frame(Cpu *c, const CoopState *rs, bool have) {
                          -sy, sx * cy, cx * cy, 0};
         memcpy(m, rot, sizeof m);
     }
-    if (strcmp(ears.shown, deg ? head : "")) {
-        snprintf(ears.shown, sizeof ears.shown, "%s", deg ? head : "");
+    if (strcmp(rp->ears.shown, deg ? head : "")) {
+        snprintf(rp->ears.shown, sizeof rp->ears.shown, "%s", deg ? head : "");
         LOG("[coop] ears: %s\n", deg ? head : "not folded");
     }
     for (int t = 0; t < EAR_TARGETS; t++) {
         uint64_t a = tgt[t];
         if (!a) continue;
-        if (ears.actor[t] != a || ears.id[t] != LD32(a + PROC_ID)) ears_attach(c, t, a);
-        if (!ears.mem || !ears.acc[t]) return;
+        if (rp->ears.actor[t] != a || rp->ears.id[t] != LD32(a + PROC_ID)) ears_attach(c, t, a);
+        if (!rp->ears.mem || !rp->ears.acc[t]) return;
         for (int k = 0; k < 2; k++)
-            memcpy((void *)(uintptr_t)(ears.acc[t] + (uint64_t)k * BONEACC_STRIDE + BONEACC_MTX), m, sizeof m);
+            memcpy((void *)(uintptr_t)(rp->ears.acc[t] + (uint64_t)k * BONEACC_STRIDE + BONEACC_MTX), m, sizeof m);
     }
 }
 
@@ -4109,18 +4056,17 @@ static void ears_frame(Cpu *c, const CoopState *rs, bool have) {
 // 2026-11-12: OFF by default (SAVAGEWIND_COOP_GLIDEFX=1: on): an effect set bound to the paraglider's bones cannot
 // show on a model-less actor; the paraglider puppet itself now gets the speed its trails need (glider_trail).
 #define GLIDEFX_ACTOR "Dm_CoopGlideFx"
-static struct Pup glidefx_pup;
 static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = sw_on(GLIDEFX) && pack_exists(GLIDEFX_ACTOR);
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
     bool gliding = on && av && have && rs->anim == COOP_ANIM_GLIDE && rs->gear[COOP_GEAR_GLIDER].name[0];
-    if (!pup_need(c, &glidefx_pup, gliding ? GLIDEFX_ACTOR : "")) return;
+    if (!pup_need(c, &rp->glidefx_pup, gliding ? GLIDEFX_ACTOR : "")) return;
     float m[12];
-    memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+    memcpy(m, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof m);
     m[7] += 1.0f;  // (the chest, not the feet)
-    memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX), m, sizeof m);
-    memcpy((void *)(uintptr_t)(glidefx_pup.actor + ACTOR_MTX2), m, sizeof m);
+    memcpy((void *)(uintptr_t)(rp->glidefx_pup.actor + ACTOR_MTX), m, sizeof m);
+    memcpy((void *)(uintptr_t)(rp->glidefx_pup.actor + ACTOR_MTX2), m, sizeof m);
 }
 
 // ---- (POUCH, 2026-12-15) Link's two belt pouches (Armor_Default_Extra_00 / _01: the game puts them on Link with any
@@ -4130,54 +4076,48 @@ static void glidefx_frame(Cpu *c, const CoopState *rs, bool have) {
 // avatar's Waist (avatar_bone_now: with the foot placement and ragdoll already in it): A = W_avatar * rel^-1, rel =
 // the puppet's own Waist relative to its matrix, measured once after it spawned (rest pose, nothing animates it).
 // Receiver side only (no protocol change). SAVAGEWIND_COOP_POUCH=0: off.
-static struct {
-    struct Pup p[2];
-    float rel[2][12], last[2][12];
-    bool rel_ok[2], have_last[2];
-    unsigned said;
-} pouch;
 static void pouch_frame(Cpu *c, const CoopState *rs, bool have) {
     static int on = -1;
     if (on < 0) on = sw_on(POUCH) && pack_exists("Dm_CoopPouch_00") && pack_exists("Dm_CoopPouch_01");
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6 && !armor_boss_fight();
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6 && !armor_boss_fight();
     bool want = on && av && have && rs->gear[COOP_GEAR_SLATE].name[0];
     for (int k = 0; k < 2; k++) {
-        struct Pup *p = &pouch.p[k];
+        struct Pup *p = &rp->pouch.p[k];
         uint64_t was = p->actor;
         if (!pup_need(c, p, want ? (k ? "Dm_CoopPouch_01" : "Dm_CoopPouch_00") : "")) {
-            pouch.rel_ok[k] = pouch.have_last[k] = false;
+            rp->pouch.rel_ok[k] = rp->pouch.have_last[k] = false;
             continue;
         }
-        if (p->actor != was) pouch.rel_ok[k] = pouch.have_last[k] = false;
+        if (p->actor != was) rp->pouch.rel_ok[k] = rp->pouch.have_last[k] = false;
         p->frames++;
         float m[12], w[12], inv[12];
-        if (!pouch.rel_ok[k]) {
+        if (!rp->pouch.rel_ok[k]) {
             // (until measured: on the avatar's matrix; then rel = (matrix of its last model update)^-1 * its Waist)
-            if (p->frames >= 6 && pouch.have_last[k] && bone_matrix(c, p->actor, "Waist", w) && mtx_inv(pouch.last[k], inv)) {
-                mtx_mul(inv, w, pouch.rel[k]);
-                pouch.rel_ok[k] = true;
-                if (pouch.said++ < 6)
+            if (p->frames >= 6 && rp->pouch.have_last[k] && bone_matrix(c, p->actor, "Waist", w) && mtx_inv(rp->pouch.last[k], inv)) {
+                mtx_mul(inv, w, rp->pouch.rel[k]);
+                rp->pouch.rel_ok[k] = true;
+                if (rp->pouch.said++ < 6)
                     LOG("[coop] look: pouch %d on the avatar's Waist (rest Waist at %.3f %.3f %.3f from its matrix)\n", k,
-                        pouch.rel[k][3], pouch.rel[k][7], pouch.rel[k][11]);
+                        rp->pouch.rel[k][3], rp->pouch.rel[k][7], rp->pouch.rel[k][11]);
             }
-            memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+            memcpy(m, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof m);
         } else {
             float ri[12];
-            if (!avatar_bone_now(c, "Waist", w) || !mtx_inv(pouch.rel[k], ri)) continue;
+            if (!avatar_bone_now(c, "Waist", w) || !mtx_inv(rp->pouch.rel[k], ri)) continue;
             mtx_mul(w, ri, m);
             // (dev, SAVAGEWIND_COOP_LOOK_LOG: how far the puppet's Waist was from the avatar's at its last update)
             static uint64_t chk_ns;
             if (coop_look_log() && k == 0 && plat_now_ns() >= chk_ns) {
                 float pw[12], aw[12];
                 chk_ns = plat_now_ns() + 1000000000ull;
-                if (bone_matrix(c, p->actor, "Waist", pw) && bone_matrix(c, avatar.actor, "Waist", aw))
+                if (bone_matrix(c, p->actor, "Waist", pw) && bone_matrix(c, rp->avatar.actor, "Waist", aw))
                     LOG("[coop] look: pouch Waist vs avatar Waist %.3f m\n",
                         sqrtf((pw[3]-aw[3])*(pw[3]-aw[3]) + (pw[7]-aw[7])*(pw[7]-aw[7]) + (pw[11]-aw[11])*(pw[11]-aw[11])));
             }
         }
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX), m, sizeof m);
         memcpy((void *)(uintptr_t)(p->actor + ACTOR_MTX2), m, sizeof m);
-        memcpy(pouch.last[k], m, sizeof m), pouch.have_last[k] = true;
+        memcpy(rp->pouch.last[k], m, sizeof m), rp->pouch.have_last[k] = true;
     }
 }
 
@@ -4191,7 +4131,6 @@ static void pouch_frame(Cpu *c, const CoopState *rs, bool have) {
 #define BOLTFX_ACTOR "Dm_CoopBoltFx"
 #define BOLTFX_KEY "Chemical_LightningSign_OT"
 // (boltwarn_ns, declared at the top: the sender's last frame a group warned a target at our Link)
-static struct { struct Pup pup; uint64_t h; bool on; } boltfx;
 static int boltwarn_on_c = -1;
 // OFF by default (2026-12-08): the signal works both ways and the effect starts ("shown"), but nothing is drawn on
 // the model-less Dm_CoopBoltFx, even restarted every 8 frames (local/probe_boltfx_show.sh, boltfx_refire/): the
@@ -4201,46 +4140,46 @@ static bool boltwarn_on(void) {
     return boltwarn_on_c;
 }
 static void boltfx_stop(Cpu *c) {
-    if (boltfx.h && boltfx.on && elink_live_effect(boltfx.h)) {
+    if (rp->boltfx.h && rp->boltfx.on && elink_live_effect(rp->boltfx.h)) {
         Cpu saved = *c;
-        c->x[0] = boltfx.h;
+        c->x[0] = rp->boltfx.h;
         guest_call(c, 0x700056d010ull);  // (A_FX_KILL)
         *c = saved;
     }
-    if (boltfx.h) memset((void *)(uintptr_t)boltfx.h, 0, 0x20);
-    boltfx.on = false;
+    if (rp->boltfx.h) memset((void *)(uintptr_t)rp->boltfx.h, 0, 0x20);
+    rp->boltfx.on = false;
 }
 static void boltfx_frame(Cpu *c, const CoopState *rs, bool have) {
     static int ok = -1;
     if (ok < 0) ok = boltwarn_on() && pack_exists(BOLTFX_ACTOR);
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
     static int force = -1;  // (dev: SAVAGEWIND_COOP_BOLTFX_SHOW=1 holds the sparks on the avatar for a close screenshot)
     if (force < 0) force = sw_on(BOLTFX_SHOW);
     bool warn = ok && av && have && ((rs->aim_flags & COOP_AIM_BOLTWARN) || force);
-    if (!warn && boltfx.on) {
+    if (!warn && rp->boltfx.on) {
         boltfx_stop(c);
         LOG("[coop] boltwarn: the partner's warning sparks end\n");
     }
-    if (boltfx.pup.actor && !warn) boltfx.on = false;
-    if (!pup_need(c, &boltfx.pup, warn ? BOLTFX_ACTOR : "")) return;
+    if (rp->boltfx.pup.actor && !warn) rp->boltfx.on = false;
+    if (!pup_need(c, &rp->boltfx.pup, warn ? BOLTFX_ACTOR : "")) return;
     float m[12];
-    memcpy(m, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof m);
+    memcpy(m, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof m);
     m[7] += 1.2f;  // (the gear on the back, about chest high)
-    memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX), m, sizeof m);
-    memcpy((void *)(uintptr_t)(boltfx.pup.actor + ACTOR_MTX2), m, sizeof m);
+    memcpy((void *)(uintptr_t)(rp->boltfx.pup.actor + ACTOR_MTX), m, sizeof m);
+    memcpy((void *)(uintptr_t)(rp->boltfx.pup.actor + ACTOR_MTX2), m, sizeof m);
     static int refire = -1, rf_n;  // (dev: SAVAGEWIND_COOP_BOLTFX_REFIRE=N restarts the effect every N frames)
     if (refire < 0) refire = sw_num(BOLTFX_REFIRE, 0);
-    if (refire > 0 && boltfx.on && ++rf_n >= refire) { rf_n = 0; boltfx_stop(c); }
-    if (boltfx.on && elink_live_effect(boltfx.h)) return;
-    if (!boltfx.h) boltfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!boltfx.h) return;
-    memset((void *)(uintptr_t)boltfx.h, 0, 0x20);
-    bool was = boltfx.on;
-    boltfx.on = xl_event_h(c, boltfx.pup.actor, BOLTFX_KEY, 0, boltfx.h) && elink_live_effect(boltfx.h);
+    if (refire > 0 && rp->boltfx.on && ++rf_n >= refire) { rf_n = 0; boltfx_stop(c); }
+    if (rp->boltfx.on && elink_live_effect(rp->boltfx.h)) return;
+    if (!rp->boltfx.h) rp->boltfx.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!rp->boltfx.h) return;
+    memset((void *)(uintptr_t)rp->boltfx.h, 0, 0x20);
+    bool was = rp->boltfx.on;
+    rp->boltfx.on = xl_event_h(c, rp->boltfx.pup.actor, BOLTFX_KEY, 0, rp->boltfx.h) && elink_live_effect(rp->boltfx.h);
     static unsigned said;
     if (!was && said++ < 20)
         LOG("[coop] boltwarn: the partner's gear is warned by their storm: sparks on their avatar %s\n",
-            boltfx.on ? "shown" : "NOT shown (the effect did not start)");
+            rp->boltfx.on ? "shown" : "NOT shown (the effect did not start)");
 }
 
 #include "astree.inc"  // (protocol 29) the player's own AS trees on the avatar (tree mode)
@@ -4249,34 +4188,34 @@ static void boltfx_frame(Cpu *c, const CoopState *rs, bool have) {
 #include "voices.inc"     // (2026-12-01) per-look voices: the partner's own look bank for its figure's voice keys
 
 static void avatar_inputs_reset(void) {
-    astree.have = 0;
-    memset(&astree, 0, sizeof astree);
-    memset(&astree_end, 0, sizeof astree_end);
-    astree_charge_lv = 0;
-    nodepos_avatar = nodepos_avatar_initial;
-    uint64_t charge_handle = avl.cf_h, ice_handle = avl.ice_h, fire_handle = avl.fire_h, shock_handle = avl.shock_h;
-    memset(&avl, 0, sizeof avl);
-    avl.cf_h = charge_handle;
-    avl.ice_h = ice_handle;
-    avl.fire_h = fire_handle;
-    avl.shock_h = shock_handle;
+    rp->astree.have = 0;
+    memset(&rp->astree, 0, sizeof rp->astree);
+    memset(&rp->astree_end, 0, sizeof rp->astree_end);
+    rp->astree_charge_lv = 0;
+    rp->nodepos_avatar = nodepos_avatar_initial;
+    uint64_t charge_handle = rp->avl.cf_h, ice_handle = rp->avl.ice_h, fire_handle = rp->avl.fire_h, shock_handle = rp->avl.shock_h;
+    memset(&rp->avl, 0, sizeof rp->avl);
+    rp->avl.cf_h = charge_handle;
+    rp->avl.ice_h = ice_handle;
+    rp->avl.fire_h = fire_handle;
+    rp->avl.shock_h = shock_handle;
     if (shock_handle) memset((void *)(uintptr_t)shock_handle, 0, 0x20);
     if (ice_handle) memset((void *)(uintptr_t)ice_handle, 0, 0x20);
     if (fire_handle) memset((void *)(uintptr_t)fire_handle, 0, 0x20);
-    avl.sw_was_anim = -1;
-    outfit_done[0] = 0;
-    armor_resync = false;
-    rip.actor = 0, rip.on = false, rip_water_set = 0;
-    wfx.actor = 0, wfx.active = 0;
+    rp->avl.sw_was_anim = -1;
+    rp->outfit_done[0] = 0;
+    rp->armor_resync = false;
+    rp->rip.actor = 0, rp->rip.on = false, rp->rip_water_set = 0;
+    rp->wfx.actor = 0, rp->wfx.active = 0;
     if (!local_in_world()) {
         if (charge_handle) memset((void *)(uintptr_t)charge_handle, 0, 0x20);
-        if (rip.h) memset((void *)(uintptr_t)rip.h, 0, 0x20);
+        if (rp->rip.h) memset((void *)(uintptr_t)rp->rip.h, 0, 0x20);
         for (int i = 0; i < 2; i++)
-            if (wfx.h[i]) memset((void *)(uintptr_t)wfx.h[i], 0, 0x20);
+            if (rp->wfx.h[i]) memset((void *)(uintptr_t)rp->wfx.h[i], 0, 0x20);
     }
-    memset(&fx_avatar_map, 0, sizeof fx_avatar_map);
-    memset(&snd_avatar_map, 0, sizeof snd_avatar_map);
-    LOG("[coop] avatar: cleared animation targets and look state for %llx\n", (unsigned long long)avatar.actor);
+    memset(&rp->fx_avatar_map, 0, sizeof rp->fx_avatar_map);
+    memset(&rp->snd_avatar_map, 0, sizeof rp->snd_avatar_map);
+    LOG("[coop] avatar: cleared animation targets and look state for %llx\n", (unsigned long long)rp->avatar.actor);
 }
 
 static void avatar_frame(Cpu *c) {
@@ -4285,16 +4224,16 @@ static void avatar_frame(Cpu *c) {
     uint32_t here = local_area(area, sizeof area);
     // A stage load deletes every actor, so the avatar pointer is stale afterwards. Drop it without calling delete
     // (the game already did). Same while the player is loading, dead or back at the title screen.
-    if (avatar.actor && avatar.area != here) {
-        LOG("[coop] avatar dropped on area change (%08x -> %08x)\n", avatar.area, here);
-        forget_actor(avatar.actor);
+    if (rp->avatar.actor && rp->avatar.area != here) {
+        LOG("[coop] avatar dropped on area change (%08x -> %08x)\n", rp->avatar.area, here);
+        forget_actor(rp->avatar.actor);
     }
-    if (avatar.actor && !local_in_world()) {
+    if (rp->avatar.actor && !local_in_world()) {
         // Loading, dead or at the title screen. Delete it if the game has not (the player can lie dead in a
         // normal world); otherwise only drop the pointer.
-        uint64_t a = avatar.actor;
+        uint64_t a = rp->avatar.actor;
         char area[96];
-        bool loading = avatar.area != local_area(area, sizeof area);  // (a stage load deletes actors itself)
+        bool loading = rp->avatar.area != local_area(area, sizeof area);  // (a stage load deletes actors itself)
         bool alive = avatar_alive();
         if (alive && !loading) weapon_fx_kill(c);
         forget_actor(a);
@@ -4302,9 +4241,9 @@ static void avatar_frame(Cpu *c) {
         LOG("[coop] avatar dropped while loading/dead (%s)\n",
             loading ? "area changed: the load deletes it" : alive ? (ok ? "deleted" : "delete refused") : "already gone");
     }
-    if (avatar.actor && !avatar_alive()) {
+    if (rp->avatar.actor && !avatar_alive()) {
         LOG("[coop] avatar gone (the game deleted it)\n");
-        forget_actor(avatar.actor);
+        forget_actor(rp->avatar.actor);
         // The game deletes actors in waves during a reload: count the world as settled again only 3 s from now.
         if (last_local.world_since_ns) last_local.world_since_ns = now;
     }
@@ -4325,47 +4264,47 @@ static void avatar_frame(Cpu *c) {
             LOG("[coop] avatar hidden while connected: %s (age %.1f s, areas %08x vs %08x)\n", why, age, here,
                 got ? rs.area : 0u);
         }
-        if (avatar.actor) {  // peer left, or is in another area: delete our copy of their avatar
-            uint64_t a = avatar.actor;
+        if (rp->avatar.actor) {  // peer left, or is in another area: delete our copy of their avatar
+            uint64_t a = rp->avatar.actor;
             weapon_fx_kill(c);
             forget_actor(a);
             bool ok = despawn_now(c, a, ACTOR_DELETE_REASON);
             LOG("[coop] avatar despawn %llx -> %d\n", (unsigned long long)a, (int)ok);
-            avatar.retry_ns = now + 1000000000ull;  // don't recreate in the same frame
+            rp->avatar.retry_ns = now + 1000000000ull;  // don't recreate in the same frame
         }
         return;
     }
-    if (avatar.actor && avatar.look != avatar_look()) {  // (104; 109) the partner changed look: a new figure
-        uint64_t a = avatar.actor;
+    if (rp->avatar.actor && rp->avatar.look != avatar_look()) {  // (104; 109) the partner changed look: a new figure
+        uint64_t a = rp->avatar.actor;
         weapon_fx_kill(c);
         forget_actor(a);
         bool ok = despawn_now(c, a, ACTOR_DELETE_REASON);
         LOG("[coop] avatar despawn %llx for the partner's new look -> %d\n", (unsigned long long)a, (int)ok);
-        avatar.retry_ns = now + 1000000000ull;
+        rp->avatar.retry_ns = now + 1000000000ull;
         return;
     }
-    if (!avatar.actor) {
-        if (now < avatar.retry_ns || spawn_hold()) return;  // (spawn hold: crash report 21)
-        avatar.retry_ns = now + 2000000000ull;
-        avatar.look = avatar_look();
-        avatar.actor = spawn_now(c, AVATAR_ACTOR, rs.pos);
+    if (!rp->avatar.actor) {
+        if (now < rp->avatar.retry_ns || spawn_hold()) return;  // (spawn hold: crash report 21)
+        rp->avatar.retry_ns = now + 2000000000ull;
+        rp->avatar.look = avatar_look();
+        rp->avatar.actor = spawn_now(c, AVATAR_ACTOR, rs.pos);
         avatar_take_handle();
-        avatar.frames = 0, avatar.anim = -1, avatar.anim_seq = 0;
-        avatar.anim_upper = 0, avatar.anim_upper_seq = 0, avatar.as_face[0] = 0;
-        avatar.as[0] = 0, avatar.as_upper[0] = 0;
-        avatar.area = here;
-        memcpy(avatar.pos, rs.pos, 12);
-        avatar.yaw = rs.yaw;
+        rp->avatar.frames = 0, rp->avatar.anim = -1, rp->avatar.anim_seq = 0;
+        rp->avatar.anim_upper = 0, rp->avatar.anim_upper_seq = 0, rp->avatar.as_face[0] = 0;
+        rp->avatar.as[0] = 0, rp->avatar.as_upper[0] = 0;
+        rp->avatar.area = here;
+        memcpy(rp->avatar.pos, rs.pos, 12);
+        rp->avatar.yaw = rs.yaw;
         LOG("[coop] avatar %s at %.1f %.1f %.1f -> %llx\n", AVATAR_ACTOR, rs.pos[0], rs.pos[1], rs.pos[2],
-            (unsigned long long)avatar.actor);
-        if (!avatar.actor) return;
+            (unsigned long long)rp->avatar.actor);
+        if (!rp->avatar.actor) return;
     }
-    avatar.frames++;
+    rp->avatar.frames++;
     // The armor models are not attached to the avatar's skeleton yet, so hiding the body would leave it invisible.
     // Keep the whole body visible until `coop outfit` can also render the clothes.
-    if (avatar.frames == 5 || avatar.frames == 120) outfit_apply(c);  // (again once its model settled)
+    if (rp->avatar.frames == 5 || rp->avatar.frames == 120) outfit_apply(c);  // (again once its model settled)
     const char *as = avatar_as(rs.anim, rs.gear[COOP_GEAR_WEAPON].name);
-    bool restart = coop_anim_is_action(rs.anim) && rs.anim_seq != avatar.anim_seq;
+    bool restart = coop_anim_is_action(rs.anim) && rs.anim_seq != rp->avatar.anim_seq;
     // Two body layers, like the player (seen live 2026-11-10: the player always plays an AS in BOTH: "0.0=Wait
     // 1.0=Wait"). Slot 0 only moves the legs and root, slot 1 the body from Spine_1 up: a slot 1 left empty leaves
     // the upper body in its bind pose. So without an upper-body action slot 1 plays the same AS as slot 0, started in
@@ -4376,66 +4315,66 @@ static void avatar_frame(Cpu *c) {
     const char *armed = !upper_on && rs.anim == COOP_ANIM_WAIT ? armed_idle_as(&rs) : "";
     const char *want_u = upper_on ? as_u : armed[0] ? armed : as;
     bool u_action = upper_on && coop_anim_upper_is_action(rs.anim_upper);
-    bool restart_u = u_action && rs.anim_upper_seq != avatar.anim_upper_seq;
-    bool play0 = rs.anim != avatar.anim || strcmp(as, avatar.as) || restart || armor_resync;
-    bool play1 = strcmp(want_u, avatar.as_upper) || restart_u || armor_resync || (!upper_on && play0);
+    bool restart_u = u_action && rs.anim_upper_seq != rp->avatar.anim_upper_seq;
+    bool play0 = rs.anim != rp->avatar.anim || strcmp(as, rp->avatar.as) || restart || rp->armor_resync;
+    bool play1 = strcmp(want_u, rp->avatar.as_upper) || restart_u || rp->armor_resync || (!upper_on && play0);
     if (!upper_on && play1) play0 = true;  // (back from an upper-body action: both layers restart together)
     // (protocol 29) tree mode: the other player's own AS with their inputs (coop/astree.inc); else the classified states
-    bool tree = avatar.frames >= 6 && astree_frame(c, armor_resync);
+    bool tree = rp->avatar.frames >= 6 && astree_frame(c, rp->armor_resync);
     avatarfx_frame(c, &rs);
     if (tree) {
         play0 = play1 = false;
-        avatar.anim = -1, avatar.as[0] = avatar.as_upper[0] = avatar.as_face[0] = 0;  // (all replayed when it ends)
+        rp->avatar.anim = -1, rp->avatar.as[0] = rp->avatar.as_upper[0] = rp->avatar.as_face[0] = 0;  // (all replayed when it ends)
     }
-    if (avatar.frames >= 6 && play0) {
+    if (rp->avatar.frames >= 6 && play0) {
         avatar_play_slot(c, as, 0);
         if (coop_anim_is_action(rs.anim) || coop_look_log())  // (only actions: the others change all the time)
             LOG("[coop] avatar plays slot 0 %s (seq %u)\n", as, (unsigned)rs.anim_seq);
-        avatar.anim = rs.anim;
-        avatar.anim_seq = rs.anim_seq;
-        snprintf(avatar.as, sizeof avatar.as, "%s", as);
+        rp->avatar.anim = rs.anim;
+        rp->avatar.anim_seq = rs.anim_seq;
+        snprintf(rp->avatar.as, sizeof rp->avatar.as, "%s", as);
     }
-    if (avatar.frames >= 6 && play1) {
+    if (rp->avatar.frames >= 6 && play1) {
         avatar_play_slot(c, want_u, 1);
         if (u_action || coop_look_log())
             LOG("[coop] avatar plays slot 1 %s (seq %u)\n", want_u, (unsigned)rs.anim_upper_seq);
-        snprintf(avatar.as_upper, sizeof avatar.as_upper, "%s", want_u);
-        avatar.anim_upper = rs.anim_upper;
-        avatar.anim_upper_seq = rs.anim_upper_seq;
+        snprintf(rp->avatar.as_upper, sizeof rp->avatar.as_upper, "%s", want_u);
+        rp->avatar.anim_upper = rs.anim_upper;
+        rp->avatar.anim_upper_seq = rs.anim_upper_seq;
     }
-    if (avatar.frames >= 6) armor_resync = false;
-    if (avatar.frames >= 6 && face_on() && !tree) {  // (protocol 25) the face, in AS slot 3, on the avatar only
+    if (rp->avatar.frames >= 6) rp->armor_resync = false;
+    if (rp->avatar.frames >= 6 && face_on() && !tree) {  // (protocol 25) the face, in AS slot 3, on the avatar only
         const char *fa = avatar_face_as(rs.face);
-        if (strcmp(fa, avatar.as_face)) {
-            play_anim(c, avatar.actor, avatar_as_alias(fa), 3);  // (CoopX<name>: coop/astree.inc)
+        if (strcmp(fa, rp->avatar.as_face)) {
+            play_anim(c, rp->avatar.actor, avatar_as_alias(fa), 3);  // (CoopX<name>: coop/astree.inc)
             if (coop_look_log()) LOG("[coop] avatar face %s\n", fa);
-            snprintf(avatar.as_face, sizeof avatar.as_face, "%s", fa);
+            snprintf(rp->avatar.as_face, sizeof rp->avatar.as_face, "%s", fa);
         }
     }
     // (108, DOWNED_GROUND) the partner lies in its revive window: a still death pose (Nml_Die's last frame) leaves the
     // figure frozen in the air. Hold CoopStandup (Nml_Damage_L_F_Standup) at frame 0, which is Link lying flat on the
     // ground, unless a fresh ragdoll pose drives the bones (that one conforms to the slope by itself).
     static bool av_down_said;
-    if (downed_ground_on() && avatar.frames >= 6 && !tree) {
+    if (downed_ground_on() && rp->avatar.frames >= 6 && !tree) {
         int dpid = coop_net_partner_id();
         uint64_t down_ns = 0;
         if (dpid >= 0 && dpid < COOP_MAX_PLAYERS && downed_partner_down_ns(dpid, &down_ns) &&
             now - down_ns >= 850000000ull && !rag_active_pose()) {
-            if (strcmp(avatar.as, "CoopStandup") || strcmp(avatar.as_upper, "CoopStandup") || avatar.anim != COOP_ANIM_DIE) {
+            if (strcmp(rp->avatar.as, "CoopStandup") || strcmp(rp->avatar.as_upper, "CoopStandup") || rp->avatar.anim != COOP_ANIM_DIE) {
                 avatar_play_slot(c, "CoopStandup", 0);
                 avatar_play_slot(c, "CoopStandup", 1);  // (the upper body would otherwise keep its standing death pose)
-                avatar.anim = COOP_ANIM_DIE, avatar.anim_seq = rs.anim_seq;
-                avatar.anim_upper = rs.anim_upper, avatar.anim_upper_seq = rs.anim_upper_seq;
-                snprintf(avatar.as, sizeof avatar.as, "CoopStandup");
-                snprintf(avatar.as_upper, sizeof avatar.as_upper, "CoopStandup");
+                rp->avatar.anim = COOP_ANIM_DIE, rp->avatar.anim_seq = rs.anim_seq;
+                rp->avatar.anim_upper = rs.anim_upper, rp->avatar.anim_upper_seq = rs.anim_upper_seq;
+                snprintf(rp->avatar.as, sizeof rp->avatar.as, "CoopStandup");
+                snprintf(rp->avatar.as_upper, sizeof rp->avatar.as_upper, "CoopStandup");
                 if (!av_down_said) {
                     av_down_said = true;
                     LOG("[coop] avatar: partner down and still (anim %d): lying pose on the ground\n", rs.anim);
                 }
             }
-            uint64_t acts[1 + COOP_ARMOR_SLOTS] = {avatar.actor};
+            uint64_t acts[1 + COOP_ARMOR_SLOTS] = {rp->avatar.actor};
             for (int s = 0; s < COOP_ARMOR_SLOTS; s++)
-                acts[1 + s] = armor_pup[s].actor && armor_pup[s].frames >= 6 && pup_alive(&armor_pup[s]) ? armor_pup[s].actor : 0;
+                acts[1 + s] = rp->armor_pup[s].actor && rp->armor_pup[s].frames >= 6 && pup_alive(&rp->armor_pup[s]) ? rp->armor_pup[s].actor : 0;
             for (int a = 0; a < 1 + COOP_ARMOR_SLOTS; a++) {
                 if (!acts[a]) continue;
                 for (int lay = 0; lay < 2; lay++) {
@@ -4447,52 +4386,52 @@ static void avatar_frame(Cpu *c) {
                     }
                 }
             }
-            if (strcmp(avatar.as_face, "FaceDead")) {
-                play_anim(c, avatar.actor, avatar_as_alias("FaceDead"), 3);
-                snprintf(avatar.as_face, sizeof avatar.as_face, "FaceDead");
+            if (strcmp(rp->avatar.as_face, "FaceDead")) {
+                play_anim(c, rp->avatar.actor, avatar_as_alias("FaceDead"), 3);
+                snprintf(rp->avatar.as_face, sizeof rp->avatar.as_face, "FaceDead");
             }
         }
     } else av_down_said = false;
     // Smooth toward the received state: packets come 20 times a second, frames 30-120.
     // (coop-multi: static uint64_t last_ns; -> per avatar, avl)
-    double dt = avl.avatar_last_ns && now > avl.avatar_last_ns ? (now - avl.avatar_last_ns) / 1e9 : 1 / 60.0;
-    avl.avatar_last_ns = now;
+    double dt = rp->avl.avatar_last_ns && now > rp->avl.avatar_last_ns ? (now - rp->avl.avatar_last_ns) / 1e9 : 1 / 60.0;
+    rp->avl.avatar_last_ns = now;
     float k = (float)(dt * 12 > 1 ? 1 : dt * 12), d2 = 0;
     // (2026-11-21, elevators: the partner sank into a rising shrine lift by ~v * 0.15 s) Vertical lead: the sent height
     // plus its vertical speed (from the last two packets) times the smoothing lag + the packet's age, at most 0.2 s,
     // only for steady climbs / descents under 8 m/s. SAVAGEWIND_COOP_AVLEAD=0: off.
     static int lead_c = -1;
     if (sw_on_c(AVLEAD, &lead_c)) {
-        if (!avl.lead_have || rs.pos[1] != avl.lead_y) {
-            double pdt = avl.lead_have && now > avl.lead_ns ? (now - avl.lead_ns) / 1e9 : 0;
-            float vy = pdt > 0.02 && pdt < 0.3 ? (float)((rs.pos[1] - avl.lead_y) / pdt) : 0;
-            avl.lead_vy = avl.lead_have ? avl.lead_vy * 0.5f + vy * 0.5f : 0;
-            avl.lead_y = rs.pos[1], avl.lead_ns = now, avl.lead_have = true;
-        } else if (now - avl.lead_ns > 120000000ull) {
-            avl.lead_vy = 0;  // (the same height for a while: standing)
+        if (!rp->avl.lead_have || rs.pos[1] != rp->avl.lead_y) {
+            double pdt = rp->avl.lead_have && now > rp->avl.lead_ns ? (now - rp->avl.lead_ns) / 1e9 : 0;
+            float vy = pdt > 0.02 && pdt < 0.3 ? (float)((rs.pos[1] - rp->avl.lead_y) / pdt) : 0;
+            rp->avl.lead_vy = rp->avl.lead_have ? rp->avl.lead_vy * 0.5f + vy * 0.5f : 0;
+            rp->avl.lead_y = rs.pos[1], rp->avl.lead_ns = now, rp->avl.lead_have = true;
+        } else if (now - rp->avl.lead_ns > 120000000ull) {
+            rp->avl.lead_vy = 0;  // (the same height for a while: standing)
         }
-        float vy = avl.lead_vy;
+        float vy = rp->avl.lead_vy;
         if (fabsf(vy) > 0.3f && fabsf(vy) < 8.0f && age < 0.3) {
             float lead = (float)(1.0 / 12 + age);
             if (lead > 0.2f) lead = 0.2f;
             rs.pos[1] += vy * lead;
         }
     }
-    for (int i = 0; i < 3; i++) d2 += (rs.pos[i] - avatar.pos[i]) * (rs.pos[i] - avatar.pos[i]);
+    for (int i = 0; i < 3; i++) d2 += (rs.pos[i] - rp->avatar.pos[i]) * (rs.pos[i] - rp->avatar.pos[i]);
     if (d2 > 20 * 20) k = 1;  // (far: jump there)
-    for (int i = 0; i < 3; i++) avatar.pos[i] += (rs.pos[i] - avatar.pos[i]) * k;
-    float dy = fmodf(rs.yaw - avatar.yaw + 540, 360) - 180;
-    avatar.yaw += dy * k;
-    memcpy(avatar.mtx_prev, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof avatar.mtx_prev);
-    avatar.have_prev = avatar.frames > 1;
-    float wpos[3] = {avatar.pos[0], avatar.pos[1], avatar.pos[2]};
-    if (evcalm_hide(avatar.pos)) wpos[1] -= EVCALM_PARK_M;  // (coop/evcalm.inc: out of sight in a shared cutscene)
-    write_mtx(avatar.actor + ACTOR_MTX, wpos, avatar.yaw);
-    write_mtx(avatar.actor + ACTOR_MTX2, wpos, avatar.yaw);
+    for (int i = 0; i < 3; i++) rp->avatar.pos[i] += (rs.pos[i] - rp->avatar.pos[i]) * k;
+    float dy = fmodf(rs.yaw - rp->avatar.yaw + 540, 360) - 180;
+    rp->avatar.yaw += dy * k;
+    memcpy(rp->avatar.mtx_prev, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof rp->avatar.mtx_prev);
+    rp->avatar.have_prev = rp->avatar.frames > 1;
+    float wpos[3] = {rp->avatar.pos[0], rp->avatar.pos[1], rp->avatar.pos[2]};
+    if (evcalm_hide(rp->avatar.pos)) wpos[1] -= EVCALM_PARK_M;  // (coop/evcalm.inc: out of sight in a shared cutscene)
+    write_mtx(rp->avatar.actor + ACTOR_MTX, wpos, rp->avatar.yaw);
+    write_mtx(rp->avatar.actor + ACTOR_MTX2, wpos, rp->avatar.yaw);
     // (GUARDIANPICK, 2026-12-18) Actor +0x430 (returned by FUN_71015337a4 / FUN_7101072700) is the actor's
     // perception/aim position read by Guardian sight checks (FUN_710059ae0c). Sync it to wpos so Guardians
     // aiming at the avatar raycast to the real position instead of (0,0,0).
     // SAVAGEWIND_COOP_AVAIMPOS=0: off.
     static int avaimpos_c = -1;
-    if (sw_on_c(AVAIMPOS, &avaimpos_c)) memcpy((void *)(uintptr_t)(avatar.actor + 0x430), wpos, 12);
+    if (sw_on_c(AVAIMPOS, &avaimpos_c)) memcpy((void *)(uintptr_t)(rp->avatar.actor + 0x430), wpos, 12);
 }

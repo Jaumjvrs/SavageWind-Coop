@@ -36,16 +36,16 @@ static const char *const cyc_bone[CYC_BONES] = {"Wheel_F", "Wheel_R", "Handle"};
 
 static void cycle_fx_drop(Cpu *c) {
     for (int i = 0; i < CYC_BONES; i++) {
-        if (hr.cyc.on[i] && hr.cyc.actor && hr.p[0].actor == hr.cyc.actor && pup_alive(&hr.p[0])) {
+        if (rp->hr.cyc.on[i] && rp->hr.cyc.actor && rp->hr.p[0].actor == rp->hr.cyc.actor && pup_alive(&rp->hr.p[0])) {
             Cpu saved = *c;
-            c->x[0] = hr.cyc.node[i]; c->x[1] = hr.cyc.actor + 0x4d8;
+            c->x[0] = rp->hr.cyc.node[i]; c->x[1] = rp->hr.cyc.actor + 0x4d8;
             guest_call(c, A_BMOD_DEL);
             *c = saved;
         }
-        bmod_release(&hr.cyc.node[i]);
-        hr.cyc.on[i] = hr.cyc.failed[i] = hr.cyc.axis_ok[i] = false;
+        bmod_release(&rp->hr.cyc.node[i]);
+        rp->hr.cyc.on[i] = rp->hr.cyc.failed[i] = rp->hr.cyc.axis_ok[i] = false;
     }
-    hr.cyc.actor = 0, hr.cyc.have_prev = false, hr.cyc.spin_f = hr.cyc.spin_r = hr.cyc.steer = 0;
+    rp->hr.cyc.actor = 0, rp->hr.cyc.have_prev = false, rp->hr.cyc.spin_f = rp->hr.cyc.spin_r = rp->hr.cyc.steer = 0;
 }
 
 // The direction w (world) in the bone's own frame (bone matrix rows: world = R * local, so local = R^T w), unit.
@@ -61,102 +61,102 @@ static bool cyc_local_axis(const float b[12], const float w[3], float out[3]) {
 // (horse_frame, after the puppet was placed on m this frame)
 static void cycle_fx(Cpu *c, uint64_t body, float m[12], double dt) {
     if (!cyclefx_on() || !body) return;
-    if (hr.cyc.actor != body) cycle_fx_drop(c), hr.cyc.actor = body;
+    if (rp->hr.cyc.actor != body) cycle_fx_drop(c), rp->hr.cyc.actor = body;
     // (dev) the puppet itself drives in a circle: receiver-only test of the wheels / handlebar
     if (cyc_fake_speed != 0 || cyc_fake_turn != 0) {
-        if (!hr.cyc.fake_have) memcpy(hr.cyc.fake, m, sizeof hr.cyc.fake), hr.cyc.fake_have = true;
+        if (!rp->hr.cyc.fake_have) memcpy(rp->hr.cyc.fake, m, sizeof rp->hr.cyc.fake), rp->hr.cyc.fake_have = true;
         float yaw = cyc_fake_turn * 3.14159265f / 180 * (float)dt, cs = cosf(yaw), sn = sinf(yaw);
-        float *f = hr.cyc.fake;  // (rotate the axes about world up, then step along the new forward)
+        float *f = rp->hr.cyc.fake;  // (rotate the axes about world up, then step along the new forward)
         float R[9] = {cs, 0, sn, 0, 1, 0, -sn, 0, cs}, o[9];
         for (int r = 0; r < 3; r++)
             for (int k = 0; k < 3; k++) o[r * 3 + k] = R[r * 3] * f[k] + R[r * 3 + 1] * f[4 + k] + R[r * 3 + 2] * f[8 + k];
         for (int r = 0; r < 3; r++)
             for (int k = 0; k < 3; k++) f[r * 4 + k] = o[r * 3 + k];
         for (int r = 0; r < 3; r++) f[r * 4 + 3] += f[r * 4 + 2] * cyc_fake_speed * (float)dt;
-        memcpy(m, f, sizeof hr.cyc.fake);
+        memcpy(m, f, sizeof rp->hr.cyc.fake);
         for (int p = 0; p < HORSE_PARTS; p++)
-            if (hr.p[p].actor) {
-                memcpy((void *)(uintptr_t)(hr.p[p].actor + ACTOR_MTX), m, 48);
-                memcpy((void *)(uintptr_t)(hr.p[p].actor + ACTOR_MTX2), m, 48);
+            if (rp->hr.p[p].actor) {
+                memcpy((void *)(uintptr_t)(rp->hr.p[p].actor + ACTOR_MTX), m, 48);
+                memcpy((void *)(uintptr_t)(rp->hr.p[p].actor + ACTOR_MTX2), m, 48);
             }
     } else
-        hr.cyc.fake_have = false;
-    if (hr.p[0].frames < 6) return;
+        rp->hr.cyc.fake_have = false;
+    if (rp->hr.p[0].frames < 6) return;
     // roll and steer from this frame's move
-    if (hr.cyc.have_prev) {
-        float d[3] = {m[3] - hr.cyc.prev[3], m[7] - hr.cyc.prev[7], m[11] - hr.cyc.prev[11]};
+    if (rp->hr.cyc.have_prev) {
+        float d[3] = {m[3] - rp->hr.cyc.prev[3], m[7] - rp->hr.cyc.prev[7], m[11] - rp->hr.cyc.prev[11]};
         float fl = sqrtf(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
         float v = fl > 1e-4f ? (d[0] * m[2] + d[1] * m[6] + d[2] * m[10]) / fl : 0;  // (forward distance this frame)
         if (fabsf(v) > 5.0f) v = 0;  // (a jump of the puppet: no spin)
-        float yaw = atan2f(m[2], m[10]), yawp = atan2f(hr.cyc.prev[2], hr.cyc.prev[10]), dy = yaw - yawp;
+        float yaw = atan2f(m[2], m[10]), yawp = atan2f(rp->hr.cyc.prev[2], rp->hr.cyc.prev[10]), dy = yaw - yawp;
         while (dy > 3.14159265f) dy -= 6.2831853f;
         while (dy < -3.14159265f) dy += 6.2831853f;
-        hr.cyc.spin_f = fmodf(hr.cyc.spin_f + v / CYC_WHEEL_R, 6.2831853f);
-        hr.cyc.spin_r = fmodf(hr.cyc.spin_r + v / CYC_WHEEL_R, 6.2831853f);
+        rp->hr.cyc.spin_f = fmodf(rp->hr.cyc.spin_f + v / CYC_WHEEL_R, 6.2831853f);
+        rp->hr.cyc.spin_r = fmodf(rp->hr.cyc.spin_r + v / CYC_WHEEL_R, 6.2831853f);
         if (fabsf(v) > 0.003f) {
             float want = atanf(CYC_WHEELBASE * dy / v);
             if (want > CYC_STEER_MAX) want = CYC_STEER_MAX;
             if (want < -CYC_STEER_MAX) want = -CYC_STEER_MAX;
             float k = (float)(dt * 8 > 1 ? 1 : dt * 8);
-            hr.cyc.steer += (want - hr.cyc.steer) * k;
+            rp->hr.cyc.steer += (want - rp->hr.cyc.steer) * k;
         }
-        if (!isfinite(hr.cyc.steer)) hr.cyc.steer = 0;
-        if (!isfinite(hr.cyc.spin_f) || !isfinite(hr.cyc.spin_r)) hr.cyc.spin_f = hr.cyc.spin_r = 0;
+        if (!isfinite(rp->hr.cyc.steer)) rp->hr.cyc.steer = 0;
+        if (!isfinite(rp->hr.cyc.spin_f) || !isfinite(rp->hr.cyc.spin_r)) rp->hr.cyc.spin_f = rp->hr.cyc.spin_r = 0;
     }
     float lastm[12];  // (last frame's matrix: the bones read now were posed with it)
-    bool last_ok = hr.cyc.have_prev;
-    memcpy(lastm, hr.cyc.prev, sizeof lastm);
-    memcpy(hr.cyc.prev, m, sizeof hr.cyc.prev);
-    hr.cyc.have_prev = true;
+    bool last_ok = rp->hr.cyc.have_prev;
+    memcpy(lastm, rp->hr.cyc.prev, sizeof lastm);
+    memcpy(rp->hr.cyc.prev, m, sizeof rp->hr.cyc.prev);
+    rp->hr.cyc.have_prev = true;
     // link a node per bone (its axis read first, while no D of ours is on it), then write D
     static unsigned said;
     for (int i = 0; i < CYC_BONES; i++) {
-        if (hr.cyc.failed[i]) continue;
-        if (!hr.cyc.on[i]) {
+        if (rp->hr.cyc.failed[i]) continue;
+        if (!rp->hr.cyc.on[i]) {
             float b[12], w[3];
             if (!bone_matrix(c, body, cyc_bone[i], b)) continue;  // (not posed yet)
             if (i == 2) w[0] = m[1], w[1] = m[5], w[2] = m[9];   // the cycle's up (the handlebar turns about it)
             else w[0] = m[0], w[1] = m[4], w[2] = m[8];          // its x axis (the wheels' axle)
-            if (!cyc_local_axis(b, w, hr.cyc.axis[i])) continue;
+            if (!cyc_local_axis(b, w, rp->hr.cyc.axis[i])) continue;
             if (i == 2) {  // (the handle's rest direction: its up axis, across the cycle's x / z)
                 float u[3] = {b[1], b[5], b[9]};
-                hr.cyc.h0[0] = u[0] * m[0] + u[1] * m[4] + u[2] * m[8], hr.cyc.h0[1] = u[0] * m[2] + u[1] * m[6] + u[2] * m[10];
-                if (hr.cyc.h0[0] * hr.cyc.h0[0] + hr.cyc.h0[1] * hr.cyc.h0[1] < 0.01f) hr.cyc.h0[0] = hr.cyc.h0[1] = 0;
+                rp->hr.cyc.h0[0] = u[0] * m[0] + u[1] * m[4] + u[2] * m[8], rp->hr.cyc.h0[1] = u[0] * m[2] + u[1] * m[6] + u[2] * m[10];
+                if (rp->hr.cyc.h0[0] * rp->hr.cyc.h0[0] + rp->hr.cyc.h0[1] * rp->hr.cyc.h0[1] < 0.01f) rp->hr.cyc.h0[0] = rp->hr.cyc.h0[1] = 0;
             }
-            hr.cyc.done[i] = 0;
-            if (!hr.cyc.node[i] && !(hr.cyc.node[i] = bmod_new_named(c, cyc_bone[i]))) continue;
+            rp->hr.cyc.done[i] = 0;
+            if (!rp->hr.cyc.node[i] && !(rp->hr.cyc.node[i] = bmod_new_named(c, cyc_bone[i]))) continue;
             Cpu saved = *c;
-            c->x[0] = body; c->x[1] = hr.cyc.node[i]; c->x[2] = 0;
+            c->x[0] = body; c->x[1] = rp->hr.cyc.node[i]; c->x[2] = 0;
             guest_call(c, A_BMOD_ADD);
             *c = saved;
-            hr.cyc.on[i] = LD8(hr.cyc.node[i] + 8) != 0;
-            if (!hr.cyc.on[i]) hr.cyc.failed[i] = true, bmod_release(&hr.cyc.node[i]);
+            rp->hr.cyc.on[i] = LD8(rp->hr.cyc.node[i] + 8) != 0;
+            if (!rp->hr.cyc.on[i]) rp->hr.cyc.failed[i] = true, bmod_release(&rp->hr.cyc.node[i]);
             if (said++ < 12)
                 LOG("[coop] cycle: %s modifier %s (local axis %.2f %.2f %.2f)\n", cyc_bone[i],
-                    hr.cyc.on[i] ? "linked" : "NOT linked", hr.cyc.axis[i][0], hr.cyc.axis[i][1], hr.cyc.axis[i][2]);
-            if (!hr.cyc.on[i]) continue;
+                    rp->hr.cyc.on[i] ? "linked" : "NOT linked", rp->hr.cyc.axis[i][0], rp->hr.cyc.axis[i][1], rp->hr.cyc.axis[i][2]);
+            if (!rp->hr.cyc.on[i]) continue;
         }
         // (seen 2026-11-20: the puppet plays no AS, so nothing resets these bones each frame and the game's M * D
         // ACCUMULATES: an absolute D spun the handlebar round and round.) So D is the step still missing: for the
         // wheels the spin since last frame; for the handlebar the target minus the angle it shows now (read from its
         // bone, posed last frame), which also cannot drift.
-        float want = i == 0 ? hr.cyc.spin_f : i == 1 ? hr.cyc.spin_r : hr.cyc.steer, step = want - hr.cyc.done[i];
+        float want = i == 0 ? rp->hr.cyc.spin_f : i == 1 ? rp->hr.cyc.spin_r : rp->hr.cyc.steer, step = want - rp->hr.cyc.done[i];
         if (i == 2) {
             float b[12];
             step = 0;
-            if (last_ok && (hr.cyc.h0[0] != 0 || hr.cyc.h0[1] != 0) && bone_matrix(c, body, cyc_bone[i], b)) {
+            if (last_ok && (rp->hr.cyc.h0[0] != 0 || rp->hr.cyc.h0[1] != 0) && bone_matrix(c, body, cyc_bone[i], b)) {
                 float u[3] = {b[1], b[5], b[9]};
                 float hx = u[0] * lastm[0] + u[1] * lastm[4] + u[2] * lastm[8], hz = u[0] * lastm[2] + u[1] * lastm[6] + u[2] * lastm[10];
-                float seen = atan2f(hr.cyc.h0[1] * hx - hr.cyc.h0[0] * hz, hr.cyc.h0[0] * hx + hr.cyc.h0[1] * hz);
-                if (isfinite(seen)) hr.cyc.steer_seen = seen, step = want - seen;
+                float seen = atan2f(rp->hr.cyc.h0[1] * hx - rp->hr.cyc.h0[0] * hz, rp->hr.cyc.h0[0] * hx + rp->hr.cyc.h0[1] * hz);
+                if (isfinite(seen)) rp->hr.cyc.steer_seen = seen, step = want - seen;
             }
         }
         while (step > 3.14159265f) step -= 6.2831853f;
         while (step < -3.14159265f) step += 6.2831853f;
-        hr.cyc.done[i] = want;
+        rp->hr.cyc.done[i] = want;
         float zero[3] = {0, 0, 0}, D[12];
-        rot_about(hr.cyc.axis[i], step, zero, D);
-        memcpy((void *)(uintptr_t)(hr.cyc.node[i] + 0x68), D, 48);
+        rot_about(rp->hr.cyc.axis[i], step, zero, D);
+        memcpy((void *)(uintptr_t)(rp->hr.cyc.node[i] + 0x68), D, 48);
     }
     if (cyc_report) {
         cyc_report = 0;
@@ -168,9 +168,9 @@ static void cycle_fx(Cpu *c, uint64_t body, float m[12], double dt) {
             float u[3] = {b[1], b[5], b[9]};
             n += (size_t)snprintf(line + n, sizeof line - n, " %s up(x %.2f y %.2f z %.2f)%s", cyc_bone[i],
                                   u[0] * m[0] + u[1] * m[4] + u[2] * m[8], u[0] * m[1] + u[1] * m[5] + u[2] * m[9],
-                                  u[0] * m[2] + u[1] * m[6] + u[2] * m[10], hr.cyc.on[i] ? "" : " (no node)");
+                                  u[0] * m[2] + u[1] * m[6] + u[2] * m[10], rp->hr.cyc.on[i] ? "" : " (no node)");
         }
         LOG("[coop] cycle report: spin %.2f rad steer %.2f rad (handle seen at %.2f) at %.1f %.1f %.1f fake %.1f m/s %.0f deg/s |%s\n",
-            hr.cyc.spin_f, hr.cyc.steer, hr.cyc.steer_seen, m[3], m[7], m[11], cyc_fake_speed, cyc_fake_turn, line);
+            rp->hr.cyc.spin_f, rp->hr.cyc.steer, rp->hr.cyc.steer_seen, m[3], m[7], m[11], cyc_fake_speed, cyc_fake_turn, line);
     }
 }

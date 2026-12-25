@@ -131,6 +131,7 @@ static uint64_t world_safestring(const char *text) {
     memcpy((void *)(uintptr_t)(world_mem + 0x10), text, strlen(text) + 1);
     return world_mem;
 }
+#include "weaponbonus.inc"  // (WEAPONBONUS, #176) a shared weapon keeps its bonus
 
 // GameDataMgr::setBool internal helper (0x7000bc162c) with bypass_perm = 1 on mgr + 0xbb0, so flags with
 // IsProgramWritable = False (MapTower_01..15 and all quest step flags) are written too without setting IsChangedByDebug.
@@ -348,6 +349,7 @@ static void gate_release_all(void);
 static void gate_pending_frame(Cpu *c, uint64_t now);
 struct HashHit { uint32_t hid; uint64_t a; };
 static void give_shared_item(Cpu *c, const char *name, int count);
+static void give_shared_item_bonus(Cpu *c, const char *name, int count, const struct WBonus *b, int bn);
 static bool sinv_rupee_now(int32_t *out);                       // (sharedinv.inc: our wallet)
 static bool sinv_rupee_set(Cpu *c, int32_t target, int32_t *after);
 static bool shared_rupees_on(void);
@@ -589,7 +591,7 @@ static struct { int count, other; int32_t had; uint64_t until_ns; } orb_wait;  /
 #define MENU_SHARE_SETTLE_NS 250000000ull
 #define MENU_SHARE_TTL_NS 300000000000ull
 struct MenuShareEntry {
-    char name[64];
+    char name[64];     // (a weapon: its bonus behind the name, wb_pack)
     int32_t count;
     int32_t had;       // local count when queued (-1 if unknown / not event-deduplicated)
     bool from_chest;
@@ -632,12 +634,14 @@ static void share_boot_reset(void) {
     memset(peer_ev_clear_done, 0, sizeof peer_ev_clear_done);
     memset(peer_ev_clear_name, 0, sizeof peer_ev_clear_name);
 }
-static void menu_share_push(const char *name, int32_t count, bool from_chest, bool dedup_event, int32_t had, uint64_t now) {
+static void menu_share_push(const char *name, int32_t count, bool from_chest, bool dedup_event, int32_t had, uint64_t now,
+                            const struct WBonus *b, int bn) {
     if (menu_share_n >= MENU_SHARE_MAX) {
         LOG("[coop] share from the other player: menu queue full, dropping %s x%d\n", name, count);
         return;
     }
-    snprintf(menu_share_q[menu_share_n].name, sizeof menu_share_q[0].name, "%s", name);
+    wb_name_set(menu_share_q[menu_share_n].name, sizeof menu_share_q[0].name, name);
+    if (bn) wb_pack(menu_share_q[menu_share_n].name, sizeof menu_share_q[0].name, b, bn);
     menu_share_q[menu_share_n].count = count;
     menu_share_q[menu_share_n].had = had;
     menu_share_q[menu_share_n].from_chest = from_chest;
@@ -680,7 +684,9 @@ static void menu_share_frame(Cpu *c, uint64_t now) {
             }
         }
         int32_t had = pouch_count_of(batch[i].name);
-        give_shared_item(c, batch[i].name, give);
+        struct WBonus b[WB_MAX];
+        int bn = wb_unpack(batch[i].name, sizeof batch[i].name, b);
+        give_shared_item_bonus(c, batch[i].name, give, b, bn);
         int32_t after = share_item_count(c, batch[i].name);
         int32_t gained = (cur >= 0 && after > cur) ? after - cur : give;
         for (int j = i + 1; j < n; j++)
@@ -1262,6 +1268,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
     } else if (type == EV_ITEM && len == (int)sizeof(EvItem)) {
         EvItem it;
         memcpy(&it, data, sizeof it);
+        struct WBonus bonus[WB_MAX];
+        int bonus_n = wb_unpack(it.name, sizeof it.name, bonus);  // (WEAPONBONUS)
         it.name[sizeof it.name - 1] = 0;
         if (korok_hold_item(&it)) return;  // (KOROKOWN: kept with its held flag)
         if (!peer_world_taken || it.count <= 0 || it.count > 999) return;
@@ -1309,11 +1317,11 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         if (menushare_on() && (local_paused() || spawn_hold())) {
             bool dedup_ev = !peer_world_map && (spawn_hold() || framepace_in_event());
             int32_t base = dedup_ev ? share_item_count(c, it.name) : -1;
-            menu_share_push(it.name, it.count, peer_world_chest, dedup_ev, base, plat_now_ns());
+            menu_share_push(it.name, it.count, peer_world_chest, dedup_ev, base, plat_now_ns(), bonus, bonus_n);
             return;
         }
         int32_t had = pouch_count_of(it.name);
-        give_shared_item(c, it.name, it.count);
+        give_shared_item_bonus(c, it.name, it.count, bonus, bonus_n);
         if ((pickup_toast_on() || peer_world_chest) && pouch_count_of(it.name) > had && getdemo_mode() >= 0)
             getdemo_push(it.name);
     }
@@ -1406,7 +1414,8 @@ static void world_event_from(Cpu *c, uint16_t type, const uint8_t *data, int len
 }
 
 // An item shared by the other player into our pouch (the game's pouch add), kept out of our own pouch diff.
-static void give_shared_item(Cpu *c, const char *name, int count) {
+static void give_shared_item(Cpu *c, const char *name, int count) { give_shared_item_bonus(c, name, count, NULL, 0); }
+static void give_shared_item_bonus(Cpu *c, const char *name, int count, const struct WBonus *b, int bn) {
     if (!strcmp(name, FOUND_KEY_NAME)) {  // (SMALLKEY) the map's key count, through the game's own counter
         int32_t before = -1, after = -1;
         if (count <= 0 || count > 9 || !smallkey_get(c, &before)) {
@@ -1439,13 +1448,10 @@ static void give_shared_item(Cpu *c, const char *name, int count) {
         struct { char name[64]; int32_t count; } it;
         snprintf(it.name, sizeof it.name, "%s", name);
         it.count = count;
-        uint64_t s = world_safestring(it.name);
-        if (!s) return;
+        if (!world_safestring(it.name)) return;
         int32_t had = pouch_count_of(it.name);
-        Cpu saved = *c;
-        c->x[0] = s; c->x[1] = (uint64_t)it.count;
-        guest_call(c, A_POUCH_ADD);
-        *c = saved;
+        wb_pouch_add(c, it.name, it.count, b, bn);
+        wb_sync(it.name);
         int32_t now_has = pouch_count_of(it.name);
         // Our own pouch diff must not count it (2026-11-11, a two-game test): when an acquisition of ours is open at the
         // same time (both games turned FirstTower_Activated on in the chest's scene), it took the received armor as
@@ -1731,6 +1737,7 @@ static char pouch_dump_filter[64];
 static void world_flags(uint64_t now, const float *me);
 static void world_frame(Cpu *c) {
     static uint64_t next_ns, named_ns;
+    if (local_in_world()) wb_dev_frame(c);
     chest_early_frame(c);
     chest_lid_frame(c);
     getdemo_frame(c);
@@ -1849,6 +1856,8 @@ static void world_frame(Cpu *c) {
     static int recent_next;
     static struct PouchCount cur[POUCH_MAX];
     int cn = pouch_read(cur);
+    static struct WbSnap wb_cur;  // (WEAPONBONUS) the same moment's weapons with their bonuses
+    if (cn >= 0) wb_snap_read(&wb_cur);
     chest_mine_pouch(now, cur, cn);
     if (cn >= 0 && local_in_world()) {  // (ORBOWN) the spirit orbs we came into this shrine with
         char oa[96];
@@ -1873,7 +1882,8 @@ static void world_frame(Cpu *c) {
                 if (recent_gains[k].at_ns && recent_gains[k].before == before && !strcmp(recent_gains[k].name, cur[i].name))
                     s = k;
             if (s < 0) s = recent_next, recent_next = (recent_next + 1) % 8;
-            snprintf(recent_gains[s].name, sizeof recent_gains[s].name, "%s", cur[i].name);
+            wb_name_set(recent_gains[s].name, sizeof recent_gains[s].name, cur[i].name);
+            wb_note_gain(recent_gains[s].name, sizeof recent_gains[s].name, &wb_cur, &wb_gate, false);
             recent_gains[s].count = cur[i].count - before;
             recent_gains[s].before = before;
             recent_gains[s].at_ns = now;
@@ -1890,10 +1900,12 @@ static void world_frame(Cpu *c) {
             while (k < acq.n && strcmp(acq.items[k].name, recent_gains[i].name)) k++;
             if (k < acq.n && gaindedup) {  // (#31: the same item again, from another "before": add to its entry)
                 acq.items[k].count += recent_gains[i].count;
+                wb_append(acq.items[k].name, sizeof acq.items[k].name, recent_gains[i].name, sizeof recent_gains[i].name);
                 from_buf[k] = true;
                 LOG("[coop] share: %s x%d more just before the flag: counted\n", recent_gains[i].name, recent_gains[i].count);
             } else if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
-                snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", recent_gains[i].name);
+                wb_name_set(acq.items[acq.n].name, sizeof acq.items[acq.n].name, recent_gains[i].name);
+                wb_append(acq.items[acq.n].name, sizeof acq.items[acq.n].name, recent_gains[i].name, sizeof recent_gains[i].name);
                 from_buf[acq.n] = gaindedup;
                 acq.items[acq.n++].count = recent_gains[i].count;
                 acq.last_item_ns = now;
@@ -1921,9 +1933,10 @@ static void world_frame(Cpu *c) {
             while (k < acq.n && strcmp(acq.items[k].name, cur[i].name)) k++;
             if (k == acq.n) {
                 if (acq.n == ACQ_ITEMS) continue;
-                snprintf(acq.items[acq.n].name, sizeof acq.items[acq.n].name, "%s", cur[i].name);
+                wb_name_set(acq.items[acq.n].name, sizeof acq.items[acq.n].name, cur[i].name);
                 acq.items[acq.n++].count = 0;
             }
+            wb_note_gain(acq.items[k].name, sizeof acq.items[k].name, &wb_cur, &wb_gate, !from_buf[k]);
             if (from_buf[k]) {  // (#31: the buffer's gain and this one are the same item: keep the larger)
                 if (cur[i].count - before > acq.items[k].count) acq.items[k].count = cur[i].count - before;
             } else {
@@ -1971,6 +1984,7 @@ static void world_frame(Cpu *c) {
     }
     if (cn >= 0 && (acq.open || !scene_recent || pouch_prev_n < 0)) {
         memcpy(pouch_prev, cur, sizeof *cur * (size_t)cn), pouch_prev_n = cn;
+        wb_gate = wb_cur;
         if (preserve_orb && prev_orbs >= 0) {
             for (int j = 0; j < pouch_prev_n; j++)
                 if (!strcmp(pouch_prev[j].name, "Obj_DungeonClearSeal")) pouch_prev[j].count = prev_orbs;

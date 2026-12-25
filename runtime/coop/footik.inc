@@ -1,4 +1,4 @@
-// Part of runtime/coop.c (included before coop/multi.inc: its state is swapped per extra avatar; uses objects.inc col /
+// Part of runtime/coop.c (included before coop/multi.inc, which runs it per extra avatar; state: rp->fik; uses objects.inc col /
 // hcol, ragdoll.inc RagNode / rag_node_add / rag_node_del / r9 helpers, aim.inc bmod_*, looks.inc ray addresses).
 //
 // (FOOTIK, 2026-12-15, issue #122 and play tests: feet on slopes) On a slope the real Link's feet stand
@@ -19,7 +19,6 @@
 // Only in standing / walking / crouching / guard / aim states (fik_anim_ok), blended in and out over FIK_BLEND_S;
 // steps aside while the ragdoll pose drives the avatar. No packet change: the ground is this game's own.
 // SAVAGEWIND_COOP_FOOTIK=0: off. Dev: SAVAGEWIND_COOP_FOOTIK_LOG=1: one line per 0.5 s (offsets, drop, tilt, error).
-#define FIK_N 7
 #define FIK_BLEND_S 0.2f
 #define FIK_MAX_O 0.55f       // a foot more than this above / below the base: no ground for it (a ledge, a wall)
 #define FIK_MAX_DROP 0.40f
@@ -35,16 +34,6 @@
 #define A_RAY_HIT_POS      0x70013060b4ull  // (ray, float out[3])
 static const char *const fik_bones[FIK_N] = {"Skl_Root", "Leg_1_L", "Leg_2_L", "Ankle_L", "Leg_1_R", "Leg_2_R", "Ankle_R"};
 static const int8_t fik_parent[FIK_N] = {-1, 0, 1, 2, 0, 4, 5};
-static struct {
-    uint64_t actor;
-    struct RagNode n[FIK_N];
-    struct { uint64_t actor; uint64_t node[FIK_N]; bool on[FIK_N], failed[FIK_N]; } pup[COOP_ARMOR_SLOTS];
-    float w, o[2], tilt[2];
-    float last_target[2];     // (log) the ankle heights aimed at last frame
-    bool have_last;
-    uint64_t last_ns, log_ns;
-    uint64_t ray_mem;
-} fik;
 
 static bool fik_on(void) {
     static int on = -1;
@@ -70,15 +59,15 @@ static bool fik_anim_ok(unsigned a) {
 
 // The ground's height under (x, z) between y0 (above) and y1 (below); this avatar's own body and our Link skipped.
 static bool fik_ground(Cpu *c, float x, float y0, float y1, float z, float *gy) {
-    if (!fik.ray_mem) fik.ray_mem = (uint64_t)(uintptr_t)hle_alloc(0x140);
-    if (!fik.ray_mem) return false;
+    if (!rp->fik.ray_mem) rp->fik.ray_mem = (uint64_t)(uintptr_t)hle_alloc(0x140);
+    if (!rp->fik.ray_mem) return false;
     uint64_t pinfo = player_info_ptr(), pa = pinfo ? LD64(pinfo + 0x60) : 0;
     uint64_t phys = in_guest(pa) ? LD64(pa + 0x578) : 0;
     uint64_t ignore_grp = in_guest(phys) ? LD64(phys + 0x188) : 0;
     if (!in_guest(ignore_grp)) ignore_grp = 0;
     float from[3] = {x, y0, z}, to[3] = {x, y1, z};
     for (int step = 0; step < 3 && from[1] > to[1] + 0.01f; step++) {
-        uint64_t m = fik.ray_mem;
+        uint64_t m = rp->fik.ray_mem;
         memset((void *)(uintptr_t)m, 0, 0x100);
         memcpy((void *)(uintptr_t)(m + 0x100), from, 12);
         memcpy((void *)(uintptr_t)(m + 0x110), to, 12);
@@ -108,7 +97,7 @@ static bool fik_ground(Cpu *c, float x, float y0, float y1, float z, float *gy) 
         guest_call(c, A_RAY_DTOR);
         *c = saved;
         if (!hit || !isfinite(hp[1])) return false;
-        if (rb && (rb == col.rb || rb == hcol.rb)) { from[1] = hp[1] - 0.02f; continue; }  // (its own body: go on below)
+        if (rb && (rb == rp->col.rb || rb == rp->hcol.rb)) { from[1] = hp[1] - 0.02f; continue; }  // (its own body: go on below)
         *gy = hp[1];
         return true;
     }
@@ -154,95 +143,95 @@ static void fik_turn(const float r[9], const float m[12], float o[12]) {
 }
 
 static void fik_unlink(Cpu *c) {
-    bool av = fik.actor && fik.actor == avatar.actor && avatar_alive();
+    bool av = rp->fik.actor && rp->fik.actor == rp->avatar.actor && avatar_alive();
     for (int i = 0; i < FIK_N; i++) {
-        if (fik.n[i].on && av) rag_node_del(c, fik.n[i].node, fik.actor);
-        fik.n[i].on = false, fik.n[i].have_d = false;
+        if (rp->fik.n[i].on && av) rag_node_del(c, rp->fik.n[i].node, rp->fik.actor);
+        rp->fik.n[i].on = false, rp->fik.n[i].have_d = false;
     }
     for (int s = 0; s < COOP_ARMOR_SLOTS; s++)
         for (int i = 0; i < FIK_N; i++) {
-            if (fik.pup[s].on[i] && fik.pup[s].actor == armor_pup[s].actor && pup_alive(&armor_pup[s]))
-                rag_node_del(c, fik.pup[s].node[i], fik.pup[s].actor);
-            fik.pup[s].on[i] = false;
+            if (rp->fik.pup[s].on[i] && rp->fik.pup[s].actor == rp->armor_pup[s].actor && pup_alive(&rp->armor_pup[s]))
+                rag_node_del(c, rp->fik.pup[s].node[i], rp->fik.pup[s].actor);
+            rp->fik.pup[s].on[i] = false;
         }
-    fik.have_last = false;
+    rp->fik.have_last = false;
 }
 static void fik_release_all(void) {
-    for (int i = 0; i < FIK_N; i++) bmod_release(&fik.n[i].node);
+    for (int i = 0; i < FIK_N; i++) bmod_release(&rp->fik.n[i].node);
     for (int s = 0; s < COOP_ARMOR_SLOTS; s++)
-        for (int i = 0; i < FIK_N; i++) bmod_release(&fik.pup[s].node[i]);
+        for (int i = 0; i < FIK_N; i++) bmod_release(&rp->fik.pup[s].node[i]);
 }
 static void fik_pups_apply(Cpu *c, int i, const float d[12]) {
     for (int s = 1; s < COOP_ARMOR_SLOTS; s++) {  // (slot 0, head / hair: HAIRNECK puts it on the body's)
-        uint64_t a = armor_pup[s].actor && armor_pup[s].frames >= 6 && pup_alive(&armor_pup[s]) ? armor_pup[s].actor : 0;
-        if (fik.pup[s].actor != a) {
-            fik.pup[s].actor = a;
-            for (int k = 0; k < FIK_N; k++) bmod_release(&fik.pup[s].node[k]);
-            memset(fik.pup[s].node, 0, sizeof fik.pup[s].node);
-            memset(fik.pup[s].on, 0, sizeof fik.pup[s].on);
-            memset(fik.pup[s].failed, 0, sizeof fik.pup[s].failed);
+        uint64_t a = rp->armor_pup[s].actor && rp->armor_pup[s].frames >= 6 && pup_alive(&rp->armor_pup[s]) ? rp->armor_pup[s].actor : 0;
+        if (rp->fik.pup[s].actor != a) {
+            rp->fik.pup[s].actor = a;
+            for (int k = 0; k < FIK_N; k++) bmod_release(&rp->fik.pup[s].node[k]);
+            memset(rp->fik.pup[s].node, 0, sizeof rp->fik.pup[s].node);
+            memset(rp->fik.pup[s].on, 0, sizeof rp->fik.pup[s].on);
+            memset(rp->fik.pup[s].failed, 0, sizeof rp->fik.pup[s].failed);
         }
-        if (!a || fik.pup[s].failed[i]) continue;
-        if (!fik.pup[s].on[i]) {
-            if (!fik.pup[s].node[i] && !(fik.pup[s].node[i] = bmod_new_named(c, fik_bones[i]))) continue;
-            fik.pup[s].on[i] = rag_node_add(c, a, fik.pup[s].node[i]);
-            if (!fik.pup[s].on[i]) { fik.pup[s].failed[i] = true, bmod_release(&fik.pup[s].node[i]); continue; }  // (no legs)
+        if (!a || rp->fik.pup[s].failed[i]) continue;
+        if (!rp->fik.pup[s].on[i]) {
+            if (!rp->fik.pup[s].node[i] && !(rp->fik.pup[s].node[i] = bmod_new_named(c, fik_bones[i]))) continue;
+            rp->fik.pup[s].on[i] = rag_node_add(c, a, rp->fik.pup[s].node[i]);
+            if (!rp->fik.pup[s].on[i]) { rp->fik.pup[s].failed[i] = true, bmod_release(&rp->fik.pup[s].node[i]); continue; }  // (no legs)
         }
-        memcpy((void *)(uintptr_t)(fik.pup[s].node[i] + 0x68), d, 48);
+        memcpy((void *)(uintptr_t)(rp->fik.pup[s].node[i] + 0x68), d, 48);
     }
 }
 
 static void footik_frame(Cpu *c, const CoopState *rs, bool have) {
-    bool live = fik_on() && avatar.actor && avatar_alive() && avatar.frames >= 6 && local_in_world();
+    bool live = fik_on() && rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6 && local_in_world();
     if (!live) {
-        if (fik.actor) fik_release_all(), memset(&fik.n, 0, sizeof fik.n), memset(fik.pup, 0, sizeof fik.pup), fik.actor = 0, fik.w = 0;
+        if (rp->fik.actor) fik_release_all(), memset(&rp->fik.n, 0, sizeof rp->fik.n), memset(rp->fik.pup, 0, sizeof rp->fik.pup), rp->fik.actor = 0, rp->fik.w = 0;
         return;
     }
-    if (fik.actor != avatar.actor) {
+    if (rp->fik.actor != rp->avatar.actor) {
         fik_release_all();
-        memset(fik.n, 0, sizeof fik.n);
-        memset(fik.pup, 0, sizeof fik.pup);
-        fik.actor = avatar.actor, fik.w = 0, fik.o[0] = fik.o[1] = fik.tilt[0] = fik.tilt[1] = 0, fik.have_last = false;
+        memset(rp->fik.n, 0, sizeof rp->fik.n);
+        memset(rp->fik.pup, 0, sizeof rp->fik.pup);
+        rp->fik.actor = rp->avatar.actor, rp->fik.w = 0, rp->fik.o[0] = rp->fik.o[1] = rp->fik.tilt[0] = rp->fik.tilt[1] = 0, rp->fik.have_last = false;
     }
     uint64_t now = plat_now_ns();
-    float dt = fik.last_ns && now > fik.last_ns ? (float)((now - fik.last_ns) / 1e9) : 1 / 60.0f;
+    float dt = rp->fik.last_ns && now > rp->fik.last_ns ? (float)((now - rp->fik.last_ns) / 1e9) : 1 / 60.0f;
     if (dt > 0.1f) dt = 0.1f;
-    fik.last_ns = now;
+    rp->fik.last_ns = now;
     bool aside = rag_active_pose();
     bool want = have && !aside && fik_anim_ok(rs->anim);
-    float w0 = fik.w;
-    fik.w += want ? dt / FIK_BLEND_S : -dt / FIK_BLEND_S;
-    fik.w = fik.w > 1 ? 1 : fik.w < 0 ? 0 : fik.w;
-    if (aside) fik.w = 0;
-    if (fik.w <= 0) {
-        if (w0 > 0 || fik.n[0].on) fik_unlink(c);
-        fik.o[0] = fik.o[1] = fik.tilt[0] = fik.tilt[1] = 0;
+    float w0 = rp->fik.w;
+    rp->fik.w += want ? dt / FIK_BLEND_S : -dt / FIK_BLEND_S;
+    rp->fik.w = rp->fik.w > 1 ? 1 : rp->fik.w < 0 ? 0 : rp->fik.w;
+    if (aside) rp->fik.w = 0;
+    if (rp->fik.w <= 0) {
+        if (w0 > 0 || rp->fik.n[0].on) fik_unlink(c);
+        rp->fik.o[0] = rp->fik.o[1] = rp->fik.tilt[0] = rp->fik.tilt[1] = 0;
         return;
     }
     for (int i = 0; i < FIK_N; i++) {
-        struct RagNode *n = &fik.n[i];
+        struct RagNode *n = &rp->fik.n[i];
         if (n->on || n->failed) continue;
         if (!n->node && !(n->node = bmod_new_named(c, fik_bones[i]))) continue;
-        n->on = rag_node_add(c, fik.actor, n->node), n->have_d = false;
+        n->on = rag_node_add(c, rp->fik.actor, n->node), n->have_d = false;
         if (!n->on) n->failed = true, bmod_release(&n->node);
     }
     for (int i = 0; i < FIK_N; i++)
-        if (!fik.n[i].on) return;  // (a bone missing: nothing placed)
+        if (!rp->fik.n[i].on) return;  // (a bone missing: nothing placed)
     // 1. last frame's final pose, our D taken out -> the animated pose relative to each parent
     float W[FIK_N][12], rel[FIK_N][12], Wt[2][12], relt[2][12];
     static const char *const toes[2] = {"Toe_L", "Toe_R"};
     for (int i = 0; i < FIK_N; i++)
-        if (!bone_matrix(c, fik.actor, fik_bones[i], W[i])) return;
+        if (!bone_matrix(c, rp->fik.actor, fik_bones[i], W[i])) return;
     for (int s = 0; s < 2; s++)
-        if (!bone_matrix(c, fik.actor, toes[s], Wt[s])) return;
+        if (!bone_matrix(c, rp->fik.actor, toes[s], Wt[s])) return;
     float a_now[12], a_prev[12], inv[12], t1[12], dinv[12];
-    memcpy(a_now, (void *)(uintptr_t)(fik.actor + ACTOR_MTX), sizeof a_now);
-    memcpy(a_prev, avatar.have_prev ? avatar.mtx_prev : a_now, sizeof a_prev);
+    memcpy(a_now, (void *)(uintptr_t)(rp->fik.actor + ACTOR_MTX), sizeof a_now);
+    memcpy(a_prev, rp->avatar.have_prev ? rp->avatar.mtx_prev : a_now, sizeof a_prev);
     for (int i = 0; i < FIK_N; i++) {
         int p = fik_parent[i];
         if (!mtx_inv(p < 0 ? a_prev : W[p], inv)) return;
         mtx_mul(inv, W[i], t1);
-        if (fik.n[i].have_d && mtx_inv(fik.n[i].d, dinv)) mtx_mul(t1, dinv, rel[i]);
+        if (rp->fik.n[i].have_d && mtx_inv(rp->fik.n[i].d, dinv)) mtx_mul(t1, dinv, rel[i]);
         else memcpy(rel[i], t1, sizeof t1);
     }
     for (int s = 0; s < 2; s++) {
@@ -253,7 +242,7 @@ static void footik_frame(Cpu *c, const CoopState *rs, bool have) {
     for (int i = 0; i < FIK_N; i++) mtx_mul(fik_parent[i] < 0 ? a_now : Wa[fik_parent[i]], rel[i], Wa[i]);
     // (log) how far last frame's placed ankles were from their targets
     float err[2] = {0, 0};
-    if (fik.have_last) err[0] = W[3][7] - fik.last_target[0], err[1] = W[6][7] - fik.last_target[1];
+    if (rp->fik.have_last) err[0] = W[3][7] - rp->fik.last_target[0], err[1] = W[6][7] - rp->fik.last_target[1];
     // 2. the ground under each ankle and toe
     float base = a_now[7], o_t[2], tilt_t[2];
     for (int s = 0; s < 2; s++) {
@@ -272,12 +261,12 @@ static void footik_frame(Cpu *c, const CoopState *rs, bool have) {
     }
     float k = dt * 12 > 1 ? 1 : dt * 12;
     if (w0 <= 0) k = 1;  // (fresh in: no slide from 0)
-    for (int s = 0; s < 2; s++) fik.o[s] += (o_t[s] - fik.o[s]) * k, fik.tilt[s] += (tilt_t[s] - fik.tilt[s]) * k;
-    float oe[2] = {fik.o[0] * fik.w, fik.o[1] * fik.w};
+    for (int s = 0; s < 2; s++) rp->fik.o[s] += (o_t[s] - rp->fik.o[s]) * k, rp->fik.tilt[s] += (tilt_t[s] - rp->fik.tilt[s]) * k;
+    float oe[2] = {rp->fik.o[0] * rp->fik.w, rp->fik.o[1] * rp->fik.w};
     float drop = fminf(0, fminf(oe[0], oe[1]));
     // (the real Link's hips also go lower the steeper the ground: footik2-c 8 cm on ~34 deg vs 3 cm on a gentle slope,
     // beyond the lower foot's height): 0.3 m * (1 - cos(mean foot slope)), at most 6 cm
-    float sl = (fabsf(fik.tilt[0]) + fabsf(fik.tilt[1])) * 0.5f, extra = 0.3f * (1 - cosf(sl)) * fik.w;
+    float sl = (fabsf(rp->fik.tilt[0]) + fabsf(rp->fik.tilt[1])) * 0.5f, extra = 0.3f * (1 - cosf(sl)) * rp->fik.w;
     drop -= extra < 0.06f ? extra : 0.06f;
     if (drop < -FIK_MAX_DROP) drop = -FIK_MAX_DROP;
     // 3. the new pose
@@ -345,7 +334,7 @@ static void footik_frame(Cpu *c, const CoopState *rs, bool have) {
         float sl = fik_len(side);
         if (sl > 1e-4f) {
             for (int i = 0; i < 3; i++) side[i] /= sl;
-            fik_axis_rot(side, -fik.tilt[s] * fik.w * FIK_LEG_GAIN, Rt);
+            fik_axis_rot(side, -rp->fik.tilt[s] * rp->fik.w * FIK_LEG_GAIN, Rt);
         } else fik_axis_rot(up, 0, Rt);
         fik_turn(Rt, Wa[A], Wn[A]);
         // D for leg, shin and foot: D = (parent new * rel)^-1 * new; the foot keeps the chain's position
@@ -390,17 +379,17 @@ static void footik_frame(Cpu *c, const CoopState *rs, bool have) {
     }
     if (!fine[0]) memcpy(dn[0], idm, sizeof idm), bad |= 4;
     for (int i = 0; i < FIK_N; i++) {
-        memcpy((void *)(uintptr_t)(fik.n[i].node + 0x68), dn[i], sizeof dn[i]);
-        memcpy(fik.n[i].d, dn[i], sizeof dn[i]);
-        fik.n[i].have_d = true;
+        memcpy((void *)(uintptr_t)(rp->fik.n[i].node + 0x68), dn[i], sizeof dn[i]);
+        memcpy(rp->fik.n[i].d, dn[i], sizeof dn[i]);
+        rp->fik.n[i].have_d = true;
         fik_pups_apply(c, i, dn[i]);
     }
-    fik.last_target[0] = target_y[0], fik.last_target[1] = target_y[1], fik.have_last = true;
-    if (fik_log_on() && now >= fik.log_ns) {
-        fik.log_ns = now + 500000000ull;
+    rp->fik.last_target[0] = target_y[0], rp->fik.last_target[1] = target_y[1], rp->fik.have_last = true;
+    if (fik_log_on() && now >= rp->fik.log_ns) {
+        rp->fik.log_ns = now + 500000000ull;
         LOG("[coop] footik: anim %u w %.2f ground L %.3f R %.3f drop %.3f tilt %.1f %.1f deg, ankle off target L %.3f R %.3f, "
             "turns hip %.0f %.0f knee %.0f %.0f, refused %d (%.0f deg) at %.1f %.1f %.1f\n",
-            (unsigned)rs->anim, fik.w, fik.o[0], fik.o[1], drop, fik.tilt[0] * 57.3f, fik.tilt[1] * 57.3f, err[0], err[1],
+            (unsigned)rs->anim, rp->fik.w, rp->fik.o[0], rp->fik.o[1], drop, rp->fik.tilt[0] * 57.3f, rp->fik.tilt[1] * 57.3f, err[0], err[1],
             ang[1] * 57.3f, ang[4] * 57.3f, ang[2] * 57.3f, ang[5] * 57.3f, bad, bad_ang * 57.3f, a_now[3], a_now[7], a_now[11]);
     }
 }

@@ -2014,8 +2014,8 @@ static void report_enemies(Cpu *c) {
         if (lo) {  // (ENEMYLOOK diagnosis: where its head looks, vs our Link and the avatar; first node's yaw/pitch)
             const float *t = (const float *)(uintptr_t)(lo + 0x18), *me = (const float *)(uintptr_t)(player_info_ptr() + 0x88);
             float dav = -1;
-            if (avatar.actor && avatar_alive()) {
-                const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+            if (rp->avatar.actor && avatar_alive()) {
+                const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
                 float ap[3] = {am[3], am[7], am[11]};
                 dav = look_dist(t, ap);
             }

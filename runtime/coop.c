@@ -600,39 +600,10 @@ static void local_aim(Cpu *c, uint64_t pa, CoopState *s);  // (coop/aim.inc, cal
 struct RemoteAv { uint64_t actor; int pid; bool partner, fresh; CoopState rs; };
 static struct RemoteAv rav[COOP_MAX_PLAYERS];
 static int rav_n;
-// (coop-multi) Function-local statics of the avatar's receive path that hold per-avatar state, moved here so that
-// coop/multi.inc can swap them with the rest of an avatar's state (one avatar per extra player).
-static struct {
-    uint64_t avatar_last_ns;                                        // avatar_frame
-    float lead_y, lead_vy; uint64_t lead_ns; bool lead_have;        // avatar_frame (vertical lead, 2026-11-21)
-    bool uw_zeroed[1 + COOP_ARMOR_SLOTS]; uint64_t uw_was[1 + COOP_ARMOR_SLOTS];  // astree_upper_weight
-    bool ha_set[1 + COOP_ARMOR_SLOTS]; uint64_t ha_was[1 + COOP_ARMOR_SLOTS];     // astree_horse_aim
-    float ha_w01_was[1 + COOP_ARMOR_SLOTS];
-    float rh_last[3]; bool rh_have_last;                            // horse_reins_hands
-    uint64_t hf_twin_ns; bool hf_twin; uint64_t hf_last_ns;         // horse_frame
-    uint8_t hf_shown_coat, hf_shown_socks; unsigned hf_tick;
-    unsigned cf_last; bool cf_armed; uint8_t cf_seq_was; uint64_t cf_h;  // charge_fx
-    uint64_t rp_refire_ns;                                          // ripple_frame
-    bool fx_swim_fix;                                               // avatarfx.inc (per avatar, swapped)
-    bool fx_wade;                                                   // avatarfx.inc: the partner wades (WADE)
-    float fx_wade_last; uint64_t fx_wade_ns;                        // avatarfx.inc: last wading depth, when seen
-    struct { uint64_t actor; bool swim; unsigned splashes; float vmin; uint64_t vmin_t; int vhold; uint32_t vbits; } af_s;  // avatarfx_frame
-    struct { float vprev, vmin, land_v; uint64_t vmin_t, land_t, jump_t; unsigned n; bool land_pend; } af_w;  // avatarfx.inc wadesplash_frame
-    uint16_t st_was_as; uint8_t st_was_seq;                         // steps_frame
-    uint16_t sw_was[2]; uint8_t sw_was_seq[2]; int sw_was_anim; uint8_t sw_was_anim_seq;  // swings_frame
-    uint16_t gs_was[COOP_AS_SLOTS * COOP_AS_LAYERS]; uint8_t gs_was_seq[COOP_AS_SLOTS * COOP_AS_LAYERS];  // gearsnd_frame
-    int gs_was_up; uint8_t gs_was_up_seq; uint64_t gs_ns[4];
-    uint64_t as_ns[4], glide_h; bool gliding;                       // actsnd_frame (PARTNERSND2)
-    uint16_t ac_was[COOP_AS_SLOTS * COOP_AS_LAYERS]; uint8_t ac_was_seq[COOP_AS_SLOTS * COOP_AS_LAYERS];
-    bool mg_on, mg_moving; float mg_tip[3]; uint64_t mg_h, mg_move_h, mg_ns, mg_still_ns;  // magne_snd_frame (PARTNERSND3)
-    uint8_t es_seq; bool es_had; int es_next; uint64_t es_start_ns, es_end_ns; uint8_t es_kind;  // eat_snd_frame
-    float cl_prev[4][3], cl_peak[4]; uint64_t cl_ns[4], cl_prev_ns; bool cl_have;
-    int ss_was; uint64_t ice_h, fire_h, shock_h, shock_end_ns;                                           // status_frame
-    uint32_t status_unit; bool fire_shown, ice_shown;
-} avl = {.sw_was_anim = -1};
-static volatile int multi_in;  // (coop/multi.inc: game thread is swapping a remote player's context)
-// The swap itself calls the game (astree_play_all...), and the game calls our hooks back on the same thread: there the
-// statics are the right player's. Only another thread must leave them alone meanwhile.
+#include "coop/player_state.inc"  // what is kept about one other player (rp)
+static volatile int multi_in;  // (coop/multi.inc: the game thread is doing an extra player: rp points at them)
+// That work calls the game (astree_play_all...), and the game calls our hooks back on the same thread: there rp is the
+// right player. The hooks on other threads (their rp is the partner) skip these moments.
 static _Thread_local bool multi_mine;
 static bool multi_foreign(void) { return !multi_mine && __atomic_load_n(&multi_in, __ATOMIC_ACQUIRE); }
 static void environment_publish(Cpu *c, CoopState *s);
@@ -700,8 +671,8 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/rails.inc"  // (2026-11-21, protocol 94) shrine rail lifts in step: the guest's follow the host's
 
 #include "coop/doors.inc"  // (2026-11-21) house doors the other player opens open here too
-#include "coop/footik.inc"  // (FOOTIK, 2026-12-15) the avatar's feet on the ground of slopes (before multi.inc: swapped per avatar)
-#include "coop/multi.inc"  // (coop-multi) one avatar per extra player (n4: after objects.inc, its bodies are swapped too)
+#include "coop/footik.inc"  // (FOOTIK, 2026-12-15) the avatar's feet on the ground of slopes (before multi.inc: multi_run uses it)
+#include "coop/multi.inc"  // (coop-multi) one avatar per extra player (n4: after objects.inc, multi_run uses its bodies)
 #include "coop/avatarbolt.inc"  // (AVATARBOLT, #31) a storm strike on our own Link's gear is shared (after multi.inc: dev log)
 #include "coop/looks.inc"  // (coop-looks, protocol 65) tunic colour per player, names above the other players' heads
 #include "coop/outline.inc"  // (2026-12-01, issue #19) outline on the other players: capsules for the renderer's post pass
@@ -735,12 +706,12 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
+    rp = &rp_partner, multi_mine = false;  // (a restart can end the last frame in the middle of an extra player)
     static bool net_started;
     if (!net_started) {
         net_started = true;
         coop_net_init();  // (the SAVAGEWIND_COOP_* environment; without it the co-op menu starts the network later)
         if (coop_net_on() && !sw_text(NAME) && g_settings.coop_name[0]) coop_net_set_name(g_settings.coop_name);
-        multi_snapshot();  // (multi: the avatar state as at start)
     }
     coop_steam_idle();  // (Steam started only for the co-op menu's host list: shut down when unused)
     bt_trace_frame();  // (dev, SAVAGEWIND_COOP_BTTRACE=1)
@@ -812,7 +783,7 @@ void rt_coop_game_frame(void) {
         looks_frame(gc);    // (coop-looks: our tunic colour out + on our own Link; the name tags placed + occluded)
         outline_frame(gc);  // (issue #19: the other players' bones as capsules for the outline pass)
         (void)enemy_hp_pct();  // (ENEMYHP: our enemy life setting out when hosting, also with no enemy near)
-        asdev_frame(gc, avatar.actor && avatar_alive() && avatar.frames >= 6 ? avatar.actor : 0);
+        asdev_frame(gc, rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6 ? rp->avatar.actor : 0);
         {
             CoopState rs;
             double rage;
@@ -827,7 +798,7 @@ void rt_coop_game_frame(void) {
             champ_frame(gc);  // (89) the partner's Champion ability effects on the avatar
             hurt_flash_frame(gc, &rs, have);  // (2026-11-15, protocol 50) the red flash when the other player is hurt
             ears_frame(gc, &rs, have);     // (2026-11-11) a hood folds the avatar's ears
-            doors_frame(gc, have ? avatar.actor : 0);  // (2026-11-21) doors the other player opens open here too
+            doors_frame(gc, have ? rp->avatar.actor : 0);  // (2026-11-21) doors the other player opens open here too
             glidefx_frame(gc, &rs, have);  // (2026-11-11) the paraglider's wind while the avatar glides
             pouch_frame(gc, &rs, have);  // (POUCH) the belt pouches on the avatar's Waist
             boltfx_frame(gc, &rs, have && rage < 1.0);  // (BOLTWARN, #31-a) a storm's warning sparks on the partner's gear
@@ -1009,8 +980,8 @@ void rt_coop_game_frame(void) {
         Cpu *c = kernel_current_cpu();
         if (c && code_matches() && in_guest(a) && in_guest(a + 0x1000)) {
             uint64_t before = enemy_target_actor(a);
-            bool av = avatar.actor && avatar_alive();
-            if (target_dev.mode == 1 && av) enemy_set_target(c, a, avatar.actor);
+            bool av = rp->avatar.actor && avatar_alive();
+            if (target_dev.mode == 1 && av) enemy_set_target(c, a, rp->avatar.actor);
             else if (target_dev.mode == 2) enemy_set_target(c, a, 0);
             uint64_t after = enemy_target_actor(a);
             LOG("[coop] target %llx (%.40s): was %.40s, now %.40s (link %llx id %x)%s\n", (unsigned long long)a,
@@ -1037,7 +1008,7 @@ void rt_coop_game_frame(void) {
     if (heap_dev) {
         heap_dev = 0;
         Cpu *c = kernel_current_cpu();
-        if (c && code_matches()) { heap_report(c, "now", 0, NULL); for (int k = 0; k < COOP_ARMOR_SLOTS; k++) if (armor_pup[k].actor && pup_alive(&armor_pup[k])) heap_report(c, "now", armor_pup[k].actor, armor_pup[k].name); }
+        if (c && code_matches()) { heap_report(c, "now", 0, NULL); for (int k = 0; k < COOP_ARMOR_SLOTS; k++) if (rp->armor_pup[k].actor && pup_alive(&rp->armor_pup[k])) heap_report(c, "now", rp->armor_pup[k].actor, rp->armor_pup[k].name); }
     }
     if (actlist.pending) {
         actlist.pending = 0;
@@ -1070,7 +1041,7 @@ void rt_coop_game_frame(void) {
     if (puppet.despawn) {
         puppet.despawn = 0;
         Cpu *c = kernel_current_cpu();
-        uint64_t a = avatar.actor ? avatar.actor : req.actor;
+        uint64_t a = rp->avatar.actor ? rp->avatar.actor : req.actor;
         if (c && code_matches() && a) {
             forget_actor(a);
             bool ok = despawn_now(c, a, ACTOR_DELETE_REASON);
@@ -1080,13 +1051,13 @@ void rt_coop_game_frame(void) {
     if (puppet.outfit) {
         puppet.outfit = 0;
         Cpu *c = kernel_current_cpu();
-        uint64_t a = avatar.actor ? avatar.actor : req.actor;
+        uint64_t a = rp->avatar.actor ? rp->avatar.actor : req.actor;
         if (c && code_matches() && a) apply_outfit(c, a);
     }
     if (puppet.armor) {
         puppet.armor = 0;
         Cpu *c = kernel_current_cpu();
-        uint64_t parent = puppet.armor_parent ? puppet.armor_parent : (avatar.actor ? avatar.actor : req.actor);
+        uint64_t parent = puppet.armor_parent ? puppet.armor_parent : (rp->avatar.actor ? rp->avatar.actor : req.actor);
         if (c && code_matches() && parent) {
             float p[3] = { *(float *)(uintptr_t)(parent + ACTOR_MTX + 0x0c),
                            *(float *)(uintptr_t)(parent + ACTOR_MTX + 0x1c),

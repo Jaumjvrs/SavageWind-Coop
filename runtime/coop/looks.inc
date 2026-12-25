@@ -73,7 +73,7 @@ static bool looks_tint_color(int tint, float col[4]) {
     return true;
 }
 
-// The player the avatar being updated now shows: a swapped context's (multi.inc), else the partner's
+// The player the avatar being updated now shows: an extra player (multi.inc), else the partner
 static int looks_dev_tint = -1;  // (dev: coop looks show <n>) every avatar in that colour (-1: each player's own)
 static int multi_in_pid(void) { return multi_in ? multi_cur : coop_net_partner_id(); }
 static int looks_cur_tint(void) {
@@ -329,12 +329,12 @@ static bool looks_rb_is_avatar_body(uint64_t rb, int target_pid, bool *is_target
     if (is_target) *is_target = false;
     if (!in_guest(rb)) return false;
     int partner = coop_net_partner_id();
-    if (rb == col.rb || rb == hcol.rb) {
+    if (rb == rp->col.rb || rb == rp->hcol.rb) {
         if (is_target && target_pid == partner) *is_target = true;
         return true;
     }
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
-        const MultiCtx *m = multi_ctx[p];
+        const PlayerState *m = multi_ctx[p];
         if (m && (rb == m->col.rb || rb == m->hcol.rb)) {
             if (is_target && target_pid == p) *is_target = true;
             return true;

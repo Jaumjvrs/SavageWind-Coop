@@ -269,7 +269,7 @@ static void arrows_frame(Cpu *c) {
     frame++;
     // (n4: the avatars arrows can hit - the partner's, and with MULTIHITS every extra player's; rav: multi.inc)
     float pp[3];
-    bool partner = drop_partner(pp) && avatar.actor && avatar_alive() && avatar.frames >= 6;
+    bool partner = drop_partner(pp) && rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
     int targets = 0;
     for (int t = 0; t < rav_n; t++)
         if (rav[t].partner ? partner : multihits_on() && rav[t].fresh && (rav[t].rs.flags & COOP_FLAG_IN_WORLD)) targets++;

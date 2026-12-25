@@ -19,15 +19,6 @@ static struct {
     float first_left;
     bool enemy;
 } stasisfx_local;
-static struct {
-    uint64_t handles;  // 16-byte start handle followed by the 32-byte effect pair for the arrow
-    uint32_t hash, area;
-    uint16_t serial;
-    unsigned chain_wait;
-    bool chain_started;
-    uint64_t retry_ns;
-    CoopStasisFx arrow;
-} stasisfx;
 static uint64_t stasisfx_scratch;
 static volatile uint32_t stasisfoe_dev_hash;
 static struct {
@@ -286,14 +277,14 @@ static void stasisfx_fade(Cpu *c, uint64_t handle, size_t size) {
 }
 
 static void stasisfx_stop_arrow(Cpu *c) {
-    if (stasisfx.handles) stasisfx_fade(c, stasisfx.handles + 16, 32);
-    if (stasisfx.arrow.flags && stasisfx_log()) LOG("[coop] stasisfx: stopped arrow for %u\n", stasisfx.hash);
-    stasisfx.arrow = (CoopStasisFx){0};
-    stasisfx.retry_ns = 0;
+    if (rp->stasisfx.handles) stasisfx_fade(c, rp->stasisfx.handles + 16, 32);
+    if (rp->stasisfx.arrow.flags && stasisfx_log()) LOG("[coop] stasisfx: stopped arrow for %u\n", rp->stasisfx.hash);
+    rp->stasisfx.arrow = (CoopStasisFx){0};
+    rp->stasisfx.retry_ns = 0;
 }
 
 static void stasisfx_clear(Cpu *c, bool in_world) {
-    uint64_t handles = stasisfx.handles;
+    uint64_t handles = rp->stasisfx.handles;
     if (handles && in_world) {
         stasisfx_fade(c, handles, 16);
         stasisfx_stop_arrow(c);
@@ -301,8 +292,8 @@ static void stasisfx_clear(Cpu *c, bool in_world) {
         // Scene teardown owns these effects.
         memset((void *)(uintptr_t)handles, 0, 48);
     }
-    memset(&stasisfx, 0, sizeof stasisfx);
-    stasisfx.handles = handles;
+    memset(&rp->stasisfx, 0, sizeof rp->stasisfx);
+    rp->stasisfx.handles = handles;
 }
 
 static uint64_t stasisfx_user(uint64_t actor) {
@@ -355,31 +346,31 @@ static uint64_t stasisfx_start_chains(Cpu *c, uint64_t actor) {
     *c = saved;
     ST64(event + 0xb8, actor);
     ST32(event + 0x90, 0x1b);
-    c->x[0] = events, c->x[1] = stasisfx.handles, c->x[2] = event;
+    c->x[0] = events, c->x[1] = rp->stasisfx.handles, c->x[2] = event;
     guest_call(c, A_STASIS_START_EFFECT);
     *c = saved;
     stasisfx_set_prop(c, target, was_target);
     stasisfx_set_prop(c, fallback, was_fallback);
-    return elink_live_effect(stasisfx.handles);
+    return elink_live_effect(rp->stasisfx.handles);
 }
 
 static void stasisfx_chains(Cpu *c, const CoopStasisFx *s, uint64_t actor) {
-    if (!stasisfx.chain_started && (s->flags & COOP_STASISFX_START)) {
+    if (!rp->stasisfx.chain_started && (s->flags & COOP_STASISFX_START)) {
         // The normal object lock message produces these chains. Allow its
         // actor update to run before using a private handle for a missed lock.
         if (stasisfx_native_chains(c, actor)) {
-            stasisfx.chain_started = true;
+            rp->stasisfx.chain_started = true;
             if (stasisfx_log()) LOG("[coop] stasisfx: native chains for %u\n", s->hash);
-        } else if (++stasisfx.chain_wait >= 8) {
-            stasisfx.chain_wait = 0;
+        } else if (++rp->stasisfx.chain_wait >= 8) {
+            rp->stasisfx.chain_wait = 0;
             if (stasisfx_start_chains(c, actor)) {
-                stasisfx.chain_started = true;
+                rp->stasisfx.chain_started = true;
                 if (stasisfx_log()) LOG("[coop] stasisfx: replayed chains for %u\n", s->hash);
                 return;  // the native start helper supplied the initial bounds matrix
             }
         }
     }
-    uint64_t fx = elink_live_effect(stasisfx.handles);
+    uint64_t fx = elink_live_effect(rp->stasisfx.handles);
     if (!fx) return;
     Cpu saved = *c;
     c->x[0] = stasisfx_scratch, c->x[1] = actor;
@@ -422,16 +413,16 @@ static uint64_t stasisfx_start_arrow(Cpu *c, uint64_t actor, uint64_t handle) {
 
 static void stasisfx_arrow_frame(Cpu *c, const CoopStasisFx *s, uint64_t actor) {
     if (!(s->flags & COOP_STASISFX_ARROW)) {
-        if (stasisfx.arrow.flags) stasisfx_stop_arrow(c);
+        if (rp->stasisfx.arrow.flags) stasisfx_stop_arrow(c);
         return;
     }
-    uint64_t handle = stasisfx.handles + 16;
+    uint64_t handle = rp->stasisfx.handles + 16;
     uint64_t fx = elink_live_effect(handle);
     if (!fx) {
         uint64_t now = plat_now_ns();
-        if (now < stasisfx.retry_ns) return;
+        if (now < rp->stasisfx.retry_ns) return;
         fx = stasisfx_start_arrow(c, actor, handle);
-        stasisfx.retry_ns = now + 250000000ull;
+        rp->stasisfx.retry_ns = now + 250000000ull;
         if (!fx) return;
     }
 
@@ -459,25 +450,25 @@ static void stasisfx_arrow_frame(Cpu *c, const CoopStasisFx *s, uint64_t actor) 
     ST32(fx + 0xa4, s->flags & COOP_STASISFX_VISIBLE ? 0x3f800000 : 0);
     ST32(fx + 0x180, LD32(fx + 0x180) | 10);
     if (stasisfx_log() &&
-        (s->charge != stasisfx.arrow.charge || ((s->flags ^ stasisfx.arrow.flags) & COOP_STASISFX_VISIBLE) ||
-         memcmp(s->direction, stasisfx.arrow.direction, sizeof s->direction)))
+        (s->charge != rp->stasisfx.arrow.charge || ((s->flags ^ rp->stasisfx.arrow.flags) & COOP_STASISFX_VISIBLE) ||
+         memcmp(s->direction, rp->stasisfx.arrow.direction, sizeof s->direction)))
         LOG("[coop] stasisfx: arrow for %u charge=%u direction=%d,%d,%d visible=%d\n", s->hash, s->charge,
             s->direction[0], s->direction[1], s->direction[2], !!(s->flags & COOP_STASISFX_VISIBLE));
-    stasisfx.arrow = *s;
+    rp->stasisfx.arrow = *s;
 }
 
 static void stasisfx_frame(Cpu *c, const CoopState *rs, bool fresh) {
     if (!stasisfx_on()) return;
     bool in_world = local_in_world();
-    if (!in_world || !fresh || !rs->stasisfx.hash || !avatar.actor || !avatar_alive() ||
-        rs->area != avatar.area || rs->area != obj_area || spawn_hold()) {
-        if (stasisfx.hash) stasisfx_clear(c, in_world);
+    if (!in_world || !fresh || !rs->stasisfx.hash || !rp->avatar.actor || !avatar_alive() ||
+        rs->area != rp->avatar.area || rs->area != obj_area || spawn_hold()) {
+        if (rp->stasisfx.hash) stasisfx_clear(c, in_world);
         return;
     }
     const CoopStasisFx *s = &rs->stasisfx;
-    if (s->hash != stasisfx.hash || s->serial != stasisfx.serial || rs->area != stasisfx.area) {
+    if (s->hash != rp->stasisfx.hash || s->serial != rp->stasisfx.serial || rs->area != rp->stasisfx.area) {
         stasisfx_clear(c, true);
-        stasisfx.hash = s->hash, stasisfx.serial = s->serial, stasisfx.area = rs->area;
+        rp->stasisfx.hash = s->hash, rp->stasisfx.serial = s->serial, rp->stasisfx.area = rs->area;
     }
     uint64_t actor = 0;
     for (int i = 0; i < obj_n; i++) {
@@ -491,9 +482,9 @@ static void stasisfx_frame(Cpu *c, const CoopState *rs, bool fresh) {
         uint64_t m = actor + ACTOR_MTX;
         const float pos[] = {LDF32(m + 12), LDF32(m + 28), LDF32(m + 44)};
         if (coop_magbeam_dist2(pos, rs->pos) <= STASISFX_RANGE * STASISFX_RANGE) {
-            if (!stasisfx.handles) stasisfx.handles = (uint64_t)(uintptr_t)hle_alloc(48);
+            if (!rp->stasisfx.handles) rp->stasisfx.handles = (uint64_t)(uintptr_t)hle_alloc(48);
             if (!stasisfx_scratch) stasisfx_scratch = (uint64_t)(uintptr_t)hle_alloc(0xc8);
-            if (stasisfx.handles && stasisfx_scratch) {
+            if (rp->stasisfx.handles && stasisfx_scratch) {
                 stasisfx_chains(c, s, actor);
                 stasisfx_arrow_frame(c, s, actor);
             }

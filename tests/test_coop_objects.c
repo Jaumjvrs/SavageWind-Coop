@@ -97,10 +97,8 @@ static bool carry_last_shared;
 static int snd_mute_dev;
 static float pup_spawn_drop;
 static struct { uint64_t mgr; } mb_site;
-static struct { uint64_t actor; int frames; uint32_t area; } avatar;
-static struct { bool have; int kind; uint64_t targets[1]; struct { uint64_t x; } p[1]; } hr;
+#include "coop/player_state.inc"  // the real per-player state (rp)
 static struct { struct { uint64_t actor; } part[1]; } hs;
-struct Pup { uint64_t actor, unit; uint32_t id; int frames; char name[32]; };
 #define MOUNT_HORSE 1
 static const char *const coop_anim_as[COOP_ANIM_COUNT] = {"CoopWait"};
 

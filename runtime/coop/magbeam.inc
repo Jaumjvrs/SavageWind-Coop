@@ -1,10 +1,5 @@
 // The native MagneConnect ELink effect belongs to the world effects actor. The
 // held-object callback aims its matrix from the Slate to the object.
-static struct {
-    uint64_t handle;  // reusable guest return buffer, two words
-    uint64_t retry_ns;
-    bool showing;
-} magbeam;
 static bool magbeam_local_active;
 
 // Game 1.9.0 addresses (found by the coop-runefx worker's game_sites patterns, generated layout 2026-11-18). Kept
@@ -71,15 +66,15 @@ static void magbeam_publish(CoopState *s) {
 }
 
 static void magbeam_stop(Cpu *c) {
-    if (!magbeam.showing) return;
-    if (elink_live_effect(magbeam.handle)) {
+    if (!rp->magbeam.showing) return;
+    if (elink_live_effect(rp->magbeam.handle)) {
         Cpu saved = *c;
-        c->x[0] = magbeam.handle;
+        c->x[0] = rp->magbeam.handle;
         guest_call(c, mb_site.fade);
         *c = saved;
     }
-    memset((void *)(uintptr_t)magbeam.handle, 0, 16);
-    magbeam.showing = false;
+    memset((void *)(uintptr_t)rp->magbeam.handle, 0, 16);
+    rp->magbeam.showing = false;
     if (magbeam_log()) LOG("[coop] magbeam: stopped\n");
 }
 
@@ -87,16 +82,16 @@ static uint64_t magbeam_start(Cpu *c) {
     uint64_t world = LD64(mb_site.world);
     uint64_t emitter = in_guest(world) ? LD64(world + 0x30) : 0;
     if (!in_guest(emitter)) return 0;
-    if (!magbeam.handle) magbeam.handle = (uint64_t)(uintptr_t)hle_alloc(16);
-    if (!magbeam.handle) return 0;
-    memset((void *)(uintptr_t)magbeam.handle, 0, 16);
+    if (!rp->magbeam.handle) rp->magbeam.handle = (uint64_t)(uintptr_t)hle_alloc(16);
+    if (!rp->magbeam.handle) return 0;
+    memset((void *)(uintptr_t)rp->magbeam.handle, 0, 16);
     Cpu saved = *c;
     c->x[0] = emitter;
     c->x[1] = mb_site.key;
-    c->x[8] = magbeam.handle;  // AArch64 indirect return
+    c->x[8] = rp->magbeam.handle;  // AArch64 indirect return
     guest_call(c, mb_site.emit);
     *c = saved;
-    return elink_live_effect(magbeam.handle);
+    return elink_live_effect(rp->magbeam.handle);
 }
 
 static bool magbeam_shader_ready(void) {
@@ -115,13 +110,13 @@ static void magbeam_frame(Cpu *c, const CoopState *rs, bool fresh) {
     if (!magbeam_on()) return;
     if (!local_in_world()) {
         // Scene teardown retires the ELink effects.
-        if (magbeam.handle) memset((void *)(uintptr_t)magbeam.handle, 0, 16);
-        magbeam.showing = false;
-        magbeam.retry_ns = 0;
+        if (rp->magbeam.handle) memset((void *)(uintptr_t)rp->magbeam.handle, 0, 16);
+        rp->magbeam.showing = false;
+        rp->magbeam.retry_ns = 0;
         return;
     }
-    if (!fresh || !(rs->flags & COOP_FLAG_MAGBEAM) || !avatar.actor || !avatar_alive() ||
-        rs->area != avatar.area || spawn_hold()) {
+    if (!fresh || !(rs->flags & COOP_FLAG_MAGBEAM) || !rp->avatar.actor || !avatar_alive() ||
+        rs->area != rp->avatar.area || spawn_hold()) {
         magbeam_stop(c);
         return;
     }
@@ -131,7 +126,7 @@ static void magbeam_frame(Cpu *c, const CoopState *rs, bool fresh) {
     const CoopGear *slate = &rs->gear[COOP_GEAR_SLATE];
     float m[12];
     if (!(slate->name[0] && slate->bone == COOP_BONE_WEAPON_L && gear_world(c, slate, m)) &&
-        !bone_matrix(c, avatar.actor, "Weapon_L", m)) {
+        !bone_matrix(c, rp->avatar.actor, "Weapon_L", m)) {
         magbeam_stop(c);
         return;
     }
@@ -154,16 +149,16 @@ static void magbeam_frame(Cpu *c, const CoopState *rs, bool fresh) {
         rz, x * ry - y * rx, z, m[11],
     };
 
-    uint64_t fx = magbeam.showing ? elink_live_effect(magbeam.handle) : 0;
+    uint64_t fx = rp->magbeam.showing ? elink_live_effect(rp->magbeam.handle) : 0;
     if (!fx) {
         uint64_t now = plat_now_ns();
-        if (now < magbeam.retry_ns) return;
+        if (now < rp->magbeam.retry_ns) return;
         fx = magbeam_start(c);
         if (!fx) {
-            magbeam.retry_ns = now + 250000000ull;
+            rp->magbeam.retry_ns = now + 250000000ull;
             return;
         }
-        magbeam.showing = true;
+        rp->magbeam.showing = true;
         if (magbeam_log()) LOG("[coop] magbeam: showing (%.2f m)\n", length);
     }
     // MagneConnect uses a world matrix and the effect's X length channel.

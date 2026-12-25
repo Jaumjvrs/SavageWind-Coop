@@ -46,7 +46,6 @@ static void charge_fx(Cpu *c, unsigned lv, const char *as);  // (coop/avatarfx.i
 static bool charge_hold_as(const char *as) {
     return starts(as, "CutChargeWait") || starts(as, "CutChargeMove");
 }
-static unsigned astree_charge_lv;                         // (protocol 47) the partner's last charge level (grass.inc)
 static void fx_fill(uint64_t pa, CoopAsTree *t);          // (protocol 39, coop/avatarfx.inc) effect-set properties
 static void fx_write(uint64_t actor, const CoopAsTree *t);
 static _Thread_local const char *xl_who = "frame";  // (ripple trace: which fx_write call changed a value)
@@ -205,7 +204,6 @@ static bool astree_table_ready(void) {
 }
 static const uint8_t astree_float_kinds[COOP_ASIN_FLOATS] = {0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 23, 24, 25, 26, 28};
 static const uint8_t astree_str_kinds[COOP_ASIN_STRS] = {44, 45, 47, 48, 49, 54, 57, 58, 59, 60, 61};
-#define ASTREE_N (COOP_AS_SLOTS * COOP_AS_LAYERS)
 #ifndef ASTREE_DEFAULT
 #define ASTREE_DEFAULT 1  // on (2026-11-10): the one silent host exit seen in a tree-on run matched a stray test `exit`; 4 more runs clean. SAVAGEWIND_COOP_ASTREE=0 = the classified path
 #endif
@@ -622,24 +620,9 @@ static void astree_publish(Cpu *c, uint64_t pa) {
 }
 
 // -- the receiver
-#define ASTREE_TARGETS (1 + COOP_ARMOR_SLOTS)
-static struct {
-    bool active;                 // the avatar plays the trees now
-    uint16_t as[ASTREE_N];       // what the avatar plays per slot / layer
-    uint8_t seq[ASTREE_N];
-    CoopAsTree rx;               // the inputs it gets (also written again after the NPC's own update, hook below)
-    volatile uint64_t targets[ASTREE_TARGETS];  // the avatar and its armor puppets (read by the hook)
-    volatile int have;
-    volatile unsigned hook_hits;
-    const char *clip_seen[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS];
-    uint8_t clip_check[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS], clip_replayed[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS];
-    const char *clip_back[ASTREE_TARGETS][COOP_AS_SLOTS][COOP_AS_LAYERS];
-    struct { bool active, had; uint8_t seq, kind; uint64_t start_ns; } eat;  // (protocol 81, coop/eat.inc)
-    struct { const char *as; bool seen, done; uint16_t face; uint8_t miss; } idf;  // (idlehair) the idle fidget the avatar plays for the sender
-} astree;
 // (NOCK, coop/avatar.inc gear_frame) the avatar's upper body draws the bow (an arrow in the right hand)
 static bool astree_avatar_nocking(void) {
-    uint16_t u = astree.as[1 * COOP_AS_LAYERS + 1];
+    uint16_t u = rp->astree.as[1 * COOP_AS_LAYERS + 1];
     if (!u || u >= COOP_AS_NAME_COUNT) return false;
     const char *n = coop_as_names[u];
     return starts(n, "BowCharge") || starts(n, "BowReload");
@@ -669,27 +652,27 @@ static const char *idle_fidget_frame(const CoopAsTree *t, bool *start) {
     bool wait = t->as[0] && t->as[0] < COOP_AS_NAME_COUNT && !strcmp(coop_as_names[t->as[0]], "Wait");
     uint16_t f = t->as[3 * COOP_AS_LAYERS];
     const char *fn = f && f < COOP_AS_NAME_COUNT ? coop_as_names[f] : "";
-    bool changed = f != astree.idf.face;
-    astree.idf.face = f;
-    if (astree.idf.as && (changed || !wait)) {
-        if (!astree.idf.done && wait) *start = true;  // (back to the sender's Wait)
-        astree.idf.as = NULL;
+    bool changed = f != rp->astree.idf.face;
+    rp->astree.idf.face = f;
+    if (rp->astree.idf.as && (changed || !wait)) {
+        if (!rp->astree.idf.done && wait) *start = true;  // (back to the sender's Wait)
+        rp->astree.idf.as = NULL;
     }
     if (changed && wait) {
         const char *as = !strcmp(fn, "FaceRandomNemui") ? "CoopIdleSleepy" : !strcmp(fn, "FaceRandomRelaxUpper") ? "CoopIdleRelax"
                        : !strcmp(fn, "FaceRandomKinnikujiman") ? "CoopIdleFlex" : NULL;
         if (as) {
-            astree.idf.as = as, astree.idf.seen = false, astree.idf.done = false, astree.idf.miss = 0, *start = true;
+            rp->astree.idf.as = as, rp->astree.idf.seen = false, rp->astree.idf.done = false, rp->astree.idf.miss = 0, *start = true;
             static unsigned said;
             if (said++ < 60 || coop_look_log()) LOG("[coop] tree: the other player's idle fidget (%s): avatar plays %s\n", fn, as);
         }
     }
-    return astree.idf.as && !astree.idf.done ? astree.idf.as : NULL;
+    return rp->astree.idf.as && !rp->astree.idf.done ? rp->astree.idf.as : NULL;
 }
 
 static void astree_forget_target(uint64_t actor) {
     for (int i = 1; i < ASTREE_TARGETS; i++)
-        if (astree.targets[i] == actor) astree.targets[i] = 0;
+        if (rp->astree.targets[i] == actor) rp->astree.targets[i] = 0;
 }
 
 static void astree_write(uint64_t actor, const CoopAsTree *t) {
@@ -728,15 +711,15 @@ static void astree_npc_hook(Cpu *c) {
     if (multi_foreign()) return;
     horse_npc_inputs(a);
     multi_npc_inputs(a);  // (coop-multi: the extra players' avatars, coop/multi.inc)
-    if (!astree.have || !a) return;
+    if (!rp->astree.have || !a) return;
     for (int i = 0; i < ASTREE_TARGETS; i++)
-        if (astree.targets[i] == a) {
-            bool live = i ? armor_pup[i - 1].actor == a && pup_alive(&armor_pup[i - 1])
-                          : avatar.actor == a && avatar_alive();
+        if (rp->astree.targets[i] == a) {
+            bool live = i ? rp->armor_pup[i - 1].actor == a && pup_alive(&rp->armor_pup[i - 1])
+                          : rp->avatar.actor == a && avatar_alive();
             if (!live) continue;
-            astree_write(a, &astree.rx);
-            if (i == 0) xl_who = "hook", fx_write(a, &astree.rx), xl_who = "frame", snd_write(a, &astree.rx);  // (effect / sound sets: avatarfx/avatarsnd.inc)
-            astree.hook_hits++;
+            astree_write(a, &rp->astree.rx);
+            if (i == 0) xl_who = "hook", fx_write(a, &rp->astree.rx), xl_who = "frame", snd_write(a, &rp->astree.rx);  // (effect / sound sets: avatarfx/avatarsnd.inc)
+            rp->astree.hook_hits++;
             break;
         }
 }
@@ -755,12 +738,6 @@ static void astree_npc_hook(Cpu *c) {
 #define A_NODEPOS_SELECT 0x70014b587cull
 static GuestFn nodepos_orig;
 static struct { int last; uint64_t last_ns; unsigned fixed; } nodepos = {.last = -1};
-static struct NodePosAvatar {
-    int choice;
-    uint64_t at_ns;
-    bool seen;
-    unsigned probe;
-} nodepos_avatar = {.choice = -1};
 static const struct NodePosAvatar nodepos_avatar_initial = {.choice = -1};
 static int nodepos_av_on = -1;  // (set on the game thread before the hook can see a puppet: astree_frame)
 static uint64_t nodepos_model(uint64_t ctx) {
@@ -774,28 +751,28 @@ static void nodepos_hook(Cpu *c) {
     if (multi_foreign()) return;
     int r = (int)(uint32_t)c->x[0];
     uint64_t now = plat_now_ns();
-    uint64_t av = astree.have && nodepos_av_on > 0 && astree.targets[0] == avatar.actor && avatar_alive() ? avatar.actor : 0;
+    uint64_t av = rp->astree.have && nodepos_av_on > 0 && rp->astree.targets[0] == rp->avatar.actor && avatar_alive() ? rp->avatar.actor : 0;
     uint64_t avm = av ? LD64(av + ACTOR_MODEL) : 0, m = av ? nodepos_model(ctx) : 0;
     if (r >= 0) {
         nodepos.last = r, nodepos.last_ns = now;
         if (avm && m == avm) {
-            nodepos_avatar.choice = r, nodepos_avatar.at_ns = now;
-            if (!nodepos_avatar.seen) { nodepos_avatar.seen = true; LOG("[coop] tree: NodePos on the avatar's own model seen (child %d): puppets follow it\n", r); }
-        } else if (av && !nodepos_avatar.seen && nodepos_avatar.probe < 6 && coop_look_log()) {
-            nodepos_avatar.probe++;
+            rp->nodepos_avatar.choice = r, rp->nodepos_avatar.at_ns = now;
+            if (!rp->nodepos_avatar.seen) { rp->nodepos_avatar.seen = true; LOG("[coop] tree: NodePos on the avatar's own model seen (child %d): puppets follow it\n", r); }
+        } else if (av && !rp->nodepos_avatar.seen && rp->nodepos_avatar.probe < 6 && coop_look_log()) {
+            rp->nodepos_avatar.probe++;
             LOG("[coop] tree: NodePos model %llx (avatar model %llx) child %d\n", (unsigned long long)m, (unsigned long long)avm, r);
         }
         return;
     }
     int n = in_guest(sel) ? (int)LD32(sel + 0x18) : 0;
-    if (n <= 0 || !astree.have) return;
+    if (n <= 0 || !rp->astree.have) return;
     int pick;
-    if (nodepos_avatar.seen && av)
-        pick = nodepos_avatar.choice >= 0 && nodepos_avatar.choice < n && now - nodepos_avatar.at_ns < 250000000ull ? nodepos_avatar.choice : 0;
+    if (rp->nodepos_avatar.seen && av)
+        pick = rp->nodepos_avatar.choice >= 0 && rp->nodepos_avatar.choice < n && now - rp->nodepos_avatar.at_ns < 250000000ull ? rp->nodepos_avatar.choice : 0;
     else
         pick = nodepos.last >= 0 && nodepos.last < n && now - nodepos.last_ns < 50000000ull ? nodepos.last : 0;
     c->x[0] = (uint64_t)(uint32_t)pick;
-    if (nodepos.fixed++ < 20 && coop_look_log()) LOG("[coop] tree: NodePos found no bone, child %d taken%s\n", pick, nodepos_avatar.seen ? " (the avatar's)" : "");
+    if (nodepos.fixed++ < 20 && coop_look_log()) LOG("[coop] tree: NodePos found no bone, child %d taken%s\n", pick, rp->nodepos_avatar.seen ? " (the avatar's)" : "");
 }
 
 static void astree_hooks_init(void) {
@@ -849,9 +826,9 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
     }
     const char *plain = name ? avatar_as_alias(name) : NULL;
     if (name) name = avatar_as_layer_alias(name, s);
-    if (name && astree_noshield && strcmp(name, plain) && astree.targets[0]) {  // (NOSHIELD: does this overlay have it?)
-        play_anim_l(c, astree.targets[0], name, s, l);
-        if (strcmp(as_layer_name(as_layer_rec(astree.targets[0], s, l)), name)) astree_noshield = false, name = plain;
+    if (name && astree_noshield && strcmp(name, plain) && rp->astree.targets[0]) {  // (NOSHIELD: does this overlay have it?)
+        play_anim_l(c, rp->astree.targets[0], name, s, l);
+        if (strcmp(as_layer_name(as_layer_rec(rp->astree.targets[0], s, l)), name)) astree_noshield = false, name = plain;
         static unsigned said;
         if (said++ < 10) LOG("[coop] tree: %s: the partner has no shield: %s (NOSHIELD)\n", plain, astree_noshield ? "the left arm stays down" : "not in this overlay");
     }
@@ -864,16 +841,16 @@ static void astree_play_all(Cpu *c, const char *name, int s, int l) {
                                     starts(name, "ItemEquipLeft") || starts(name, "GuardEquip"));
     if (snap && s < 3) astree_snapped = true;  // (SNAPHIDE, gear_frame)
     for (int k = 0; k < ASTREE_TARGETS; k++)
-        if (astree.targets[k]) {
+        if (rp->astree.targets[k]) {
             if (name) {
-                play_anim_lm(c, astree.targets[k], name, s, l, !snap);
+                play_anim_lm(c, rp->astree.targets[k], name, s, l, !snap);
                 if (k && sw_text(TARGETDIAG)) {  // (dev: does every puppet (hair...) take the AS?)
-                    const char *got = as_layer_name(as_layer_rec(astree.targets[k], s, l));
+                    const char *got = as_layer_name(as_layer_rec(rp->astree.targets[k], s, l));
                     static unsigned said;
                     if (strcmp(got, name) && said++ < 60)
                         LOG("[coop] tree: target %d did not take %s in %d.%d (plays '%s')\n", k, name, s, l, got);
                 }
-            } else stop_anim_l(c, astree.targets[k], s, l);
+            } else stop_anim_l(c, rp->astree.targets[k], s, l);
         }
 }
 
@@ -927,34 +904,33 @@ static const char *astree_family_idle(const char *n) {
 // most twice per received AS; after that it gets the calm loop of its family until the sender changes state.
 // (A grace of 3 frames first: an ordinary one-shot can end a frame or two before the sender's next state arrives.)
 #define ASTREE_END_GRACE 3
-static struct { uint16_t as; uint8_t seq, replays, ended_frames; bool idle; } astree_end;
 static void astree_ended_guard(Cpu *c) {
     static int on = -1;
     if (on < 0) on = sw_on(ENDGUARD);
-    uint64_t a = astree.targets[0];
+    uint64_t a = rp->astree.targets[0];
     int l0 = 0, u0 = 1 * COOP_AS_LAYERS;
-    if (!on || !a || !astree.as[l0]) return;
-    if (astree_end.as != astree.as[l0] || astree_end.seq != astree.seq[l0])
-        astree_end.as = astree.as[l0], astree_end.seq = astree.seq[l0], astree_end.replays = 0, astree_end.idle = false,
-        astree_end.ended_frames = 0;
-    if (astree_end.idle) return;
+    if (!on || !a || !rp->astree.as[l0]) return;
+    if (rp->astree_end.as != rp->astree.as[l0] || rp->astree_end.seq != rp->astree.seq[l0])
+        rp->astree_end.as = rp->astree.as[l0], rp->astree_end.seq = rp->astree.seq[l0], rp->astree_end.replays = 0, rp->astree_end.idle = false,
+        rp->astree_end.ended_frames = 0;
+    if (rp->astree_end.idle) return;
     uint64_t r0 = as_layer_rec(a, 0, 0), r1 = as_layer_rec(a, 1, 0);
-    bool ended0 = r0 && !LD64(r0 + 0x18), ended1 = astree.as[u0] && r1 && !LD64(r1 + 0x18);
-    if (!ended0 && !ended1) { astree_end.ended_frames = 0; return; }
-    if (++astree_end.ended_frames < ASTREE_END_GRACE) return;
-    astree_end.ended_frames = 0;
-    const char *n = coop_as_names[astree.as[l0]];
+    bool ended0 = r0 && !LD64(r0 + 0x18), ended1 = rp->astree.as[u0] && r1 && !LD64(r1 + 0x18);
+    if (!ended0 && !ended1) { rp->astree_end.ended_frames = 0; return; }
+    if (++rp->astree_end.ended_frames < ASTREE_END_GRACE) return;
+    rp->astree_end.ended_frames = 0;
+    const char *n = coop_as_names[rp->astree.as[l0]];
     static unsigned said;
-    if (astree_end.replays < 2 && !starts(n, "WaterDive")) {
-        astree_end.replays++;
-        if (said++ < 60) LOG("[coop] tree: %s ended on the avatar while still sent: played again (%u)\n", n, astree_end.replays);
+    if (rp->astree_end.replays < 2 && !starts(n, "WaterDive")) {
+        rp->astree_end.replays++;
+        if (said++ < 60) LOG("[coop] tree: %s ended on the avatar while still sent: played again (%u)\n", n, rp->astree_end.replays);
         astree_play_all(c, n, 0, 0);
-        if (astree.as[u0]) astree_play_all(c, coop_as_names[astree.as[u0]], 1, 0);
+        if (rp->astree.as[u0]) astree_play_all(c, coop_as_names[rp->astree.as[u0]], 1, 0);
         return;
     }
     const char *idle = astree_family_idle(n);
     if (said++ < 60) LOG("[coop] tree: %s ended again: the avatar holds %s until the next state\n", n, idle);
-    astree_end.idle = true;
+    rp->astree_end.idle = true;
     astree_play_all(c, idle, 0, 0);
     astree_play_all(c, idle, 1, 0);
 }
@@ -1005,7 +981,7 @@ static void astree_phase_lock(Cpu *c) {
         if (gate && LD32(A_AS_LAYER_SYNC_OK) != 0xa9be7bfdu) { gate = 0; LOG("[coop] tree: layer sync check differs: phase gate off\n"); }
         LOG("[coop] tree: 1.1 takes 0.0's phase only when the game's check allows (phase gate) %s\n", gate ? "on" : "off");
     }
-    uint64_t a = astree.targets[0];
+    uint64_t a = rp->astree.targets[0];
     if (!on || !a) return;
     const char *n00 = as_layer_name(as_layer_rec(a, 0, 0)), *n10 = as_layer_name(as_layer_rec(a, 1, 0));
     uint64_t r11 = as_layer_rec(a, 1, 1);
@@ -1042,33 +1018,33 @@ static void astree_phase_lock(Cpu *c) {
     if (clipmatch < 0) clipmatch = sw_on(CLIPMATCH);
     static unsigned clip_said;
     for (int k = 1; k < ASTREE_TARGETS; k++) {
-        uint64_t p = astree.targets[k];
+        uint64_t p = rp->astree.targets[k];
         if (!p) {
-            memset(astree.clip_back[k], 0, sizeof astree.clip_back[k]);
+            memset(rp->astree.clip_back[k], 0, sizeof rp->astree.clip_back[k]);
             continue;
         }
         for (int s = 0; s < COOP_AS_SLOTS; s++)
             for (int l = 0; l < COOP_AS_LAYERS; l++) {
                 const char *na = as_layer_name(as_layer_rec(a, s, l));
-                if (astree.clip_back[k][s][l]) {  // (the frame after CoopWait: the AS again, if the avatar still plays it)
-                    const char *b = astree.clip_back[k][s][l];
-                    astree.clip_back[k][s][l] = NULL;
+                if (rp->astree.clip_back[k][s][l]) {  // (the frame after CoopWait: the AS again, if the avatar still plays it)
+                    const char *b = rp->astree.clip_back[k][s][l];
+                    rp->astree.clip_back[k][s][l] = NULL;
                     if (b == na && strcmp(as_layer_name(as_layer_rec(p, s, l)), na)) {
                         play_anim_l(c, p, na, s, l);
-                        astree.clip_check[k][s][l] = 3;
+                        rp->astree.clip_check[k][s][l] = 3;
                         continue;
                     }
                 }
                 if (!na[0] || !puppet_as_same(as_layer_name(as_layer_rec(p, s, l)), na)) continue;
-                if (clipmatch && astree.clip_seen[k][s][l] != na)
-                    astree.clip_seen[k][s][l] = na, astree.clip_check[k][s][l] = 4, astree.clip_replayed[k][s][l] = 0;
-                if (clipmatch && astree.clip_check[k][s][l] && s <= 1) {
-                    astree.clip_check[k][s][l]--;
+                if (clipmatch && rp->astree.clip_seen[k][s][l] != na)
+                    rp->astree.clip_seen[k][s][l] = na, rp->astree.clip_check[k][s][l] = 4, rp->astree.clip_replayed[k][s][l] = 0;
+                if (clipmatch && rp->astree.clip_check[k][s][l] && s <= 1) {
+                    rp->astree.clip_check[k][s][l]--;
                     uint64_t ta = as_layer_time(c, as_layer_rec(a, s, l)), tp = as_layer_time(c, as_layer_rec(p, s, l));
                     float fa[6], fp[6];
                     if (ta && tp) {
                         memcpy(fa, (void *)(uintptr_t)ta, sizeof fa), memcpy(fp, (void *)(uintptr_t)tp, sizeof fp);
-                        if ((fabsf(fa[5] - fp[5]) > 0.5f || fabsf(fa[3] - fp[3]) > 0.01f) && !astree.clip_replayed[k][s][l]) {
+                        if ((fabsf(fa[5] - fp[5]) > 0.5f || fabsf(fa[3] - fp[3]) > 0.01f) && !rp->astree.clip_replayed[k][s][l]) {
                             // The avatar's body took the transition (shorter clip) and the puppet's "Wait" (overlay
                             // copy) never does: the puppet plays the copy that always does (SAVAGEWIND_COOP_ARMWAITT=0
                             // off; with an old overlay without it the CoopWait replay below).
@@ -1080,7 +1056,7 @@ static void astree_phase_lock(Cpu *c) {
                                     if (clip_said++ < 60 || coop_look_log())
                                         LOG("[coop] tree: clip match: puppet %d layer %d.%d Wait plays a %.0f-frame clip, the avatar the %.0f-frame transition: CoopArmWaitT\n",
                                             k, s, l, fp[5], fa[5]);
-                                    astree.clip_replayed[k][s][l] = 1, astree.clip_check[k][s][l] = 0;
+                                    rp->astree.clip_replayed[k][s][l] = 1, rp->astree.clip_check[k][s][l] = 0;
                                     as_sync_layer(c, p, a, s, s, l, l);
                                     continue;
                                 }
@@ -1088,9 +1064,9 @@ static void astree_phase_lock(Cpu *c) {
                             if (clip_said++ < 60 || coop_look_log())
                                 LOG("[coop] tree: clip match: puppet %d layer %d.%d %s plays a %.0f-frame clip (rate %.2f), the avatar %.0f (%.2f): played again after CoopWait\n",
                                     k, s, l, na, fp[5], fp[3], fa[5], fa[3]);
-                            astree.clip_replayed[k][s][l] = 1, astree.clip_check[k][s][l] = 0;
+                            rp->astree.clip_replayed[k][s][l] = 1, rp->astree.clip_check[k][s][l] = 0;
                             play_anim_l(c, p, "CoopWait", s, l);
-                            astree.clip_back[k][s][l] = na;
+                            rp->astree.clip_back[k][s][l] = na;
                             continue;
                         }
                     }
@@ -1136,7 +1112,7 @@ static void astree_map(CoopAsTree *t) {
         else if (slip && slipland && from == slip) to = slipland;
         if (!to) continue;
         // (the receiver's restart counter stays as it is: a dash restarted, or SwimMove -> SwimDash, does not restart the stroke)
-        t->as[i] = to, t->seq[i] = astree.as[i] == to ? astree.seq[i] : 0;
+        t->as[i] = to, t->seq[i] = rp->astree.as[i] == to ? rp->astree.seq[i] : 0;
         if (said++ < 40 && s == 0) LOG("[coop] tree: avatar plays %s for %s\n", coop_as_names[to], coop_as_names[from]);
     }
 }
@@ -1159,8 +1135,8 @@ static void astree_upper_weight(void) {
     if (!on) return;
     static unsigned said;
     for (int k = 0; k < ASTREE_TARGETS; k++) {
-        uint64_t a = astree.targets[k];
-        if (a != avl.uw_was[k]) avl.uw_zeroed[k] = false, avl.uw_was[k] = a;  // (a new puppet: nothing of ours to undo)
+        uint64_t a = rp->astree.targets[k];
+        if (a != rp->avl.uw_was[k]) rp->avl.uw_zeroed[k] = false, rp->avl.uw_was[k] = a;  // (a new puppet: nothing of ours to undo)
         if (!a) continue;
         uint64_t r0 = as_layer_rec(a, 1, 0), r1 = as_layer_rec(a, 1, 1);
         if (!r0 || !r1) continue;
@@ -1174,7 +1150,7 @@ static void astree_upper_weight(void) {
         // Unarmed idle / walk unchanged. SAVAGEWIND_COOP_HOLDUPPER=0: off.
         static int hold_up = -1;
         if (hold_up < 0) hold_up = sw_on(HOLDUPPER);
-        bool hold_loop = hold_up && upper_hold_in_hand && n1[0] && astree_upper_loop(n1) &&
+        bool hold_loop = hold_up && rp->upper_hold_in_hand && n1[0] && astree_upper_loop(n1) &&
                          (starts(n1, "Wait") || starts(n1, "Move")) && !astree_attn_upper(n1);
         bool action = n1[0] && (!astree_upper_loop(n1) || hold_loop || (astree_guardsync_on() && astree_attn_upper(n1))) &&
                       as_layer_name(r0)[0];
@@ -1183,13 +1159,13 @@ static void astree_upper_weight(void) {
         if (action && w != 0.0f) {
             float z = 0.0f;
             memcpy((void *)(uintptr_t)(r0 + AS_REC_WEIGHT), &z, 4);
-            if (!avl.uw_zeroed[k] && (said++ < 100 || coop_look_log()))
+            if (!rp->avl.uw_zeroed[k] && (said++ < 100 || coop_look_log()))
                 LOG("[coop] tree: %llx shows 1.1 %s (1.0 weight %.2f -> 0)\n", (unsigned long long)a, n1, w);
-            avl.uw_zeroed[k] = true;
-        } else if (!action && avl.uw_zeroed[k]) {
+            rp->avl.uw_zeroed[k] = true;
+        } else if (!action && rp->avl.uw_zeroed[k]) {
             float one = 1.0f;
             if (w == 0.0f) memcpy((void *)(uintptr_t)(r0 + AS_REC_WEIGHT), &one, 4);
-            avl.uw_zeroed[k] = false;
+            rp->avl.uw_zeroed[k] = false;
             if (said++ < 100 || coop_look_log()) LOG("[coop] tree: %llx 1.1 action over (1.0 weight back to 1)\n", (unsigned long long)a);
         }
     }
@@ -1211,17 +1187,17 @@ static void astree_horse_aim(Cpu *c, const CoopAsTree *t) {
     unsigned v = t ? t->horse_aim[0] | (unsigned)t->horse_aim[1] << 8 : 0;
     static unsigned said;
     for (int k = 0; k < ASTREE_TARGETS; k++) {
-        uint64_t a = astree.targets[k];
-        if (a != avl.ha_was[k]) avl.ha_set[k] = false, avl.ha_was[k] = a;
+        uint64_t a = rp->astree.targets[k];
+        if (a != rp->avl.ha_was[k]) rp->avl.ha_set[k] = false, rp->avl.ha_was[k] = a;
         if (!a) continue;
         uint64_t r0 = as_layer_rec(a, 0, 0), r1 = as_layer_rec(a, 0, 1);
         if (!r0 || !r1) continue;
         bool aim = on && v && starts(as_layer_name(r1), "AimHorseLower");
         float zero = 0.0f, one = 1.0f;
         if (aim) {
-            if (!avl.ha_set[k]) {
-                memcpy(&avl.ha_w01_was[k], (void *)(uintptr_t)(r1 + AS_REC_WEIGHT), 4);
-                avl.ha_set[k] = true;
+            if (!rp->avl.ha_set[k]) {
+                memcpy(&rp->avl.ha_w01_was[k], (void *)(uintptr_t)(r1 + AS_REC_WEIGHT), 4);
+                rp->avl.ha_set[k] = true;
                 if (said++ < 40 || coop_look_log())
                     LOG("[coop] tree: %llx horseback aim %s frame %.1f (0.0 weight -> 0, 0.1 -> 1)\n", (unsigned long long)a,
                         as_layer_name(r1), (v - 1) / 64.0f);
@@ -1229,10 +1205,10 @@ static void astree_horse_aim(Cpu *c, const CoopAsTree *t) {
             memcpy((void *)(uintptr_t)(r0 + AS_REC_WEIGHT), &zero, 4);
             memcpy((void *)(uintptr_t)(r1 + AS_REC_WEIGHT), &one, 4);
             as_set_frame(c, a, 0, 1, (v - 1) / 64.0f);
-        } else if (avl.ha_set[k]) {
+        } else if (rp->avl.ha_set[k]) {
             memcpy((void *)(uintptr_t)(r0 + AS_REC_WEIGHT), &one, 4);
-            memcpy((void *)(uintptr_t)(r1 + AS_REC_WEIGHT), &avl.ha_w01_was[k], 4);
-            avl.ha_set[k] = false;
+            memcpy((void *)(uintptr_t)(r1 + AS_REC_WEIGHT), &rp->avl.ha_w01_was[k], 4);
+            rp->avl.ha_set[k] = false;
             if (said++ < 40 || coop_look_log()) LOG("[coop] tree: %llx horseback aim over (weights back)\n", (unsigned long long)a);
         }
     }
@@ -1256,24 +1232,24 @@ static bool astree_frame(Cpu *c, bool resync) {
     // or none): not in the name table, so the body slot came as 0 and every body layer was stopped = bind pose.
     // Then use the classified state instead (CoopWait / CoopTalk / CoopDemoTurn...).
     if (use && !t.as[0]) use = false;
-    astree.targets[0] = avatar.actor;
-    if (avatar_alive()) pose_trace(c, avatar.actor, "fig");
+    rp->astree.targets[0] = rp->avatar.actor;
+    if (avatar_alive()) pose_trace(c, rp->avatar.actor, "fig");
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++)
-        astree.targets[1 + i] = armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i]) ? armor_pup[i].actor : 0;
+        rp->astree.targets[1 + i] = rp->armor_pup[i].actor && rp->armor_pup[i].frames >= 6 && pup_alive(&rp->armor_pup[i]) ? rp->armor_pup[i].actor : 0;
     if (!use) {
-        avl.cf_armed = false, avl.cf_last = 0;
-        astree.eat.active = false;
-        astree.idf.as = NULL;  // (idlehair)
-        if (astree.active) {  // back to the classified path: stop the layers it never plays (it replays the rest)
-            astree.have = 0;
+        rp->avl.cf_armed = false, rp->avl.cf_last = 0;
+        rp->astree.eat.active = false;
+        rp->astree.idf.as = NULL;  // (idlehair)
+        if (rp->astree.active) {  // back to the classified path: stop the layers it never plays (it replays the rest)
+            rp->astree.have = 0;
             for (int i = 0; i < ASTREE_N; i++) {
                 int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
-                if (astree.as[i] && (l || s == 2 || s == 4)) astree_play_all(c, NULL, s, l);
+                if (rp->astree.as[i] && (l || s == 2 || s == 4)) astree_play_all(c, NULL, s, l);
             }
-            memset(astree.as, 0, sizeof astree.as);
-            memset(astree.clip_seen, 0, sizeof astree.clip_seen);
-            memset(astree.clip_back, 0, sizeof astree.clip_back);
-            astree.active = false;
+            memset(rp->astree.as, 0, sizeof rp->astree.as);
+            memset(rp->astree.clip_seen, 0, sizeof rp->astree.clip_seen);
+            memset(rp->astree.clip_back, 0, sizeof rp->astree.clip_back);
+            rp->astree.active = false;
             LOG("[coop] tree mode: avatar back on the classified states\n");
         }
         astree_upper_weight();  // (puts back a weight it changed)
@@ -1296,7 +1272,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int et = -1;
         if (et < 0) et = sw_num(EQUIPTRACE, 0) > 0;
         static unsigned esaid;
-        uint64_t av = astree.targets[0];
+        uint64_t av = rp->astree.targets[0];
         const int li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
         bool any = false;
         for (int j = 0; j < 4 && et; j++) {
@@ -1423,11 +1399,11 @@ static bool astree_frame(Cpu *c, bool resync) {
             so_up_free = false;
         if (stanceoff && t.as[arm] && (t.as[arm] == on_idx || t.as[arm] == off_idx) && t.as[0] != t.as[arm] && so_up_free &&
             !(so_done_as == t.as[arm] && so_done_seq == t.seq[arm])) {
-            uint64_t av = astree.targets[0];
+            uint64_t av = rp->astree.targets[0];
             uint64_t r11 = av ? as_layer_rec(av, 1, 1) : 0, tm = 0;
             bool ended = false;
-            if (r11 && !strcmp(as_layer_name(r11), coop_as_names[t.as[arm]]) && astree.as[up] == t.as[arm] &&
-                astree.seq[up] == t.seq[arm] && (tm = as_layer_time(c, r11))) {
+            if (r11 && !strcmp(as_layer_name(r11), coop_as_names[t.as[arm]]) && rp->astree.as[up] == t.as[arm] &&
+                rp->astree.seq[up] == t.seq[arm] && (tm = as_layer_time(c, r11))) {
                 float fr = LDF32(tm + 4), end = LDF32(tm + 20);
                 ended = end > 1 && fr >= end - 0.6f;
             }
@@ -1479,8 +1455,8 @@ static bool astree_frame(Cpu *c, bool resync) {
         nodepos_av_on = sw_on(NODEPOS_AVATAR);
         LOG("[coop] tree: NodePos puppets follow the avatar's choice: %s\n", nodepos_av_on ? "on" : "off");
     }
-    if (astree.active && eat_frame(c, &t, &resync)) return true;  // (coop/eat.inc: the other player eats in the menu)
-    bool enter = !astree.active;
+    if (rp->astree.active && eat_frame(c, &t, &resync)) return true;  // (coop/eat.inc: the other player eats in the menu)
+    bool enter = !rp->astree.active;
     // (OFFHOLD, 2026-12-14, user: the sheathe from the fighting stance "looks way off") WaitAttention picks its clip by
     // the Weapon input (kind 44) and re-judges every frame: a sword gives Nml_LockonBattle_Wait (36 frames), none gives
     // Nml_Lockon_Wait (48). Mid-sheathe (WeaponEquipOff in 2.0, frame ~4.5) the sender's Weapon becomes "": the
@@ -1504,13 +1480,13 @@ static bool astree_frame(Cpu *c, bool resync) {
         }
     }
     stop_anim_hard = false;
-    astree.rx = t;
-    astree.have = 1;
+    rp->astree.rx = t;
+    rp->astree.have = 1;
     for (int k = 0; k < ASTREE_TARGETS; k++)
-        if (astree.targets[k]) astree_write(astree.targets[k], &t);
+        if (rp->astree.targets[k]) astree_write(rp->astree.targets[k], &t);
     bool changed = false;
     bool start[ASTREE_N];
-    for (int i = 0; i < ASTREE_N; i++) start[i] = enter || resync || t.as[i] != astree.as[i] || t.seq[i] != astree.seq[i];
+    for (int i = 0; i < ASTREE_N; i++) start[i] = enter || resync || t.as[i] != rp->astree.as[i] || t.seq[i] != rp->astree.seq[i];
     // (EQUIPVARIANT, 2026-12-09, GitHub #95 bug 1 "the bow draw looks like a sword draw"; probe_bow95 EQUIPTRACE: the
     // packet that starts WeaponEquipOn / WeaponEquipOff carries the sender's Weapon input (kind 44) still empty, the
     // next one "WeaponBow". The AS picks its variant (WeaponBow / WeaponSpear / WeaponLargeSword / default = sword) once,
@@ -1615,10 +1591,10 @@ static bool astree_frame(Cpu *c, bool resync) {
     bool eqc_is = eqc_on && eqc_raw && eqc_raw < COOP_AS_NAME_COUNT && starts(coop_as_names[eqc_raw], "WeaponEquip");
     const int eqc_li[4] = {0, 1 * COOP_AS_LAYERS, 1 * COOP_AS_LAYERS + 1, 2 * COOP_AS_LAYERS};
     float eqc_frame = 0;
-    if (eqc_is && eqc_raw == eqc_as && eqc_rawseq == eqc_seq && !enter && !resync && astree.targets[0]) {
+    if (eqc_is && eqc_raw == eqc_as && eqc_rawseq == eqc_seq && !enter && !resync && rp->astree.targets[0]) {
         const char *en = avatar_as_alias(coop_as_names[eqc_raw]);
         for (int j = 0; j < 4; j++) {
-            uint64_t rec = as_layer_rec(astree.targets[0], eqc_li[j] / COOP_AS_LAYERS, eqc_li[j] % COOP_AS_LAYERS);
+            uint64_t rec = as_layer_rec(rp->astree.targets[0], eqc_li[j] / COOP_AS_LAYERS, eqc_li[j] % COOP_AS_LAYERS);
             if (strcmp(as_layer_name(rec), en) && !starts(as_layer_name(rec), "CoopEquipO")) continue;
             uint64_t tm = as_layer_time(c, rec);
             float fr = tm ? LDF32(tm + 4) : 0;
@@ -1648,7 +1624,7 @@ static bool astree_frame(Cpu *c, bool resync) {
     for (int i = 0; i < ASTREE_N; i++) {
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
         if (s == 3 && retface_on) {
-            if (start[i] && !enter && !resync && t.as[i] && face_default && astree.as[i] == face_default &&
+            if (start[i] && !enter && !resync && t.as[i] && face_default && rp->astree.as[i] == face_default &&
                 t.as[i] != face_default && t.as[i] == fprev_as[l] && t.seq[i] == fprev_seq[l] && fskip_as[l] != t.as[i]) {
                 fskip_as[l] = t.as[i], fskip_seq[l] = t.seq[i];
                 static unsigned rsaid;
@@ -1658,19 +1634,19 @@ static bool astree_frame(Cpu *c, bool resync) {
             }
             if (fskip_as[l] && (t.as[i] != fskip_as[l] || t.seq[i] != fskip_seq[l] || enter || resync)) fskip_as[l] = 0;
             if (fskip_as[l]) continue;  // (astree.as keeps FaceDefault: what the avatar shows)
-            if (start[i] && t.as[i] != astree.as[i]) fprev_as[l] = astree.as[i], fprev_seq[l] = astree.seq[i];
+            if (start[i] && t.as[i] != rp->astree.as[i]) fprev_as[l] = rp->astree.as[i], fprev_seq[l] = rp->astree.seq[i];
         }
         if (!start[i]) continue;
-        bool fid_layer = fid && !astree.idf.done && (i == 0 || i == 1 * COOP_AS_LAYERS);
+        bool fid_layer = fid && !rp->astree.idf.done && (i == 0 || i == 1 * COOP_AS_LAYERS);
         if (t.as[i]) astree_play_all(c, fid_layer ? fid : coop_as_names[t.as[i]], s, l);
-        else if (astree.as[i] || enter) astree_play_all(c, NULL, s, l);
-        if (t.as[i] != astree.as[i]) changed = true;
-        else if (t.as[i] && t.seq[i] != astree.seq[i] && !enter && !resync) {
+        else if (rp->astree.as[i] || enter) astree_play_all(c, NULL, s, l);
+        if (t.as[i] != rp->astree.as[i]) changed = true;
+        else if (t.as[i] && t.seq[i] != rp->astree.seq[i] && !enter && !resync) {
             static unsigned said;
             if (said++ < 200) LOG("[coop] tree avatar: %d.%d %s started again (the other player restarted it, seq %u)\n", s, l,
                                   coop_as_names[t.as[i]], t.seq[i]);
         }
-        astree.as[i] = t.as[i], astree.seq[i] = t.seq[i];
+        rp->astree.as[i] = t.as[i], rp->astree.seq[i] = t.seq[i];
     }
     astree_face_quiet = false;
     if (eqc_frame > 1) {
@@ -1680,7 +1656,7 @@ static bool astree_frame(Cpu *c, bool resync) {
             int i = eqc_li[j];
             if (!start[i] || t.as[i] != eqc_raw) continue;
             for (int k = 0; k < ASTREE_TARGETS; k++) {
-                uint64_t rec = astree.targets[k] ? as_layer_rec(astree.targets[k], i / COOP_AS_LAYERS, i % COOP_AS_LAYERS) : 0;
+                uint64_t rec = rp->astree.targets[k] ? as_layer_rec(rp->astree.targets[k], i / COOP_AS_LAYERS, i % COOP_AS_LAYERS) : 0;
                 if (!rec || (strcmp(as_layer_name(rec), en) && !starts(as_layer_name(rec), "CoopEquipO"))) continue;
                 uint64_t tm = as_layer_time(c, rec);
                 if (!tm) continue;
@@ -1699,13 +1675,13 @@ static bool astree_frame(Cpu *c, bool resync) {
         static int tt = -1;
         if (tt < 0) tt = sw_num(THROWTRACE, 0) > 0;
         static unsigned tsaid;
-        if (tt && astree.targets[0] && t.as[0] && starts(coop_as_names[t.as[0]], "WeaponThrow") && tsaid++ < 400) {
+        if (tt && rp->astree.targets[0] && t.as[0] && starts(coop_as_names[t.as[0]], "WeaponThrow") && tsaid++ < 400) {
             char s[400];
             int k = snprintf(s, sizeof s, "[coop] throwtrace: want 0.0=%s 1.0=%s 1.1=%s |", coop_as_names[t.as[0]],
                              coop_as_names[t.as[1 * COOP_AS_LAYERS]], coop_as_names[t.as[1 * COOP_AS_LAYERS + 1]]);
             const int sl[3][2] = {{0, 0}, {1, 0}, {1, 1}};
             for (int j = 0; j < 3 && k < (int)sizeof s - 60; j++) {
-                uint64_t rec = as_layer_rec(astree.targets[0], sl[j][0], sl[j][1]);
+                uint64_t rec = as_layer_rec(rp->astree.targets[0], sl[j][0], sl[j][1]);
                 uint64_t tm = as_layer_time(c, rec);
                 k += snprintf(s + k, sizeof s - k, " %d.%d=%s f %.1f/%.1f w %.2f", sl[j][0], sl[j][1], as_layer_name(rec),
                               tm ? LDF32(tm + 4) : -1.0f, tm ? LDF32(tm + 0x14) : -1.0f, rec ? LDF32(rec + 0x10) : -1.0f);
@@ -1717,36 +1693,36 @@ static bool astree_frame(Cpu *c, bool resync) {
     // event ended up in the avatar's slot 1, the upper body; on the player it goes to the face slot). A layer that
     // plays some other AS than ours gets ours again (an ended one, "", is left alone: one-shots end by themselves).
     // (idlehair) A fidget that ended on the avatar (or was replaced) is over: Wait again in the body layers.
-    if (fid && !astree.idf.done && astree.targets[0]) {
-        const char *n = as_layer_name(as_layer_rec(astree.targets[0], 0, 0));
-        if (!strcmp(n, fid)) astree.idf.seen = true;
-        else if (astree.idf.seen || ++astree.idf.miss > 10) {  // (never started: an overlay without it)
-            astree.idf.miss = 0;
-            astree.idf.done = true;
+    if (fid && !rp->astree.idf.done && rp->astree.targets[0]) {
+        const char *n = as_layer_name(as_layer_rec(rp->astree.targets[0], 0, 0));
+        if (!strcmp(n, fid)) rp->astree.idf.seen = true;
+        else if (rp->astree.idf.seen || ++rp->astree.idf.miss > 10) {  // (never started: an overlay without it)
+            rp->astree.idf.miss = 0;
+            rp->astree.idf.done = true;
             astree_play_all(c, coop_as_names[t.as[0]], 0, 0);
             if (t.as[1 * COOP_AS_LAYERS]) astree_play_all(c, coop_as_names[t.as[1 * COOP_AS_LAYERS]], 1, 0);
             if (coop_look_log()) LOG("[coop] tree: idle fidget %s over on the avatar: Wait again\n", fid);
         }
     }
     for (int i = 0; i < ASTREE_N; i++) {
-        if (!astree.as[i]) continue;
+        if (!rp->astree.as[i]) continue;
         int s = i / COOP_AS_LAYERS, l = i % COOP_AS_LAYERS;
-        if (!l && s <= 1 && astree_end.idle && astree_end.as == astree.as[0] && astree_end.seq == astree.seq[0])
+        if (!l && s <= 1 && rp->astree_end.idle && rp->astree_end.as == rp->astree.as[0] && rp->astree_end.seq == rp->astree.seq[0])
             continue;  // (the body holds its family's calm loop: astree_ended_guard)
-        const char *want = fid && !astree.idf.done && !l && s <= 1 ? fid : avatar_as_layer_alias(coop_as_names[astree.as[i]], s);
+        const char *want = fid && !rp->astree.idf.done && !l && s <= 1 ? fid : avatar_as_layer_alias(coop_as_names[rp->astree.as[i]], s);
         for (int k = 0; k < ASTREE_TARGETS; k++) {
-            if (!astree.targets[k]) continue;
-            const char *now = as_layer_name(as_layer_rec(astree.targets[k], s, l));
+            if (!rp->astree.targets[k]) continue;
+            const char *now = as_layer_name(as_layer_rec(rp->astree.targets[k], s, l));
             if (!now[0] || puppet_as_same(now, want)) continue;
             static unsigned said;
             if (said++ < 40) LOG("[coop] tree: %d.%d of %llx plays %s, not %s: replayed\n", s, l,
-                                 (unsigned long long)astree.targets[k], now, want);
-            play_anim_l(c, astree.targets[k], want, s, l);
+                                 (unsigned long long)rp->astree.targets[k], now, want);
+            play_anim_l(c, rp->astree.targets[k], want, s, l);
         }
     }
     astree_ended_guard(c);
     astree_horse_aim(c, &t);
-    astree_charge_lv = t.charge_lv;
+    rp->astree_charge_lv = t.charge_lv;
     charge_fx(c, t.charge_lv, coop_as_names[t.as[0]]);
     astree_phase_lock(c);
     astree_upper_weight();
@@ -1756,7 +1732,7 @@ static bool astree_frame(Cpu *c, bool resync) {
         astree_names(&t, names, sizeof names);
         if (coop_log_detail()) LOG("[coop] tree avatar:%s\n", names);
     }
-    astree.active = true;
+    rp->astree.active = true;
     return true;
 }
 
@@ -1818,9 +1794,9 @@ static void asdev_frame(Cpu *c, uint64_t avatar_actor) {
         if (in_guest(pa)) asrec_one(c, pa, 0, 0, "player"), asrec_one(c, pa, 1, 0, "player"), asrec_one(c, pa, 1, 1, "player");
         if (avatar_actor) asrec_one(c, avatar_actor, 0, 0, "avatar"), asrec_one(c, avatar_actor, 1, 0, "avatar"), asrec_one(c, avatar_actor, 1, 1, "avatar");
         for (int i = 0; avatar_actor && i < COOP_ARMOR_SLOTS; i++)
-            if (armor_pup[i].actor && pup_alive(&armor_pup[i])) {
+            if (rp->armor_pup[i].actor && pup_alive(&rp->armor_pup[i])) {
                 const char *w = i == 0 ? "armor0" : i == 1 ? "armor1" : "armor2";
-                asrec_one(c, armor_pup[i].actor, 1, 0, w), asrec_one(c, armor_pup[i].actor, 1, 1, w);
+                asrec_one(c, rp->armor_pup[i].actor, 1, 0, w), asrec_one(c, rp->armor_pup[i].actor, 1, 1, w);
             }
     }
     if (asdev.trace > 0) {
@@ -1829,13 +1805,13 @@ static void asdev_frame(Cpu *c, uint64_t avatar_actor) {
         if (in_guest(pa)) astrace_one(c, pa, "player");
         if (avatar_actor) astrace_one(c, avatar_actor, "avatar");
         for (int i = 0; avatar_actor && i < COOP_ARMOR_SLOTS; i++)
-            if (armor_pup[i].actor && pup_alive(&armor_pup[i])) astrace_one(c, armor_pup[i].actor, i == 0 ? "armor0" : i == 1 ? "armor1" : "armor2");
+            if (rp->armor_pup[i].actor && pup_alive(&rp->armor_pup[i])) astrace_one(c, rp->armor_pup[i].actor, i == 0 ? "armor0" : i == 1 ? "armor1" : "armor2");
     }
     if (asdev.dump) {
         uint64_t a = asdev.dump;
         asdev.dump = 0;
         asin_dump(a, "dev");
-        if (a == avatar.actor) LOG("[coop] tree: NPC input hook hits so far %u\n", astree.hook_hits);
+        if (a == rp->avatar.actor) LOG("[coop] tree: NPC input hook hits so far %u\n", rp->astree.hook_hits);
     }
     if (asdev.write) {
         asdev.write = 0;

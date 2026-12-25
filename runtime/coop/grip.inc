@@ -21,59 +21,50 @@
 #define GRIP_IN_S 0.15f
 #define GRIP_OUT_S 0.25f
 #define GRIP_MAX_DEG 110.0f
-static struct {
-    uint64_t actor, last_ns, said_ns;
-    float w;       // blend weight 0..1
-    float q[4];    // the full turn (before blending), kept while blending out
-    bool have_q;
-    float d[12];   // the D written last on the avatar (the bone as read carries it)
-    bool have_d;
-} grip;
-static struct { uint64_t node, actor; bool on, failed; } grip_node[1 + COOP_ARMOR_SLOTS];  // [0] avatar, [1..] armor
 
 static bool grip_on(void) {
     static int c_ = -1;
     return sw_on_c(HOLDWRIST, &c_);
 }
 static void grip_release_all(void) {
-    for (int i = 0; i <= COOP_ARMOR_SLOTS; i++) bmod_release(&grip_node[i].node);
-    memset(grip_node, 0, sizeof grip_node);
+    for (int i = 0; i <= COOP_ARMOR_SLOTS; i++) bmod_release(&rp->grip_node[i].node);
+    memset(rp->grip_node, 0, sizeof rp->grip_node);
 }
 // Our node on actor a's Wrist_R (slot i), linked once; false when it cannot be.
 static bool grip_link(Cpu *c, int i, uint64_t a) {
-    if (grip_node[i].actor != a)
-        bmod_release(&grip_node[i].node), grip_node[i].actor = a, grip_node[i].on = false, grip_node[i].failed = false;
-    if (!a || grip_node[i].failed) return false;
-    if (grip_node[i].on) return true;
-    if (!grip_node[i].node && !(grip_node[i].node = bmod_new_named(c, "Wrist_R"))) return false;
+    if (rp->grip_node[i].actor != a)
+        bmod_release(&rp->grip_node[i].node), rp->grip_node[i].actor = a, rp->grip_node[i].on = false, rp->grip_node[i].failed = false;
+    if (!a || rp->grip_node[i].failed) return false;
+    if (rp->grip_node[i].on) return true;
+    if (!rp->grip_node[i].node && !(rp->grip_node[i].node = bmod_new_named(c, "Wrist_R"))) return false;
     Cpu saved = *c;
-    c->x[0] = a; c->x[1] = grip_node[i].node; c->x[2] = 0;
+    c->x[0] = a; c->x[1] = rp->grip_node[i].node; c->x[2] = 0;
     guest_call(c, A_BMOD_ADD);
     *c = saved;
-    grip_node[i].on = LD8(grip_node[i].node + 8) != 0;
+    rp->grip_node[i].on = LD8(rp->grip_node[i].node + 8) != 0;
     if (coop_look_log() || i == 0)
         LOG("[coop] look: hold wrist modifier on %s Wrist_R %s (HOLDWRIST)\n", i ? "armor puppet" : "avatar",
-            grip_node[i].on ? "linked" : "NOT linked");
-    if (!grip_node[i].on) grip_node[i].failed = true, bmod_release(&grip_node[i].node);  // (no Wrist_R: a head piece)
-    return grip_node[i].on;
+            rp->grip_node[i].on ? "linked" : "NOT linked");
+    if (!rp->grip_node[i].on) rp->grip_node[i].failed = true, bmod_release(&rp->grip_node[i].node);  // (no Wrist_R: a head piece)
+    return rp->grip_node[i].on;
 }
 static void grip_frame(Cpu *c, const CoopState *rs, bool have) {
-    bool live = grip_on() && avatar.actor && avatar_alive() && avatar.frames >= 6 && local_in_world();
-    if (!live || grip.actor != avatar.actor) {  // (gone / reloading / a new avatar: its modifier list went with it)
-        if (grip.actor) grip_release_all(), memset(&grip, 0, sizeof grip);
+    bool live = grip_on() && rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6 && local_in_world();
+    if (!live || rp->grip.actor != rp->avatar.actor) {  // (gone / reloading / a new avatar: its modifier list went with it)
+        if (rp->grip.actor) grip_release_all(), memset(&rp->grip, 0, sizeof rp->grip);
         if (!live) return;
-        grip.actor = avatar.actor;
+        rp->grip.actor = rp->avatar.actor;
     }
     uint64_t now = plat_now_ns();
-    float dt = grip.last_ns && now > grip.last_ns ? (float)((now - grip.last_ns) / 1e9) : 1 / 60.0f;
+    float dt = rp->grip.last_ns && now > rp->grip.last_ns ? (float)((now - rp->grip.last_ns) / 1e9) : 1 / 60.0f;
     if (dt > 0.1f) dt = 0.1f;
-    grip.last_ns = now;
+    rp->grip.last_ns = now;
     const CoopGear *g = have ? &rs->gear[COOP_GEAR_WEAPON] : NULL;
-    bool want = g && g->name[0] && g->bone == COOP_BONE_ARM_R && hold_grip_on() && rag.w <= 0;
+    bool want = g && g->name[0] && g->bone == COOP_BONE_ARM_R && hold_grip_on() && rp->rag.w <= 0;
     float wr[12], wp[12], ar[12], dinv[12], mn[12], wri[12], lw[12], tw[12];
-    if (want && bone_matrix(c, avatar.actor, "Wrist_R", wr) && bone_matrix(c, avatar.actor, "Weapon_R", wp) &&
-        bone_matrix(c, avatar.actor, "Arm_2_R", ar) && mtx_inv(wr, wri)) {
-        if (grip.have_d && mtx_inv(grip.d, dinv)) mtx_mul(wr, dinv, mn);
+    if (want && bone_matrix(c, rp->avatar.actor, "Wrist_R", wr) && bone_matrix(c, rp->avatar.actor, "Weapon_R", wp) &&
+        bone_matrix(c, rp->avatar.actor, "Arm_2_R", ar) && mtx_inv(wr, wri)) {
+        if (rp->grip.have_d && mtx_inv(rp->grip.d, dinv)) mtx_mul(wr, dinv, mn);
         else memcpy(mn, wr, sizeof mn);
         mtx_mul(wri, wp, lw);
         mtx_mul(ar, g->rel, tw);
@@ -86,11 +77,11 @@ static void grip_frame(Cpu *c, const CoopState *rs, bool have) {
         q_norm(q);
         float deg = 2 * acosf(fminf(1.0f, fabsf(q[3]))) * 57.29578f;
         if (isfinite(deg) && deg <= GRIP_MAX_DEG) {
-            if (grip.have_q) q_slerp(grip.q, q, dt * 25 > 1 ? 1 : dt * 25, grip.q);  // (a little smoothing)
-            else memcpy(grip.q, q, sizeof q);
-            grip.have_q = true;
-            if (coop_look_log() && now > grip.said_ns)
-                grip.said_ns = now + 3000000000ull, LOG("[coop] look: %s held: avatar wrist turned %.0f deg (HOLDWRIST)\n", g->name, deg);
+            if (rp->grip.have_q) q_slerp(rp->grip.q, q, dt * 25 > 1 ? 1 : dt * 25, rp->grip.q);  // (a little smoothing)
+            else memcpy(rp->grip.q, q, sizeof q);
+            rp->grip.have_q = true;
+            if (coop_look_log() && now > rp->grip.said_ns)
+                rp->grip.said_ns = now + 3000000000ull, LOG("[coop] look: %s held: avatar wrist turned %.0f deg (HOLDWRIST)\n", g->name, deg);
         }
     }
     // (GRIPSNAP, 2026-12-13, user video: at a draw the big sword first showed off the hand) A weapon that has just come
@@ -99,22 +90,22 @@ static void grip_frame(Cpu *c, const CoopState *rs, bool have) {
     // SAVAGEWIND_COOP_GRIPSNAP=0: blend in as before.
     static int snap = -1;
     if (snap < 0) snap = sw_on(GRIPSNAP);
-    if (snap && want && grip.have_q && grip.w <= 0) grip.w = 1;
-    else grip.w += want && grip.have_q ? dt / GRIP_IN_S : -dt / GRIP_OUT_S;
-    grip.w = grip.w > 1 ? 1 : grip.w < 0 ? 0 : grip.w;
-    if (grip.w <= 0 && !grip.have_d) return;  // (nothing written yet / back to the identity already)
+    if (snap && want && rp->grip.have_q && rp->grip.w <= 0) rp->grip.w = 1;
+    else rp->grip.w += want && rp->grip.have_q ? dt / GRIP_IN_S : -dt / GRIP_OUT_S;
+    rp->grip.w = rp->grip.w > 1 ? 1 : rp->grip.w < 0 ? 0 : rp->grip.w;
+    if (rp->grip.w <= 0 && !rp->grip.have_d) return;  // (nothing written yet / back to the identity already)
     float id[4] = {0, 0, 0, 1}, qb[4], r9[9], dn[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-    if (grip.w > 0 && grip.have_q) {
-        q_slerp(id, grip.q, grip.w, qb);
+    if (rp->grip.w > 0 && rp->grip.have_q) {
+        q_slerp(id, rp->grip.q, rp->grip.w, qb);
         r9_from_q(qb, r9);
         for (int i = 0; i < 3; i++) dn[i * 4] = r9[i * 3], dn[i * 4 + 1] = r9[i * 3 + 1], dn[i * 4 + 2] = r9[i * 3 + 2];
     }
     for (int i = 0; i <= COOP_ARMOR_SLOTS; i++) {
-        uint64_t a = i == 0 ? avatar.actor
-                     : armor_pup[i - 1].actor && armor_pup[i - 1].frames >= 6 && pup_alive(&armor_pup[i - 1]) ? armor_pup[i - 1].actor : 0;
-        if (grip_link(c, i, a)) memcpy((void *)(uintptr_t)(grip_node[i].node + 0x68), dn, 48);
+        uint64_t a = i == 0 ? rp->avatar.actor
+                     : rp->armor_pup[i - 1].actor && rp->armor_pup[i - 1].frames >= 6 && pup_alive(&rp->armor_pup[i - 1]) ? rp->armor_pup[i - 1].actor : 0;
+        if (grip_link(c, i, a)) memcpy((void *)(uintptr_t)(rp->grip_node[i].node + 0x68), dn, 48);
     }
-    memcpy(grip.d, dn, sizeof dn);
-    grip.have_d = grip.w > 0;
-    if (grip.w <= 0) grip.have_q = false;
+    memcpy(rp->grip.d, dn, sizeof dn);
+    rp->grip.have_d = rp->grip.w > 0;
+    if (rp->grip.w <= 0) rp->grip.have_q = false;
 }

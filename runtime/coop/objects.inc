@@ -2055,13 +2055,6 @@ static void objects_frame(Cpu *c) {
 // inside him: the controller would be shoved out, maybe through a wall).
 #define COL_PARK_DROP 60.0f
 #define COL_LIFT_M 0.25f
-static struct {
-    uint64_t actor, bactor, rb, body, look_ns;  // (actor: the avatar; bactor: its body actor Dm_CoopBody)
-    bool on, parked, said;
-    float last[3], rs_last[3];  // (the avatar's drawn position, and the last received one)
-    bool rs_have;
-    uint64_t last_ns, off_until_ns, soft_until_ns;  // (soft: JUMPSOFT)
-} col;
 static struct { volatile uint64_t until_ns; volatile int nodrive; uint64_t next_ns; } coltrace_dev;
 static bool ice_mine_near(const float p[3]);  // (runes.inc, n6)
 static bool evcalm_held(void);  // (coop/evcalm.inc)
@@ -2107,70 +2100,69 @@ static bool col_body_near(bool on, uint64_t actor, const float p[3], float r) {
 }
 static bool multi_col_near(const float p[3], float r);  // (n4, multi.inc: the extra players' bodies)
 static bool col_near_avatar(const float p[3], float r) {  // (objects_frame: is an avatar's body right there?)
-    return col_body_near(col.on, col.actor, p, r) || multi_col_near(p, r);
+    return col_body_near(rp->col.on, rp->col.actor, p, r) || multi_col_near(p, r);
 }
 // The body is its own model-less actor Dm_CoopBody (build_overlay.py), created with the avatar: an actor's model follows
 // its physics body, so on the avatar itself (protocol 30 as first built) the drawn body faced +z (no rotation given)
 // and went 60 m down with the parked body, apart from its armor puppets and with the gear on its bones (2026-11-11).
 #define BODY_ACTOR "Dm_CoopBody"
-static struct Pup body_pup;
 static void col_pup_drop(Cpu *c, struct Pup *p) {
     // Deleted like the avatar (avatar_frame): not during a stage load, which deletes it itself; else it would
     // stay behind as an invisible wall (dead, menus: local_in_world() is false but no load is coming).
     char area[96];
-    bool loading = avatar.area != local_area(area, sizeof area);
+    bool loading = rp->avatar.area != local_area(area, sizeof area);
     if (!loading && pup_alive(p)) despawn_now(c, p->actor, ACTOR_DELETE_REASON);
     p->actor = 0, p->unit = 0, p->id = 0, p->frames = 0, p->name[0] = 0;
 }
 static void collide_frame(Cpu *c) {
     uint64_t now = plat_now_ns();
-    if (!avatar.actor || !avatar_alive() || avatar.frames < 3 || !local_in_world() || !collide_on()) {
-        col.actor = 0, col.on = false;
-        if (body_pup.actor) col_pup_drop(c, &body_pup);
+    if (!rp->avatar.actor || !avatar_alive() || rp->avatar.frames < 3 || !local_in_world() || !collide_on()) {
+        rp->col.actor = 0, rp->col.on = false;
+        if (rp->body_pup.actor) col_pup_drop(c, &rp->body_pup);
         return;
     }
-    if (col.actor != avatar.actor) {
-        memset(&col, 0, sizeof col);
-        col.actor = avatar.actor;
+    if (rp->col.actor != rp->avatar.actor) {
+        memset(&rp->col, 0, sizeof rp->col);
+        rp->col.actor = rp->avatar.actor;
     }
     static int body_pack = -1;  // (the overlay has the body actor: looked up once)
     if (body_pack < 0) body_pack = pack_exists(BODY_ACTOR);
     pup_spawn_drop = COL_PARK_DROP;
-    bool have_body = pup_need(c, &body_pup, body_pack ? BODY_ACTOR : "");
+    bool have_body = pup_need(c, &rp->body_pup, body_pack ? BODY_ACTOR : "");
     pup_spawn_drop = 0;
-    if (have_body && col.bactor != body_pup.actor) col.parked = false, col.on = false;  // (new: placed below)
+    if (have_body && rp->col.bactor != rp->body_pup.actor) rp->col.parked = false, rp->col.on = false;  // (new: placed below)
     if (!have_body) {
-        if (!col.said && !body_pack)
-            col.said = true, LOG("[coop] collide: no %s in the overlay (re-run the setup): no collision\n", BODY_ACTOR);
-        col.rb = 0, col.on = false;
+        if (!rp->col.said && !body_pack)
+            rp->col.said = true, LOG("[coop] collide: no %s in the overlay (re-run the setup): no collision\n", BODY_ACTOR);
+        rp->col.rb = 0, rp->col.on = false;
         return;
     }
-    if (col.rb && col.bactor != body_pup.actor) col.rb = 0;  // (a new body actor)
-    if (!col.rb && now >= col.look_ns) {
-        col.look_ns = now + 1000000000ull;
-        col.bactor = body_pup.actor;
+    if (rp->col.rb && rp->col.bactor != rp->body_pup.actor) rp->col.rb = 0;  // (a new body actor)
+    if (!rp->col.rb && now >= rp->col.look_ns) {
+        rp->col.look_ns = now + 1000000000ull;
+        rp->col.bactor = rp->body_pup.actor;
         objects_fast_only = true;
-        uint64_t pi = LD64(col.bactor + 0x190), body = in_guest(pi) ? LD64(pi + 0x78) : 0;
+        uint64_t pi = LD64(rp->col.bactor + 0x190), body = in_guest(pi) ? LD64(pi + 0x78) : 0;
         if (in_guest(body) && LD64(body) == RIGID_BODY_VT) {
             uint64_t rb = LD64(body + 0x18);
-            if (in_guest(rb) && LD64(rb + 0x78) == body) col.rb = rb, col.body = body;
+            if (in_guest(rb) && LD64(rb + 0x78) == body) rp->col.rb = rb, rp->col.body = body;
         }
         objects_fast_only = false;
-        if (col.rb)
-            LOG("[coop] collide: avatar body %llx (actor %llx rb %llx, flags %08x)\n", (unsigned long long)col.body,
-                (unsigned long long)col.bactor, (unsigned long long)col.rb, LD32(col.rb + 0x68));
-        else if (!col.said)
-            col.said = true, LOG("[coop] collide: %s has no body yet\n", BODY_ACTOR);
+        if (rp->col.rb)
+            LOG("[coop] collide: avatar body %llx (actor %llx rb %llx, flags %08x)\n", (unsigned long long)rp->col.body,
+                (unsigned long long)rp->col.bactor, (unsigned long long)rp->col.rb, LD32(rp->col.rb + 0x68));
+        else if (!rp->col.said)
+            rp->col.said = true, LOG("[coop] collide: %s has no body yet\n", BODY_ACTOR);
     }
-    if (!col.rb || LD64(col.rb + 0x78) != col.body) { col.rb = 0; return; }
-    const float *am = (const float *)(uintptr_t)(col.actor + ACTOR_MTX);
+    if (!rp->col.rb || LD64(rp->col.rb + 0x78) != rp->col.body) { rp->col.rb = 0; return; }
+    const float *am = (const float *)(uintptr_t)(rp->col.actor + ACTOR_MTX);
     float pos[3] = {am[3], am[7], am[11]}, me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
-    const float *bp = (const float *)(uintptr_t)(col.body + 0x1a0);
+    const float *bp = (const float *)(uintptr_t)(rp->col.body + 0x1a0);
     if (coltrace_dev.until_ns && now < coltrace_dev.until_ns && (now >= coltrace_dev.next_ns || dist3(pos, me) < 1.5f)) {
         coltrace_dev.next_ns = now + 200000000ull;  // (every frame while we are close)
         LOG("[coop] coltrace: avatar %.2f %.2f %.2f body %.2f %.2f %.2f flags %08x on %d me %.2f %.2f %.2f (%.2f m)\n",
-            pos[0], pos[1], pos[2], bp[0], bp[1], bp[2], LD32(col.rb + 0x68), col.on, me[0], me[1], me[2],
+            pos[0], pos[1], pos[2], bp[0], bp[1], bp[2], LD32(rp->col.rb + 0x68), rp->col.on, me[0], me[1], me[2],
             dist3(pos, me));
     }
     if (coltrace_dev.nodrive) return;
@@ -2180,19 +2172,19 @@ static void collide_frame(Cpu *c) {
     // A teleport, a respawn: off for a second. Judged on the RECEIVED positions (20 a second; running moves 0.3 m
     // between two): the drawn avatar is smoothed toward them and glided 3 m into our Link in a few frames, shoving
     // him 1.4 m (test_collide 2026-11-11).
-    float step = col.last_ns ? dist3(pos, col.last) : 0;
-    if (have && col.rs_have && dist3(rs.pos, col.rs_last) > 2.0f) step = 99;
-    if (have) memcpy(col.rs_last, rs.pos, 12), col.rs_have = true;
-    if (step > 2.0f) col.off_until_ns = now + 1000000000ull;
+    float step = rp->col.last_ns ? dist3(pos, rp->col.last) : 0;
+    if (have && rp->col.rs_have && dist3(rs.pos, rp->col.rs_last) > 2.0f) step = 99;
+    if (have) memcpy(rp->col.rs_last, rs.pos, 12), rp->col.rs_have = true;
+    if (step > 2.0f) rp->col.off_until_ns = now + 1000000000ull;
     const char *why = !collide_on() ? "switched off" : !have || age > 0.5 ? "stale" : collide_state_off(rs.anim) ? "state"
-                    : now < col.off_until_ns ? "jump" : NULL;
+                    : now < rp->col.off_until_ns ? "jump" : NULL;
     float dx = me[0] - pos[0], dz = me[2] - pos[2], dyy = me[1] - pos[1];
     float flat = sqrtf(dx * dx + dz * dz);
     bool overlap = flat < 0.85f && dyy > -1.9f && dyy < 1.9f;
-    if (jumpsoft_on() && col_soft_attack(rs.anim, flat, dyy)) col.soft_until_ns = now + COL_SOFT_NS;
-    if (!why && now < col.soft_until_ns) why = "jump attack";
-    if (!why && jumpsoft_on() && col.on && flat < 0.35f && fabsf(dyy) < 1.2f) why = "inside us";
-    if (!why && !col.on && overlap) why = "overlaps us";
+    if (jumpsoft_on() && col_soft_attack(rs.anim, flat, dyy)) rp->col.soft_until_ns = now + COL_SOFT_NS;
+    if (!why && now < rp->col.soft_until_ns) why = "jump attack";
+    if (!why && jumpsoft_on() && rp->col.on && flat < 0.35f && fabsf(dyy) < 1.2f) why = "inside us";
+    if (!why && !rp->col.on && overlap) why = "overlaps us";
     // (n6, ICESAFE) Off on / beside one of our Cryonis blocks: the body touching it broke our real block when the
     // other player stood on its copy (probe 2026-11-17: broke at once; with SAVAGEWIND_COOP_COLLIDE=0 it held).
     if (!why && ice_mine_near(pos)) why = "on our ice block";
@@ -2203,11 +2195,11 @@ static void collide_frame(Cpu *c) {
     if (!why && downed_active()) why = "our Link is downed";
     if (!why && downed_partner_down_ns(multi_in_pid(), NULL)) why = "partner is downed";
     if (!why && (snd_mute_dev & 1)) why = "dev mute";
-    double dt = col.last_ns && now > col.last_ns ? (double)(now - col.last_ns) / 1e9 : 0;
+    double dt = rp->col.last_ns && now > rp->col.last_ns ? (double)(now - rp->col.last_ns) / 1e9 : 0;
     if (!why) {
         float vel[3] = {0, 0, 0}, m[12];
         if (dt > 0.001 && dt < 0.2)
-            for (int k = 0; k < 3; k++) vel[k] = (float)((pos[k] - col.last[k]) / dt);
+            for (int k = 0; k < 3; k++) vel[k] = (float)((pos[k] - rp->col.last[k]) / dt);
         float sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
         if (sp > 12.0f) for (int k = 0; k < 3; k++) vel[k] *= 12.0f / sp;
         // The body gets the avatar's own matrix, rotation included (no model follows it any more, see above; when it
@@ -2220,22 +2212,22 @@ static void collide_frame(Cpu *c) {
         static int lift = -1;
         if (lift < 0) lift = sw_on(BODYLIFT), LOG("[coop] collide: body lifted off the ground: %s\n", lift ? "on" : "off");
         if (lift) m[7] += COL_LIFT_M;
-        if (LD32(col.rb + 0x68) & 0x80000) rb_fix(c, col.rb, false);
-        rb_set_transform(c, col.rb, m);
-        rb_set_linvel(c, col.rb, vel);
-        if (!col.on) LOG("[coop] collide: on at %.1f %.1f %.1f\n", pos[0], pos[1], pos[2]);
-        col.on = true, col.parked = false;
-    } else if (col.on || !col.parked || dist3(bp, pos) < COL_PARK_DROP - 5) {
+        if (LD32(rp->col.rb + 0x68) & 0x80000) rb_fix(c, rp->col.rb, false);
+        rb_set_transform(c, rp->col.rb, m);
+        rb_set_linvel(c, rp->col.rb, vel);
+        if (!rp->col.on) LOG("[coop] collide: on at %.1f %.1f %.1f\n", pos[0], pos[1], pos[2]);
+        rp->col.on = true, rp->col.parked = false;
+    } else if (rp->col.on || !rp->col.parked || dist3(bp, pos) < COL_PARK_DROP - 5) {
         static const float zero[3] = {0, 0, 0};
         float m[12];
         memcpy(m, am, sizeof m);  // (same rotation as the avatar: see above)
         m[7] -= COL_PARK_DROP;
-        rb_set_transform(c, col.rb, m);
-        rb_set_linvel(c, col.rb, zero);
-        if (col.on) LOG("[coop] collide: off (%s)\n", why);
-        col.on = false, col.parked = true;
+        rb_set_transform(c, rp->col.rb, m);
+        rb_set_linvel(c, rp->col.rb, zero);
+        if (rp->col.on) LOG("[coop] collide: off (%s)\n", why);
+        rp->col.on = false, rp->col.parked = true;
     }
-    memcpy(col.last, pos, 12), col.last_ns = now;
+    memcpy(rp->col.last, pos, 12), rp->col.last_ns = now;
 }
 
 // ---- the partner's horse is solid (2026-11-14: add collision between the horses). Like the avatar's
@@ -2245,8 +2237,6 @@ static void collide_frame(Cpu *c) {
 // frame, or it would switch on overlapping our Link or our horse) and deleted when there is no partner horse.
 // SAVAGEWIND_COOP_HORSECOLLIDE=0: off.
 #define HORSE_BODY_ACTOR "Dm_CoopHorseBody"
-static struct Pup hbody_pup;
-static struct { uint64_t bactor, rb, body, look_ns, last_ns, off_until_ns; bool on, parked, said; float last[3]; } hcol;
 // Horizontal distance from p to the partner horse's capsule axis (chest z 1.1 to rump z -0.8 in the horse's frame).
 static float hcol_axis_dist(const float m[12], const float p[3]) {
     float a[3], b[3], ab[3], ap[3];
@@ -2262,39 +2252,39 @@ static void horse_body_frame(Cpu *c) {
     static int on = -1;
     if (on < 0) on = sw_on(HORSECOLLIDE);
     // (coop-horse2: only a horse; a seal, Sidon, the Master Cycle or a wild deer / bear puppet stays without a body)
-    uint64_t horse = hr.have && hr.kind == MOUNT_HORSE && horse_target_alive(&hr.p[0], hr.targets[0]) ? hr.targets[0] : 0;
-    if (!on || !horse || !avatar.actor || !avatar_alive() || !local_in_world()) {
-        if (hbody_pup.actor) {
-            col_pup_drop(c, &hbody_pup);
+    uint64_t horse = rp->hr.have && rp->hr.kind == MOUNT_HORSE && horse_target_alive(&rp->hr.p[0], rp->hr.targets[0]) ? rp->hr.targets[0] : 0;
+    if (!on || !horse || !rp->avatar.actor || !avatar_alive() || !local_in_world()) {
+        if (rp->hbody_pup.actor) {
+            col_pup_drop(c, &rp->hbody_pup);
             LOG("[coop] horse collide: body deleted\n");
         }
-        memset(&hcol, 0, sizeof hcol);
+        memset(&rp->hcol, 0, sizeof rp->hcol);
         return;
     }
     static int pack = -1;
     if (pack < 0) pack = pack_exists(HORSE_BODY_ACTOR);
     pup_spawn_drop = COL_PARK_DROP;
-    bool have = pup_need(c, &hbody_pup, pack ? HORSE_BODY_ACTOR : "");
+    bool have = pup_need(c, &rp->hbody_pup, pack ? HORSE_BODY_ACTOR : "");
     pup_spawn_drop = 0;
     if (!have) {
-        if (!hcol.said && !pack) hcol.said = true, LOG("[coop] horse collide: no %s in the overlay\n", HORSE_BODY_ACTOR);
-        hcol.rb = 0;
+        if (!rp->hcol.said && !pack) rp->hcol.said = true, LOG("[coop] horse collide: no %s in the overlay\n", HORSE_BODY_ACTOR);
+        rp->hcol.rb = 0;
         return;
     }
-    if (hcol.rb && hcol.bactor != hbody_pup.actor) hcol.rb = 0, hcol.on = hcol.parked = false;
-    if (!hcol.rb && now >= hcol.look_ns) {
-        hcol.look_ns = now + 1000000000ull;
-        hcol.bactor = hbody_pup.actor;
+    if (rp->hcol.rb && rp->hcol.bactor != rp->hbody_pup.actor) rp->hcol.rb = 0, rp->hcol.on = rp->hcol.parked = false;
+    if (!rp->hcol.rb && now >= rp->hcol.look_ns) {
+        rp->hcol.look_ns = now + 1000000000ull;
+        rp->hcol.bactor = rp->hbody_pup.actor;
         objects_fast_only = true;
-        uint64_t pi = LD64(hcol.bactor + 0x190), body = in_guest(pi) ? LD64(pi + 0x78) : 0;
+        uint64_t pi = LD64(rp->hcol.bactor + 0x190), body = in_guest(pi) ? LD64(pi + 0x78) : 0;
         if (in_guest(body) && LD64(body) == RIGID_BODY_VT) {
             uint64_t rb = LD64(body + 0x18);
-            if (in_guest(rb) && LD64(rb + 0x78) == body) hcol.rb = rb, hcol.body = body;
+            if (in_guest(rb) && LD64(rb + 0x78) == body) rp->hcol.rb = rb, rp->hcol.body = body;
         }
         objects_fast_only = false;
-        if (hcol.rb) LOG("[coop] horse collide: body %llx (rb %llx)\n", (unsigned long long)hcol.body, (unsigned long long)hcol.rb);
+        if (rp->hcol.rb) LOG("[coop] horse collide: body %llx (rb %llx)\n", (unsigned long long)rp->hcol.body, (unsigned long long)rp->hcol.rb);
     }
-    if (!hcol.rb || LD64(hcol.rb + 0x78) != hcol.body) { hcol.rb = 0; return; }
+    if (!rp->hcol.rb || LD64(rp->hcol.rb + 0x78) != rp->hcol.body) { rp->hcol.rb = 0; return; }
     float m[12];
     memcpy(m, (const void *)(uintptr_t)(horse + ACTOR_MTX), sizeof m);
     float pos[3] = {m[3], m[7], m[11]}, me[3];
@@ -2302,10 +2292,10 @@ static void horse_body_frame(Cpu *c) {
     double age = 99;
     CoopState rs;
     bool fresh = coop_net_get_remote(&rs, &age) && age <= 0.5;
-    float step = hcol.last_ns ? dist3(pos, hcol.last) : 0;
-    if (step > 3.0f) hcol.off_until_ns = now + 1000000000ull;
-    const char *why = !fresh ? "stale" : now < hcol.off_until_ns ? "jump" : NULL;
-    if (!why && !hcol.on) {
+    float step = rp->hcol.last_ns ? dist3(pos, rp->hcol.last) : 0;
+    if (step > 3.0f) rp->hcol.off_until_ns = now + 1000000000ull;
+    const char *why = !fresh ? "stale" : now < rp->hcol.off_until_ns ? "jump" : NULL;
+    if (!why && !rp->hcol.on) {
         float dy = me[1] - pos[1];
         if (hcol_axis_dist(m, me) < 1.1f && dy > -1.5f && dy < 2.5f) why = "overlaps us";
         uint64_t ours = hs.part[0].actor;
@@ -2315,25 +2305,25 @@ static void horse_body_frame(Cpu *c) {
             if (hcol_axis_dist(m, op) < 1.6f && fabsf(op[1] - pos[1]) < 2.0f) why = "overlaps our horse";
         }
     }
-    double dt = hcol.last_ns && now > hcol.last_ns ? (double)(now - hcol.last_ns) / 1e9 : 0;
+    double dt = rp->hcol.last_ns && now > rp->hcol.last_ns ? (double)(now - rp->hcol.last_ns) / 1e9 : 0;
     if (!why) {
         float vel[3] = {0, 0, 0};
         if (dt > 0.001 && dt < 0.2)
-            for (int k = 0; k < 3; k++) vel[k] = (float)((pos[k] - hcol.last[k]) / dt);
+            for (int k = 0; k < 3; k++) vel[k] = (float)((pos[k] - rp->hcol.last[k]) / dt);
         float sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
         if (sp > 25.0f) for (int k = 0; k < 3; k++) vel[k] *= 25.0f / sp;
-        if (LD32(hcol.rb + 0x68) & 0x80000) rb_fix(c, hcol.rb, false);
-        rb_set_transform(c, hcol.rb, m);
-        rb_set_linvel(c, hcol.rb, vel);
-        if (!hcol.on) LOG("[coop] horse collide: on at %.1f %.1f %.1f\n", pos[0], pos[1], pos[2]);
-        hcol.on = true, hcol.parked = false;
-    } else if (hcol.on || !hcol.parked) {
+        if (LD32(rp->hcol.rb + 0x68) & 0x80000) rb_fix(c, rp->hcol.rb, false);
+        rb_set_transform(c, rp->hcol.rb, m);
+        rb_set_linvel(c, rp->hcol.rb, vel);
+        if (!rp->hcol.on) LOG("[coop] horse collide: on at %.1f %.1f %.1f\n", pos[0], pos[1], pos[2]);
+        rp->hcol.on = true, rp->hcol.parked = false;
+    } else if (rp->hcol.on || !rp->hcol.parked) {
         static const float zero[3] = {0, 0, 0};
         m[7] -= COL_PARK_DROP;
-        rb_set_transform(c, hcol.rb, m);
-        rb_set_linvel(c, hcol.rb, zero);
-        if (hcol.on) LOG("[coop] horse collide: off (%s)\n", why);
-        hcol.on = false, hcol.parked = true;
+        rb_set_transform(c, rp->hcol.rb, m);
+        rb_set_linvel(c, rp->hcol.rb, zero);
+        if (rp->hcol.on) LOG("[coop] horse collide: off (%s)\n", why);
+        rp->hcol.on = false, rp->hcol.parked = true;
     }
-    memcpy(hcol.last, pos, 12), hcol.last_ns = now;
+    memcpy(rp->hcol.last, pos, 12), rp->hcol.last_ns = now;
 }

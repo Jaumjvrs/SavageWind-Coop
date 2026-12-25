@@ -250,7 +250,6 @@ static void fire_frame(Cpu *c) {
 // Keep the native flame effect on the puppet and pass close contact to the local weapon's chemical.
 enum { FLAME_OUT, FLAME_RED, FLAME_BLUE };
 #define TORCH_CONTACT_M 0.5f
-static struct { uint64_t h, actor, retry_ns; uint32_t id; int kind, want; uint8_t tries; bool playing; unsigned said; } fire_torch;
 static bool fire_torch_on(void) {
     static int on = -1;
     if (on < 0) on = fire_on() && sw_on(FIRETORCH);
@@ -298,7 +297,7 @@ static void fire_held_dev_run(Cpu *c) {
     const struct Held *w = &held[COOP_GEAR_WEAPON];
     uint64_t chm = fire_held_chem(c, &look_sent.gear[COOP_GEAR_WEAPON]);
     if (fire_dev.mode == FIRE_HELD_STATUS) {
-        const struct Pup *p = &gear_pup[COOP_GEAR_WEAPON];
+        const struct Pup *p = &rp->gear_pup[COOP_GEAR_WEAPON];
         CoopState rs;
         double age;
         float delta[3] = {0}, d2 = -1;
@@ -314,14 +313,14 @@ static void fire_held_dev_run(Cpu *c) {
         w->name, ok ? "done" : "FAILED");
 }
 static void fire_torch_stop(Cpu *c) {
-    if (fire_torch.playing && elink_live_effect(fire_torch.h)) {
+    if (rp->fire_torch.playing && elink_live_effect(rp->fire_torch.h)) {
         Cpu saved = *c;
-        c->x[0] = fire_torch.h;
+        c->x[0] = rp->fire_torch.h;
         guest_call(c, A_FX_KILL);
         *c = saved;
     }
-    if (fire_torch.playing && fire_torch.said++ < 40) LOG("[coop] fire: the other player's weapon flame off\n");
-    fire_torch.playing = false, fire_torch.actor = 0, fire_torch.kind = FLAME_OUT, fire_torch.tries = 0, fire_torch.retry_ns = 0;
+    if (rp->fire_torch.playing && rp->fire_torch.said++ < 40) LOG("[coop] fire: the other player's weapon flame off\n");
+    rp->fire_torch.playing = false, rp->fire_torch.actor = 0, rp->fire_torch.kind = FLAME_OUT, rp->fire_torch.tries = 0, rp->fire_torch.retry_ns = 0;
 }
 static void fire_torch_contact(Cpu *c, const struct Pup *p, const CoopGear *g, int kind) {
     static int on = -1;
@@ -343,47 +342,47 @@ static void fire_torch_contact(Cpu *c, const struct Pup *p, const CoopGear *g, i
 static void fire_torch_frame(Cpu *c, const CoopState *rs, bool fresh, bool placed) {
     static int colour = -1;
     if (colour < 0) colour = sw_on(FLAMEKIND);
-    struct Pup *p = &gear_pup[COOP_GEAR_WEAPON];
+    struct Pup *p = &rp->gear_pup[COOP_GEAR_WEAPON];
     if (!fire_torch_on() || !local_in_world() || !fresh || !placed || !(look_sent.flags & COOP_FLAG_IN_WORLD) ||
         !(rs->flags & COOP_FLAG_IN_WORLD) || !(rs->flags & COOP_FLAG_BURNING) || rs->area != look_sent.area ||
         !fire_held_bone(rs->gear[COOP_GEAR_WEAPON].bone)) {
-        if (fire_torch.kind != FLAME_OUT) fire_torch_stop(c);
+        if (rp->fire_torch.kind != FLAME_OUT) fire_torch_stop(c);
         return;
     }
     int native_kind = rs->flags & COOP_FLAG_BLUE_FIRE ? FLAME_BLUE : FLAME_RED;
     fire_torch_contact(c, p, &rs->gear[COOP_GEAR_WEAPON], native_kind);
     int kind = colour ? native_kind : FLAME_RED;
     // (a retry in progress for this same flame and puppet is not a change: stop would reset its count)
-    bool retrying = fire_torch.tries && fire_torch.want == kind && fire_torch.actor == p->actor && fire_torch.id == p->id;
-    if (!retrying && (fire_torch.kind != kind || fire_torch.actor != p->actor || fire_torch.id != p->id ||
-                      (fire_torch.playing && !elink_live_effect(fire_torch.h))))
+    bool retrying = rp->fire_torch.tries && rp->fire_torch.want == kind && rp->fire_torch.actor == p->actor && rp->fire_torch.id == p->id;
+    if (!retrying && (rp->fire_torch.kind != kind || rp->fire_torch.actor != p->actor || rp->fire_torch.id != p->id ||
+                      (rp->fire_torch.playing && !elink_live_effect(rp->fire_torch.h))))
         fire_torch_stop(c);
-    if (fire_torch.kind == kind) return;
+    if (rp->fire_torch.kind == kind) return;
     // (PR #47, ryanharbaoui24-svg) the flame often fails on a weapon puppet that was just made: try again every 0.2 s
     // (up to 5 times; a blue flame that will not play falls back to the red one) instead of giving up at once
     uint64_t now = plat_now_ns();
-    if (fire_torch.tries && now < fire_torch.retry_ns) return;
-    if (!fire_torch.h) fire_torch.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!fire_torch.h) return;
-    memset((void *)(uintptr_t)fire_torch.h, 0, 0x20);
+    if (rp->fire_torch.tries && now < rp->fire_torch.retry_ns) return;
+    if (!rp->fire_torch.h) rp->fire_torch.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!rp->fire_torch.h) return;
+    memset((void *)(uintptr_t)rp->fire_torch.h, 0, 0x20);
     const char *key = kind == FLAME_BLUE ? "Chemical_BlueFire" : "Chemical_Fire";
-    bool ok = xl_event_h(c, p->actor, key, XL_EV_ELINK, fire_torch.h);
-    fire_torch.playing = ok && elink_live_effect(fire_torch.h);
-    if (!fire_torch.playing && kind == FLAME_BLUE && fire_torch.tries >= 2) {
-        memset((void *)(uintptr_t)fire_torch.h, 0, 0x20);
-        ok = xl_event_h(c, p->actor, "Chemical_Fire", XL_EV_ELINK, fire_torch.h);
-        fire_torch.playing = ok && elink_live_effect(fire_torch.h);
-        if (fire_torch.playing) key = "Chemical_Fire";
+    bool ok = xl_event_h(c, p->actor, key, XL_EV_ELINK, rp->fire_torch.h);
+    rp->fire_torch.playing = ok && elink_live_effect(rp->fire_torch.h);
+    if (!rp->fire_torch.playing && kind == FLAME_BLUE && rp->fire_torch.tries >= 2) {
+        memset((void *)(uintptr_t)rp->fire_torch.h, 0, 0x20);
+        ok = xl_event_h(c, p->actor, "Chemical_Fire", XL_EV_ELINK, rp->fire_torch.h);
+        rp->fire_torch.playing = ok && elink_live_effect(rp->fire_torch.h);
+        if (rp->fire_torch.playing) key = "Chemical_Fire";
     }
-    fire_torch.actor = p->actor, fire_torch.id = p->id, fire_torch.want = kind;
-    if (fire_torch.playing || ++fire_torch.tries >= 5) fire_torch.kind = kind, fire_torch.tries = 0;
-    else fire_torch.retry_ns = now + 200000000ull;
-    if (fire_torch.said++ < 40)
+    rp->fire_torch.actor = p->actor, rp->fire_torch.id = p->id, rp->fire_torch.want = kind;
+    if (rp->fire_torch.playing || ++rp->fire_torch.tries >= 5) rp->fire_torch.kind = kind, rp->fire_torch.tries = 0;
+    else rp->fire_torch.retry_ns = now + 200000000ull;
+    if (rp->fire_torch.said++ < 40)
         LOG("[coop] fire: the other player's weapon burns: flame on %s %s (%s)\n", p->name,
-            fire_torch.playing ? "playing" : "unavailable", key);
+            rp->fire_torch.playing ? "playing" : "unavailable", key);
 }
 RT_ON_RESET(coop_torch_reset) {
-    memset(&fire_torch, 0, sizeof fire_torch);
+    memset(&rp->fire_torch, 0, sizeof rp->fire_torch);
     fire_dev.pending = 0;
 }
 // EV 27 from the other game (gate.inc world_event, game thread).

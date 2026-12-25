@@ -1494,8 +1494,8 @@ static uint32_t enemy_look_flags(uint64_t actor) {
     const float *t = (const float *)(uintptr_t)(o + 0x18);
     if (!isfinite(t[0] + t[1] + t[2])) return 0;
     float dm = look_dist(t, (const float *)(uintptr_t)(player_info_ptr() + 0x88)), dp = 1e9f;
-    if (avatar.actor && avatar_alive()) {
-        const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    if (rp->avatar.actor && avatar_alive()) {
+        const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
         float ap[3] = {am[3], am[7], am[11]};
         dp = look_dist(t, ap);
     }
@@ -1539,7 +1539,7 @@ static void enemy_look_follow(Cpu *c, struct Enemy *e) {
         look_pid = (int)((fl & COOP_ENEMY_LOOK_PID_MASK) >> COOP_ENEMY_LOOK_PID_SHIFT);
     if (look_pid >= 0) who = look_pid == coop_net_my_id() ? LD64(player_info_ptr() + 0x60) : rav_actor_of(look_pid);
     else if (fl & COOP_ENEMY_LOOK) who = (fl & COOP_ENEMY_LOOK_PARTNER) ? LD64(player_info_ptr() + 0x60)
-                                         : (avatar.actor && avatar_alive() ? avatar.actor : 0);
+                                         : (rp->avatar.actor && avatar_alive() ? rp->avatar.actor : 0);
     uint32_t req = LD32(o + 0xe4);
     if (!in_guest(who)) {
         if (req & 2) ST32(o + 0xe4, req & ~0xc02u);  // (as the game's "drop the request", 0x71010e7644)
@@ -1632,7 +1632,7 @@ static void enemy_look_diag(Cpu *c, struct Enemy *e, uint64_t now) {
 #define LD_ANG(px, pz) ({ float a_ = (atan2f((px) - em[3], (pz) - em[11]) - fy) * 57.29578f; \
         while (a_ > 180) a_ -= 360; while (a_ < -180) a_ += 360; a_; })
     float ap = LD_ANG(pm[3], pm[11]), aa = 999, al = 999, hy = 0;
-    uint64_t av = avatar.actor && avatar_alive() ? avatar.actor : 0;
+    uint64_t av = rp->avatar.actor && avatar_alive() ? rp->avatar.actor : 0;
     if (av) { const float *m = (const float *)(uintptr_t)(av + ACTOR_MTX); aa = LD_ANG(m[3], m[11]); }
     uint64_t o = enemy_look_obj(e->actor);
     uint32_t req = 0, nc = 0;

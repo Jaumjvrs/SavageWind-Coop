@@ -168,26 +168,17 @@ static void rot_about(const float u[3], float ang, const float p[3], float o[12]
 #define AIM_UP_MAX 50.0f    // (Player_Link.bbonectrl battle limits: up 50, down 70, sideways 45)
 #define AIM_DOWN_MAX 70.0f
 #define AIM_SIDE_MAX 45.0f
-static struct {
-    uint64_t node, actor;  // our modifier (guest memory, fresh per avatar actor) and the actor it is on (0 = none)
-    bool on;               // linked into actor's list
-    float pitch, yaw;      // smoothed degrees
-    float az;              // smoothed degrees: on horseback (no yaw) the pitch axis turned toward the aim
-    float d[12];           // the D written last (have_d: applied since: the bone as read carries it)
-    bool have_d;
-    uint64_t last_ns;
-} aim;
 
 static void aim_pups_unlink(Cpu *c);
 static void aim_unlink(Cpu *c) {
-    if (aim.on && aim.actor == avatar.actor && avatar_alive()) {
+    if (rp->aim.on && rp->aim.actor == rp->avatar.actor && avatar_alive()) {
         Cpu saved = *c;
-        c->x[0] = aim.node; c->x[1] = aim.actor + 0x4d8;
+        c->x[0] = rp->aim.node; c->x[1] = rp->aim.actor + 0x4d8;
         guest_call(c, A_BMOD_DEL);
         *c = saved;
         LOG("[coop] aim: the avatar stops aiming\n");
     }
-    aim.on = false, aim.have_d = false;
+    rp->aim.on = false, rp->aim.have_d = false;
     aim_pups_unlink(c);
 }
 // (bugs B7, 2026-11-19) hle_alloc never frees (until a runtime reset), and every new avatar actor / armor puppet got
@@ -262,68 +253,67 @@ static uint64_t bmod_new(Cpu *c) { return bmod_new_named(c, "Spine_1"); }
 // (2026-11-14: the head piece stayed detached) The head / hair, armor and gear puppets are separate actors
 // that copy the avatar's animation (astree phase lock) but not our spine turn: the body bent, the head piece stayed
 // upright. Each armor puppet gets its own node with the same bone-local D (same skeleton, same pose).
-static struct { uint64_t node, actor; bool on, failed; } aim_pup[COOP_ARMOR_SLOTS];
 static void aim_pups_unlink(Cpu *c) {
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
-        if (aim_pup[i].on && aim_pup[i].actor == armor_pup[i].actor && pup_alive(&armor_pup[i])) {
+        if (rp->aim_pup[i].on && rp->aim_pup[i].actor == rp->armor_pup[i].actor && pup_alive(&rp->armor_pup[i])) {
             Cpu saved = *c;
-            c->x[0] = aim_pup[i].node; c->x[1] = aim_pup[i].actor + 0x4d8;
+            c->x[0] = rp->aim_pup[i].node; c->x[1] = rp->aim_pup[i].actor + 0x4d8;
             guest_call(c, A_BMOD_DEL);
             *c = saved;
         }
-        aim_pup[i].on = false;
+        rp->aim_pup[i].on = false;
     }
 }
 static void aim_pups_apply(Cpu *c, const float dn[12]) {
     static unsigned said;
     for (int i = 0; i < COOP_ARMOR_SLOTS; i++) {
-        uint64_t a = armor_pup[i].actor && armor_pup[i].frames >= 6 && pup_alive(&armor_pup[i]) ? armor_pup[i].actor : 0;
-        if (aim_pup[i].actor != a) bmod_release(&aim_pup[i].node), aim_pup[i].actor = a, aim_pup[i].on = false, aim_pup[i].failed = false;
-        if (!a || aim_pup[i].failed) continue;
-        if (!aim_pup[i].on) {
-            if (!aim_pup[i].node && !(aim_pup[i].node = bmod_new(c))) continue;
+        uint64_t a = rp->armor_pup[i].actor && rp->armor_pup[i].frames >= 6 && pup_alive(&rp->armor_pup[i]) ? rp->armor_pup[i].actor : 0;
+        if (rp->aim_pup[i].actor != a) bmod_release(&rp->aim_pup[i].node), rp->aim_pup[i].actor = a, rp->aim_pup[i].on = false, rp->aim_pup[i].failed = false;
+        if (!a || rp->aim_pup[i].failed) continue;
+        if (!rp->aim_pup[i].on) {
+            if (!rp->aim_pup[i].node && !(rp->aim_pup[i].node = bmod_new(c))) continue;
             Cpu saved = *c;
-            c->x[0] = a; c->x[1] = aim_pup[i].node; c->x[2] = 0;
+            c->x[0] = a; c->x[1] = rp->aim_pup[i].node; c->x[2] = 0;
             guest_call(c, A_BMOD_ADD);
             *c = saved;
-            aim_pup[i].on = LD8(aim_pup[i].node + 8) != 0;
-            if (!aim_pup[i].on) aim_pup[i].failed = true, bmod_release(&aim_pup[i].node);  // (no Spine_1 in its model: leave it)
+            rp->aim_pup[i].on = LD8(rp->aim_pup[i].node + 8) != 0;
+            if (!rp->aim_pup[i].on) rp->aim_pup[i].failed = true, bmod_release(&rp->aim_pup[i].node);  // (no Spine_1 in its model: leave it)
             if (said++ < 40 || coop_look_log())
-                LOG("[coop] aim: puppet %d (%llx) spine modifier %s\n", i, (unsigned long long)a, aim_pup[i].on ? "linked" : "NOT linked");
-            if (!aim_pup[i].on) continue;
+                LOG("[coop] aim: puppet %d (%llx) spine modifier %s\n", i, (unsigned long long)a, rp->aim_pup[i].on ? "linked" : "NOT linked");
+            if (!rp->aim_pup[i].on) continue;
         }
-        memcpy((void *)(uintptr_t)(aim_pup[i].node + 0x68), dn, 48);
+        memcpy((void *)(uintptr_t)(rp->aim_pup[i].node + 0x68), dn, 48);
     }
 }
 
 static bool aim_link(Cpu *c) {
-    if (aim.actor != avatar.actor) bmod_release(&aim.node), aim.actor = avatar.actor, aim.on = false;  // (a new avatar: new node)
-    if (aim.on) return true;
-    if (!aim.node && !(aim.node = bmod_new(c))) return false;
+    if (rp->aim.actor != rp->avatar.actor) bmod_release(&rp->aim.node), rp->aim.actor = rp->avatar.actor, rp->aim.on = false;  // (a new avatar: new node)
+    if (rp->aim.on) return true;
+    if (!rp->aim.node && !(rp->aim.node = bmod_new(c))) return false;
     Cpu saved = *c;
-    c->x[0] = avatar.actor; c->x[1] = aim.node; c->x[2] = 0;
+    c->x[0] = rp->avatar.actor; c->x[1] = rp->aim.node; c->x[2] = 0;
     guest_call(c, A_BMOD_ADD);
     *c = saved;
-    aim.on = LD8(aim.node + 8) != 0;
-    aim.have_d = false;  // (the node's D starts as the identity)
-    const float *sc = (const float *)(uintptr_t)(aim.node + 0x98);
+    rp->aim.on = LD8(rp->aim.node + 8) != 0;
+    rp->aim.have_d = false;  // (the node's D starts as the identity)
+    const float *sc = (const float *)(uintptr_t)(rp->aim.node + 0x98);
     LOG("[coop] aim: the avatar aims: modifier on Spine_1 %s (bone %d/%d, scale %.2f %.2f %.2f)\n",
-        aim.on ? "linked" : "NOT linked", (int)(int16_t)LD16(aim.node + 0x60), (int)(int16_t)LD16(aim.node + 0x62),
+        rp->aim.on ? "linked" : "NOT linked", (int)(int16_t)LD16(rp->aim.node + 0x60), (int)(int16_t)LD16(rp->aim.node + 0x62),
         sc[0], sc[1], sc[2]);
-    if (!aim.on) bmod_release(&aim.node);  // (try a fresh one next time)
-    return aim.on;
+    if (!rp->aim.on) bmod_release(&rp->aim.node);  // (try a fresh one next time)
+    return rp->aim.on;
 }
 
 static void aim_frame(Cpu *c) {
-    bool live = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    bool live = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
     // (dev, 2026-12-17 HEADFLIP probe: the user's video showed the partner's head turning to the camera and back every
     // 1-2 frames) `coop headtrace N`: N frames of the figure's head direction and its look-at object state, one line each.
     if (headtrace_dev > 0 && live) {
         headtrace_dev--;
         float hd[12], s2[12], ch[3], fw[3], rt[3];
-        uint64_t o = look_obj(avatar.actor);
-        if (bone_matrix(c, avatar.actor, "Head", hd) && bone_matrix(c, avatar.actor, "Spine_2", s2) &&
-            aim_frame_of(c, avatar.actor, ch, fw, rt)) {
+        uint64_t o = look_obj(rp->avatar.actor);
+        if (bone_matrix(c, rp->avatar.actor, "Head", hd) && bone_matrix(c, rp->avatar.actor, "Spine_2", s2) &&
+            aim_frame_of(c, rp->avatar.actor, ch, fw, rt)) {
             // (the head's own forward axis: try each column, the one most horizontal-forward is reported as yaw)
             float best = -2, yaw = 0, col = -1;
             for (int k = 0; k < 3; k++) {
@@ -339,7 +329,7 @@ static void aim_frame(Cpu *c) {
                          AIMF(arr + (uint64_t)k * 0x180 + 0x134), AIMF(arr + (uint64_t)k * 0x180 + 0x138));
             // (the head's turn against the neck and against Spine_2, degrees: a one-frame pop shows here)
             float nk[12], hn = -1, hs = -1, d1 = 0, d2 = 0;
-            if (bone_matrix(c, avatar.actor, "Neck", nk)) {
+            if (bone_matrix(c, rp->avatar.actor, "Neck", nk)) {
                 for (int k = 0; k < 3; k++) d1 += hd[4 * k + 1] * nk[4 * k + 1], d2 += hd[4 * k + 2] * nk[4 * k + 2];
                 hn = acosf(fminf(1, fmaxf(-1, (d1 + d2) * 0.5f))) * 57.29578f;
             }
@@ -347,7 +337,7 @@ static void aim_frame(Cpu *c) {
             for (int k = 0; k < 3; k++) d1 += hd[4 * k + 1] * s2[4 * k + 1], d2 += hd[4 * k + 2] * s2[4 * k + 2];
             hs = acosf(fminf(1, fmaxf(-1, (d1 + d2) * 0.5f))) * 57.29578f;
             LOG("[coop] headtrace f%u: vsneck %.1f vsspine %.1f head yaw %.1f (col %d) rel %.3f %.3f %.3f | look %s flags %x mode %x target %.1f %.1f %.1f%s\n",
-                avatar.frames, hn, hs, yaw, (int)col, hd[3] - s2[3], hd[7] - s2[7], hd[11] - s2[11], o ? "yes" : "none",
+                rp->avatar.frames, hn, hs, yaw, (int)col, hd[3] - s2[3], hd[7] - s2[7], hd[11] - s2[11], o ? "yes" : "none",
                 o ? LD32(o + 0xe4) : 0, o ? LD16(o + 0x9c) : 0, o ? AIMF(o + 0x18) : 0, o ? AIMF(o + 0x1c) : 0,
                 o ? AIMF(o + 0x20) : 0, nodes);
         }
@@ -357,7 +347,7 @@ static void aim_frame(Cpu *c) {
         bones_dev = 0;
         uint64_t pi = player_info_ptr(), pa = pi ? LD64(pi + 0x60) : 0;
         if (w == 1 && in_guest(pa)) bones_log(c, pa, "player");
-        if (w == 2 && live) bones_log(c, avatar.actor, "avatar");
+        if (w == 2 && live) bones_log(c, rp->avatar.actor, "avatar");
     }
     int pitch = 0, yaw = 0, fl = 0;
     CoopState rs;
@@ -369,49 +359,49 @@ static void aim_frame(Cpu *c) {
     if (!live) {
         // A new actor can reuse the address; its modifier list belongs to a different lifetime.
         if (local_in_world()) aim_pups_unlink(c);
-        bmod_release(&aim.node);
-        for (int i = 0; i < COOP_ARMOR_SLOTS; i++) bmod_release(&aim_pup[i].node);
-        memset(&aim, 0, sizeof aim);
-        memset(aim_pup, 0, sizeof aim_pup);
+        bmod_release(&rp->aim.node);
+        for (int i = 0; i < COOP_ARMOR_SLOTS; i++) bmod_release(&rp->aim_pup[i].node);
+        memset(&rp->aim, 0, sizeof rp->aim);
+        memset(rp->aim_pup, 0, sizeof rp->aim_pup);
         return;
     }
     uint64_t now = plat_now_ns();
-    double dt = aim.last_ns && now > aim.last_ns ? (now - aim.last_ns) / 1e9 : 1 / 60.0;
-    aim.last_ns = now;
+    double dt = rp->aim.last_ns && now > rp->aim.last_ns ? (now - rp->aim.last_ns) / 1e9 : 1 / 60.0;
+    rp->aim.last_ns = now;
     float k = (float)(dt * 12 > 1 ? 1 : dt * 12);
     float tp = (fl & COOP_AIM_ON) && (fl & COOP_AIM_PITCH) ? (float)pitch : 0, ty = (fl & COOP_AIM_ON) && (fl & COOP_AIM_YAW) ? (float)yaw : 0;
     tp = tp > AIM_UP_MAX ? AIM_UP_MAX : tp < -AIM_DOWN_MAX ? -AIM_DOWN_MAX : tp;
     ty = ty > AIM_SIDE_MAX ? AIM_SIDE_MAX : ty < -AIM_SIDE_MAX ? -AIM_SIDE_MAX : ty;
-    if (!aim.on) aim.pitch = 0, aim.yaw = 0;
-    aim.pitch += (tp - aim.pitch) * k, aim.yaw += (ty - aim.yaw) * k;
-    float taz = (fl & COOP_AIM_ON) && !(fl & COOP_AIM_YAW) ? 2.0f * (float)yaw : 0, daz = taz - aim.az;
+    if (!rp->aim.on) rp->aim.pitch = 0, rp->aim.yaw = 0;
+    rp->aim.pitch += (tp - rp->aim.pitch) * k, rp->aim.yaw += (ty - rp->aim.yaw) * k;
+    float taz = (fl & COOP_AIM_ON) && !(fl & COOP_AIM_YAW) ? 2.0f * (float)yaw : 0, daz = taz - rp->aim.az;
     daz -= 360.0f * floorf((daz + 180.0f) / 360.0f);  // (the short way round)
-    if (!aim.on) aim.az = taz;
-    else aim.az += daz * k;
-    aim.az -= 360.0f * floorf((aim.az + 180.0f) / 360.0f);
+    if (!rp->aim.on) rp->aim.az = taz;
+    else rp->aim.az += daz * k;
+    rp->aim.az -= 360.0f * floorf((rp->aim.az + 180.0f) / 360.0f);
     if (!(fl & COOP_AIM_ON)) {  // (eased back to straight: off)
-        if (aim.on && fabsf(aim.pitch) < 0.5f && fabsf(aim.yaw) < 0.5f) aim_unlink(c);
-        if (!aim.on) return;
+        if (rp->aim.on && fabsf(rp->aim.pitch) < 0.5f && fabsf(rp->aim.yaw) < 0.5f) aim_unlink(c);
+        if (!rp->aim.on) return;
     } else if (!aim_link(c)) return;
     // D = M^-1 * R * M, R = turn about the bone's origin: pitch about the body's right, then yaw about up
     // (the bone as read already carries last frame's D: M = read * D_prev^-1, else the turn feeds back on itself;
     // seen 2026-11-14: at 45 degrees the matrix ran off to garbage and the body mesh stretched to the sky)
     float sp[12], inv[12], ch[3], fw[3], rt[3], r1[12], r2[12], r[12], t1[12], d[12], dinv[12], rd[12];
-    if (!bone_matrix(c, avatar.actor, "Spine_1", rd) || !aim_frame_of(c, avatar.actor, ch, fw, rt)) {
+    if (!bone_matrix(c, rp->avatar.actor, "Spine_1", rd) || !aim_frame_of(c, rp->avatar.actor, ch, fw, rt)) {
         aim_unlink(c);  // (no good bone: off rather than a stale turn)
         return;
     }
-    if (aim.have_d && mtx_inv(aim.d, dinv)) mtx_mul(rd, dinv, sp);
+    if (rp->aim.have_d && mtx_inv(rp->aim.d, dinv)) mtx_mul(rd, dinv, sp);
     else memcpy(sp, rd, sizeof sp);
     if (!mtx_inv(sp, inv)) return;
     float o[3] = {sp[3], sp[7], sp[11]}, up[3] = {0, 1, 0};
-    if (aim.az != 0) {  // (horseback: tip about the aim's own side axis; aiming behind, that is the body's left)
-        float ca = cosf(aim.az / 57.29578f), sa = sinf(aim.az / 57.29578f);
+    if (rp->aim.az != 0) {  // (horseback: tip about the aim's own side axis; aiming behind, that is the body's left)
+        float ca = cosf(rp->aim.az / 57.29578f), sa = sinf(rp->aim.az / 57.29578f);
         float af[3] = {ca * fw[0] + sa * rt[0], 0, ca * fw[2] + sa * rt[2]};
         rt[0] = af[2], rt[1] = 0, rt[2] = -af[0];
     }
-    rot_about(rt, -aim.pitch / 57.29578f, o, r1);  // (about up x fwd a positive angle tips forward down)
-    rot_about(up, aim.yaw / 57.29578f, o, r2);
+    rot_about(rt, -rp->aim.pitch / 57.29578f, o, r1);  // (about up x fwd a positive angle tips forward down)
+    rot_about(up, rp->aim.yaw / 57.29578f, o, r2);
     mtx_mul(r2, r1, r);
     mtx_mul(inv, r, t1);
     mtx_mul(t1, sp, d);
@@ -420,11 +410,11 @@ static void aim_frame(Cpu *c) {
     float dn[12] = {r9[0], r9[1], r9[2], 0, r9[3], r9[4], r9[5], 0, r9[6], r9[7], r9[8], 0};  // (about the bone's origin)
     for (int i = 0; i < 12; i++)
         if (!isfinite(dn[i])) { aim_unlink(c); return; }
-    memcpy((void *)(uintptr_t)(aim.node + 0x68), dn, sizeof dn);
-    memcpy(aim.d, dn, sizeof dn);
+    memcpy((void *)(uintptr_t)(rp->aim.node + 0x68), dn, sizeof dn);
+    memcpy(rp->aim.d, dn, sizeof dn);
     aim_pups_apply(c, dn);
-    aim.have_d = true;
+    rp->aim.have_d = true;
     static unsigned said;
     if ((fl & COOP_AIM_ON) && said++ % 120 == 0)
-        LOG("[coop] aim: avatar spine pitch %.0f yaw %.0f (sent %d %d flags %d)\n", aim.pitch, aim.yaw, pitch, yaw, fl);
+        LOG("[coop] aim: avatar spine pitch %.0f yaw %.0f (sent %d %d flags %d)\n", rp->aim.pitch, rp->aim.yaw, pitch, yaw, fl);
 }

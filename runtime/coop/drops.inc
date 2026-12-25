@@ -28,7 +28,7 @@
 //    area unloaded) deletes the copy too; a copy vanishing by itself is only forgotten.
 //  - The world share's pouch diff (gate.inc world_frame) must not take a pick-up of a shared drop as an acquisition
 //    of ours and send it again (the echo duplication of 7fc80d0): drops_owns_gain() tells it to skip that gain.
-// Limits: the copy has no weapon modifier (bonus). Two players picking up within the network delay both got it until
+// Limits: Two players picking up within the network delay both got it until
 // the DROPRACE fix below (2026-11-12): the guest now gives its one back.
 static bool drops_on(void) {
     static int on = -1;
@@ -195,6 +195,7 @@ struct Drop {
     int32_t life;              // weapons: durability seen last (actor +0xd4c)
     int32_t life_want;         // a copy: the original's durability, written for its first frames (-1: none)
     unsigned life_frames;
+    struct WBonus wb_want;     // (WEAPONBONUS) a copy: the original's bonus, written with its durability (kind 0: none)
     uint64_t actor, unit;
     bool ours, confirmed, sent, flying, hit_done, resting, held_last;
     bool tree;                 // (TREEDROP) a tree's drop: shared at any distance, LIVE while it lies
@@ -813,11 +814,11 @@ static void drops_throw_watch(Cpu *c, uint64_t now) {
 
 // The flying weapon against the other player's avatar (in our game): a hit is told to the other game.
 static void drops_throw_hit(struct Drop *d, const float prev[3], const float p[3], float v) {
-    if (d->hit_done || !d->flying || v < 1.5f || !pvp_on() || !avatar.actor || !avatar_alive() || avatar.frames < 6)
+    if (d->hit_done || !d->flying || v < 1.5f || !pvp_on() || !rp->avatar.actor || !avatar_alive() || rp->avatar.frames < 6)
         return;
     float pp[3];
     if (!drop_partner(pp)) return;
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float lo[3] = {am[3], am[7] + PVP_BODY_LO, am[11]}, hi[3] = {am[3], am[7] + PVP_BODY_HI, am[11]};
     float dist = seg_seg(prev, p, lo, hi);
     float dir[3] = {p[0] - prev[0], 0, p[2] - prev[2]}, l = sqrtf(dir[0] * dir[0] + dir[2] * dir[2]);
@@ -1246,6 +1247,8 @@ static void drops_ev(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         if (throwreplay_on() && smooth_throw_on()) drop_rs_push(x, &e, now);  // (THROWREPLAY: its first sample)
     }
     if (!strncmp(e.name, "Weapon_", 7) && e.life >= 0) x->life_want = e.life;
+    struct WBonus wb[WB_MAX];
+    if (wb_unpack(e.name, sizeof e.name, wb)) x->wb_want = wb[0];
     LOG("[coop] drops: the other player dropped %s (id %08x, durability %d%s): made here at %.1f %.1f %.1f (actor %llx, "
         "%.0f m from us)\n", e.name, e.id, e.life,
         e.flags & COOP_DROP_F_UPDATE ? ", resting there" : e.flags & COOP_DROP_F_MOVING ? ", still falling there" : "", at[0],
@@ -1709,9 +1712,10 @@ static void drops_frame(Cpu *c) {
         // seconds later stuck until the pick-up, 2026-11-11. Whether the pouch then holds that value: NOT checked)
         if (alive && d->life_want >= 0 && d->life_frames < 60) {
             ST32(d->actor + DROP_LIFE_OFS, (uint32_t)d->life_want);
+            if (d->wb_want.kind) wb_actor_set(d->actor, &d->wb_want);
             if (++d->life_frames == 60)
-                LOG("[coop] drops: copy of %s: durability %d after 60 frames (wanted %d)\n", d->name,
-                    (int)LD32(d->actor + DROP_LIFE_OFS), d->life_want);
+                LOG("[coop] drops: copy of %s: durability %d after 60 frames (wanted %d), bonus %08x\n", d->name,
+                    (int)LD32(d->actor + DROP_LIFE_OFS), d->life_want, d->wb_want.kind);
         }
         if (alive && !strncmp(d->name, "Weapon_", 7)) d->life = (int32_t)LD32(d->actor + DROP_LIFE_OFS);
         if (!alive || on_us) {
@@ -1848,6 +1852,8 @@ static void drops_frame(Cpu *c) {
             if ((e.flags & COOP_DROP_F_MOVING) && !paused && dropvel_on())  // (102) the copy flies on with it
                 for (int k = 0; k < 3; k++) e.vel[k] = isfinite(d->vel[k]) ? fmaxf(-60.0f, fminf(60.0f, d->vel[k])) : 0;
             snprintf(e.name, sizeof e.name, "%s", d->name);
+            struct WBonus wb;
+            if (wb_actor_get(d->actor, d->name, &wb)) wb_pack(e.name, sizeof e.name, &wb, 1);  // (WEAPONBONUS, #176)
             bool ok = coop_net_send_event(COOP_EV_DROP, &e, sizeof e);
             if (ok) {
                 if (send_mid) d->mid_updates++;

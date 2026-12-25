@@ -173,7 +173,7 @@ static void astree_hooks_init(void) {}
 static void lightning_hooks_init(void) {}
 static void elemarrow_hooks_init(void) {}
 static void treelink_hooks_init(void) {}
-static struct { uint64_t actor; } avatar;
+#include "coop/player_state.inc"  // the real per-player state (rp)
 typedef struct RemoteAv {
     uint64_t actor;
     int pid;

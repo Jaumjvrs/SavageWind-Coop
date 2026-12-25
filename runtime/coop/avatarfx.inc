@@ -26,8 +26,7 @@ static const char *const coop_fx_prop_names[COOP_FX_PROPS] = {
     "濡れ具合", "状態", "盾サーフィン時の盾角度", "速度"};
 #define XL_TYPE_FLOAT 2
 
-struct FxMap { uint64_t ui; int idx[COOP_FX_PROPS]; int type[COOP_FX_PROPS]; int found; };
-static struct FxMap fx_player_map, fx_avatar_map;
+static struct FxMap fx_player_map;
 
 // The actor's XLink user instance: XL_ELINK (+0x48) effects, XL_SLINK (+0x50) sounds (coop/avatarsnd.inc).
 #define XL_ELINK 0x48
@@ -92,19 +91,19 @@ static void xl_write(const struct FxMap *m, const CoopAsTree *t);
 static void fx_write(uint64_t actor, const CoopAsTree *t) {
     static int on = -1;
     if (on < 0) on = sw_on(FXPROPS);
-    if (!on || !(t->flags & COOP_ASTREE_FX) || !fx_map(actor, &fx_avatar_map, "avatar effect")) return;
-    xl_write(&fx_avatar_map, t);
+    if (!on || !(t->flags & COOP_ASTREE_FX) || !fx_map(actor, &rp->fx_avatar_map, "avatar effect")) return;
+    xl_write(&rp->fx_avatar_map, t);
 }
 // (2026-11-15) While the partner swims, the avatar's InWater ring reads モデル表示状態 (index 3) and 深さ(Rea) (12) all
 // the time (watched Switch containers): every writer must put the SAME value there, or the ring flips between assets
 // each frame. avl.fx_swim_fix: model shown 1.0, depth the sender's when it is a swimming depth (> 0.35) else 1.7.
 static bool rip_tracing;  // (ripple trace window: log every changed avatar value)
 static uint32_t fx_fixed(int i, uint32_t v) {
-    if (!avl.fx_swim_fix || (i != 3 && i != 12)) return v;
+    if (!rp->avl.fx_swim_fix || (i != 3 && i != 12)) return v;
     float f;
     memcpy(&f, &v, 4);
     if (i == 3) f = 1.0f;
-    else if (!(isfinite(f) && f > (avl.fx_wade ? 0.02f : 0.35f) && f < 100.0f)) f = 1.7f;  // (wading: its own depth)
+    else if (!(isfinite(f) && f > (rp->avl.fx_wade ? 0.02f : 0.35f) && f < 100.0f)) f = 1.7f;  // (wading: its own depth)
     memcpy(&v, &f, 4);
     return v;
 }
@@ -115,14 +114,14 @@ static void xl_write(const struct FxMap *m, const CoopAsTree *t) {
     for (int i = 0; i < COOP_FX_PROPS; i++) {
         int k = m->idx[i];
         if (k < 0 || !(t->fx_mask >> i & 1)) continue;
-        uint32_t v = m == &fx_avatar_map && m->type[i] == XL_TYPE_FLOAT ? fx_fixed(i, t->fx[i]) : t->fx[i];
+        uint32_t v = m == &rp->fx_avatar_map && m->type[i] == XL_TYPE_FLOAT ? fx_fixed(i, t->fx[i]) : t->fx[i];
         if (m->type[i] == XL_TYPE_FLOAT) {
             float f;
             memcpy(&f, &v, 4);
             if (!isfinite(f)) continue;
         }
         if (LD32(vals + (uint64_t)k * 4) != v) {
-            if (m == &fx_avatar_map && rip_tracing)
+            if (m == &rp->fx_avatar_map && rip_tracing)
                 LOG("[coop] fx: ripple trace %s write %s (idx %d): %08x (%.3f) -> %08x (%.3f)\n", xl_who,
                     coop_fx_prop_names[i], k, LD32(vals + (uint64_t)k * 4), *(const float *)(uintptr_t)(vals + (uint64_t)k * 4), v,
                     *(const float *)&v);
@@ -175,18 +174,18 @@ static bool charge_fx_on(void) {
 static void charge_fx(Cpu *c, unsigned lv, const char *as) {
     // (coop-multi: static unsigned last; -> per avatar, avl)
     static unsigned said;
-    if (!charge_fx_on() || !avatar.actor || !avatar_alive()) return;
+    if (!charge_fx_on() || !rp->avatar.actor || !avatar_alive()) return;
     // CutChargeWait can start before the game clears the previous attack's level. Wait for the reset
     // before playing flashes. CutChargeLswordSpin never enters this hold.
     bool holding = charge_hold_as(as);
-    if (holding && !lv) avl.cf_armed = true;
+    if (holding && !lv) rp->avl.cf_armed = true;
     // If release and a level-up landed in the same packet interval, the release still carries the level.
-    if (avl.cf_armed && lv > avl.cf_last && (holding || !strcmp(as, "CutCharge") || !strcmp(as, "CutChargeF"))) {
-        bool ok = xl_event(c, avatar.actor, "ChargeLvUp", XL_EV_ELINK);
-        if (said++ < 40) LOG("[coop] fx: the other player's charge level %u -> %u: ChargeLvUp %s\n", avl.cf_last, lv, ok ? "fired" : "not fired (no effect set)");
+    if (rp->avl.cf_armed && lv > rp->avl.cf_last && (holding || !strcmp(as, "CutCharge") || !strcmp(as, "CutChargeF"))) {
+        bool ok = xl_event(c, rp->avatar.actor, "ChargeLvUp", XL_EV_ELINK);
+        if (said++ < 40) LOG("[coop] fx: the other player's charge level %u -> %u: ChargeLvUp %s\n", rp->avl.cf_last, lv, ok ? "fired" : "not fired (no effect set)");
     }
-    avl.cf_armed &= holding;
-    avl.cf_last = holding ? lv : 0;
+    rp->avl.cf_armed &= holding;
+    rp->avl.cf_last = holding ? lv : 0;
     // (2026-11-15: the sparkles showed but the other effect did not: the white-blue swirl of the released
     // spin.) Disassembly of FUN_7100c6c6e4 (the spin state's effect call, from 0x7100c6d064): key "Kaitengiri_%d" or
     // "Kaitengiri_%d_L" (when player+0x17f1, the two-handed spin) with %d = charge level player+0x1f94 + 1, fired as
@@ -197,31 +196,31 @@ static void charge_fx(Cpu *c, unsigned lv, const char *as) {
     CoopState rs;
     double age = 99;
     if (!coop_net_get_remote(&rs, &age) || age > 0.5) return;
-    bool fresh = rs.anim == COOP_ANIM_CUT_SPIN && rs.anim_seq != avl.cf_seq_was;
-    if (rs.anim == COOP_ANIM_CUT_SPIN) avl.cf_seq_was = rs.anim_seq;
+    bool fresh = rs.anim == COOP_ANIM_CUT_SPIN && rs.anim_seq != rp->avl.cf_seq_was;
+    if (rs.anim == COOP_ANIM_CUT_SPIN) rp->avl.cf_seq_was = rs.anim_seq;
     if (!fresh) return;
     // (2026-11-15, RE: the game fires the swirl only for one-handed swords (weapon type
     // player+0xd24 == 0); the "_L" key follows player+0x17f1, not a two-handed sword. Two-handers and spears: none.)
     if (strncmp(rs.gear[COOP_GEAR_WEAPON].name, "Weapon_Sword_", 13)) return;
-    if (!avl.cf_h) avl.cf_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!avl.cf_h) return;
-    if (elink_live_effect(avl.cf_h)) {  // (the last spin's swirl, if the game still has it: gone first)
+    if (!rp->avl.cf_h) rp->avl.cf_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!rp->avl.cf_h) return;
+    if (elink_live_effect(rp->avl.cf_h)) {  // (the last spin's swirl, if the game still has it: gone first)
         Cpu saved = *c;
-        c->x[0] = avl.cf_h;
+        c->x[0] = rp->avl.cf_h;
         guest_call(c, 0x700056d010ull);  // (A_FX_KILL below: checks the id itself)
         *c = saved;
     }
-    memset((void *)(uintptr_t)avl.cf_h, 0, 0x20);
+    memset((void *)(uintptr_t)rp->avl.cf_h, 0, 0x20);
     char key[32];
     snprintf(key, sizeof key, "Kaitengiri_%u", (lv > 2 ? 2 : lv) + 1);
-    bool ok = xl_event_h(c, avatar.actor, key, XL_EV_ELINK, avl.cf_h);
+    bool ok = xl_event_h(c, rp->avatar.actor, key, XL_EV_ELINK, rp->avl.cf_h);
     if (said++ < 40) LOG("[coop] fx: the other player's spin (seq %u): %s %s\n", (unsigned)rs.anim_seq, key, ok ? "fired" : "not fired");
 }
 
 static struct { volatile int pending; char key[64]; } fx_dev;  // `coop fx <key>|props` (dev)
 static bool fx_swimming(const CoopState *rs) {
-    if (astree.active && astree.as[0] && astree.as[0] < COOP_AS_NAME_COUNT) {
-        const char *n = coop_as_names[astree.as[0]];
+    if (rp->astree.active && rp->astree.as[0] && rp->astree.as[0] < COOP_AS_NAME_COUNT) {
+        const char *n = coop_as_names[rp->astree.as[0]];
         return starts(n, "Swim") && !strstr(n, "Dead");
     }
     int a = rs->anim;
@@ -235,24 +234,22 @@ static bool fx_swimming(const CoopState *rs) {
 // ptr+0x180 |= 8; on leaving the water FUN_710056d010(&handle) kills it. NPC-class avatar: never run, so we do the
 // same. Off: SAVAGEWIND_COOP_RIPPLE=0.
 #define A_FX_KILL 0x700056d010ull
-static struct { uint64_t h, actor; bool on; float prev[3], fwd[2]; unsigned said; } rip;
 static void ripple_stop(Cpu *c) {
-    if (rip.on && elink_live_effect(rip.h)) {
+    if (rp->rip.on && elink_live_effect(rp->rip.h)) {
         Cpu saved = *c;
-        c->x[0] = rip.h;
+        c->x[0] = rp->rip.h;
         guest_call(c, A_FX_KILL);  // (checks the id itself)
         *c = saved;
     }
-    if (rip.h) memset((void *)(uintptr_t)rip.h, 0, 0x20);
-    rip.on = false;
+    if (rp->rip.h) memset((void *)(uintptr_t)rp->rip.h, 0, 0x20);
+    rp->rip.on = false;
 }
 static float RIPF(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
 static unsigned rip_fires, rip_trace;
-static uint64_t rip_water_set;  // (the avatar we marked as in the water)
 static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     static int on = -1;
     if (on < 0) on = sw_on(RIPPLE) ? (sw_text(RIPPLE) && !strcmp(sw_text(RIPPLE), "2") ? 2 : 1) : 0;
-    if (rip.actor != a) rip.on = false, rip.actor = a;  // (a new avatar: the old effect went with the old actor)
+    if (rp->rip.actor != a) rp->rip.on = false, rp->rip.actor = a;  // (a new avatar: the old effect went with the old actor)
     // (WADE, 2026-12-15, GitHub #31 Buzzina: walking in a lake shows no water effects on the partner) Measured
     // (local/probe_wade.sh): a Link wading 0.49 m deep sends 深さ(Rea) 0.49, but the avatar's own contact code writes 0
     // there every few frames (it is not in the water by its own collision), so the footstep / move effects pick the
@@ -262,8 +259,8 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     static int wade_on = -1;
     if (wade_on < 0) wade_on = sw_on(WADE);
     float wade_d = 0;
-    if (!swim && wade_on && a && fx_user(a) && astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> 12 & 1)) {
-        memcpy(&wade_d, &astree.rx.fx[12], 4);
+    if (!swim && wade_on && a && fx_user(a) && rp->astree.active && (rp->astree.rx.flags & COOP_ASTREE_FX) && (rp->astree.rx.fx_mask >> 12 & 1)) {
+        memcpy(&wade_d, &rp->astree.rx.fx[12], 4);
         if (!(isfinite(wade_d) && wade_d > 0.02f && wade_d < 3.0f)) wade_d = 0;
     }
     // (user play test 12:58, "at the edge it doesn't work as well as further in": at the water's edge the sent depth
@@ -271,19 +268,19 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // the ring. Keep the last depth until it has been gone for 0.4 s.)
     {
         uint64_t now = plat_now_ns();
-        if (wade_d > 0) avl.fx_wade_last = wade_d, avl.fx_wade_ns = now;
-        else if (!swim && wade_on && avl.fx_wade && now - avl.fx_wade_ns < 400000000ull) wade_d = avl.fx_wade_last;
+        if (wade_d > 0) rp->avl.fx_wade_last = wade_d, rp->avl.fx_wade_ns = now;
+        else if (!swim && wade_on && rp->avl.fx_wade && now - rp->avl.fx_wade_ns < 400000000ull) wade_d = rp->avl.fx_wade_last;
     }
-    if (avl.fx_wade != (wade_d > 0)) {
+    if (rp->avl.fx_wade != (wade_d > 0)) {
         LOG("[coop] fx: wade: partner %s the water (%.2f m deep)\n", wade_d > 0 ? "walks in" : "left", wade_d);
-        avl.fx_wade = wade_d > 0;
-        if (rip.on) ripple_stop(c);  // (fired again with the other state's values)
+        rp->avl.fx_wade = wade_d > 0;
+        if (rp->rip.on) ripple_stop(c);  // (fired again with the other state's values)
     }
     if (wade_d > 0) swim = true;
     if (!on || !swim || !a || !fx_user(a)) {
-        if (rip_water_set && a && rip_water_set == a) ST8(a + 0x68f, 0);  // (our in-water mark off again)
-        rip_water_set = 0;
-        avl.fx_swim_fix = false, avl.fx_wade = false;
+        if (rp->rip_water_set && a && rp->rip_water_set == a) ST8(a + 0x68f, 0);  // (our in-water mark off again)
+        rp->rip_water_set = 0;
+        rp->avl.fx_swim_fix = false, rp->avl.fx_wade = false;
         ripple_stop(c);
         return;
     }
@@ -296,28 +293,28 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
         static int wat = -1;
         if (wat < 0) wat = sw_on(RIPPLE_WATER);
         float d;
-        memcpy(&d, &astree.rx.fx[12], 4);
+        memcpy(&d, &rp->astree.rx.fx[12], 4);
         if (wade_d > 0) d = wade_d;
         else if (!(isfinite(d) && d > 0.35f && d < 100.0f)) d = 1.7f;
         if (wat) {
             float wy = RIPF(a + 0x3b4) + d;
             ST8(a + 0x68f, 1);
             memcpy((void *)(uintptr_t)(a + 0x6f0), &wy, 4);
-            rip_water_set = a;
+            rp->rip_water_set = a;
         }
     }
     const float *m = (const float *)(uintptr_t)(a + ACTOR_MTX);
-    if (!rip.h) rip.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!rip.h) return;
+    if (!rp->rip.h) rp->rip.h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!rp->rip.h) return;
     // (2026-11-15, attempt 10 probe: the apply log showed the handle's emitter-set list holding a set on the first frame
     // and empty from the next one on (ours keeps its set). Trace the first frames after each fire (3 fires): list
     // heads, the set's dirty bits and the watched values, at frame start (after fx_write).)
-    rip_tracing = rip.on && rip_fires <= 3 && rip_trace < 16;
-    if (rip.on && rip_fires <= 3 && rip_trace < 16) {
-        uint64_t p0 = LD64(rip.h), ui0 = fx_avatar_map.ui;
-        bool live = in_guest(p0) && LD32(p0 + 0x20) == LD32(rip.h + 8);
+    rip_tracing = rp->rip.on && rip_fires <= 3 && rip_trace < 16;
+    if (rp->rip.on && rip_fires <= 3 && rip_trace < 16) {
+        uint64_t p0 = LD64(rp->rip.h), ui0 = rp->fx_avatar_map.ui;
+        bool live = in_guest(p0) && LD32(p0 + 0x20) == LD32(rp->rip.h + 8);
         uint64_t v0 = in_guest(ui0) ? LD64(ui0 + 0x70) : 0;
-        struct FxMap *fm0 = &fx_avatar_map;
+        struct FxMap *fm0 = &rp->fx_avatar_map;
         LOG("[coop] fx: ripple trace fire %u frame %u: live %d list60 %s list78 %s dirty %llx | model %.2f depth %.2f hspd %.3f spd %.3f mat %d\n",
             rip_fires, rip_trace, live,
             live ? (LD64(p0 + 0x68) == p0 + 0x60 ? "empty" : "SET") : "-",
@@ -336,8 +333,8 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
     // which is what we saw. The NPC's own update or a not-yet-deep sent depth can leave other values there: force the
     // two while the partner swims, before the fire and every frame.)
     {
-        struct FxMap *fm = &fx_avatar_map;
-        avl.fx_swim_fix = true;
+        struct FxMap *fm = &rp->fx_avatar_map;
+        rp->avl.fx_swim_fix = true;
         if (fx_map(a, fm, "avatar effect")) {
             uint64_t vals = LD64(fm->ui + 0x70), dirty = 0;
             static const int want_i[2] = {3, 12};  // (coop_fx_prop_names: モデル表示状態, 深さ(Rea))
@@ -348,62 +345,62 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
                 seen_ns = plat_now_ns() + 1000000000ull, seen_n++;
                 LOG("[coop] fx: ripple props seen: model-shown %.2f depth %.2f hspeed %.3f (sent depth %.2f hspeed %.3f)\n",
                     RIPF(vals + (uint64_t)fm->idx[3] * 4), RIPF(vals + (uint64_t)fm->idx[12] * 4),
-                    RIPF(vals + (uint64_t)fm->idx[11] * 4), RIPF((uint64_t)(uintptr_t)&astree.rx.fx[12]),
-                    RIPF((uint64_t)(uintptr_t)&astree.rx.fx[11]));
+                    RIPF(vals + (uint64_t)fm->idx[11] * 4), RIPF((uint64_t)(uintptr_t)&rp->astree.rx.fx[12]),
+                    RIPF((uint64_t)(uintptr_t)&rp->astree.rx.fx[11]));
             }
             for (int j = 0; j < 2; j++) {
                 int k = fm->idx[want_i[j]];
                 if (k < 0 || fm->type[want_i[j]] != XL_TYPE_FLOAT) continue;
                 uint64_t at = vals + (uint64_t)k * 4;
-                uint32_t want = fx_fixed(want_i[j], want_i[j] == 12 ? astree.rx.fx[12] : 0);
+                uint32_t want = fx_fixed(want_i[j], want_i[j] == 12 ? rp->astree.rx.fx[12] : 0);
                 if (LD32(at) != want) ST32(at, want), dirty |= 1ull << (k & 63);
             }
             if (dirty) ST64(fm->ui + 0x68, LD64(fm->ui + 0x68) | dirty);
-            if (!rip.on && rip.said < 40)
+            if (!rp->rip.on && rp->rip.said < 40)
                 LOG("[coop] fx: ripple props: model-shown idx %d type %d = %.2f, depth idx %d type %d = %.2f\n", fm->idx[3],
                     fm->type[3], fm->idx[3] >= 0 ? RIPF(vals + (uint64_t)fm->idx[3] * 4) : -1.0f, fm->idx[12], fm->type[12],
                     fm->idx[12] >= 0 ? RIPF(vals + (uint64_t)fm->idx[12] * 4) : -1.0f);
         }
     }
     // (coop-multi: static uint64_t refire_ns; -> per avatar, avl)
-    if (!rip.on && plat_now_ns() < avl.rp_refire_ns) return;
-    if (!rip.on) {
-        memset((void *)(uintptr_t)rip.h, 0, 0x20);
+    if (!rp->rip.on && plat_now_ns() < rp->avl.rp_refire_ns) return;
+    if (!rp->rip.on) {
+        memset((void *)(uintptr_t)rp->rip.h, 0, 0x20);
         uint64_t host = a;  // (dev experiment, RIPPLE=2: fire it on our own Link's full effect set, moved to the avatar)
         if (on == 2) {
             uint64_t pinfo = player_info_ptr(), pl = pinfo ? LD64(pinfo + 0x60) : 0;
             if (in_guest(pl) && fx_user(pl)) host = pl;
         }
-        bool ok = xl_event_h(c, host, "InWater", XL_EV_ELINK, rip.h);
-        rip.on = true;
+        bool ok = xl_event_h(c, host, "InWater", XL_EV_ELINK, rp->rip.h);
+        rp->rip.on = true;
         rip_fires++, rip_trace = 0;
         {
-            uint64_t p0 = LD64(rip.h);
+            uint64_t p0 = LD64(rp->rip.h);
             if (rip_fires <= 3 && in_guest(p0))
                 LOG("[coop] fx: ripple trace fire %u at fire: list60 %s list78 %s\n", rip_fires,
                     LD64(p0 + 0x68) == p0 + 0x60 ? "empty" : "SET", LD64(p0 + 0x80) == p0 + 0x78 ? "empty" : "SET");
         }
-        rip.prev[0] = m[3], rip.prev[1] = m[7], rip.prev[2] = m[11];
+        rp->rip.prev[0] = m[3], rp->rip.prev[1] = m[7], rp->rip.prev[2] = m[11];
         float fl = sqrtf(m[2] * m[2] + m[10] * m[10]);
-        rip.fwd[0] = fl > 1e-3f ? m[2] / fl : 0, rip.fwd[1] = fl > 1e-3f ? m[10] / fl : 1;
-        if (rip.said++ < 40) LOG("[coop] fx: the other player swims: ripples %s (handle %llx id %x)\n", ok ? "on" : "failed",
-                                 (unsigned long long)LD64(rip.h), LD32(rip.h + 8));
+        rp->rip.fwd[0] = fl > 1e-3f ? m[2] / fl : 0, rp->rip.fwd[1] = fl > 1e-3f ? m[10] / fl : 1;
+        if (rp->rip.said++ < 40) LOG("[coop] fx: the other player swims: ripples %s (handle %llx id %x)\n", ok ? "on" : "failed",
+                                 (unsigned long long)LD64(rp->rip.h), LD32(rp->rip.h + 8));
     }
-    uint64_t p = LD64(rip.h);
+    uint64_t p = LD64(rp->rip.h);
     {
         static uint64_t dbg_ns;
         uint64_t now = plat_now_ns();
         if (coop_look_log() && now >= dbg_ns) {
             dbg_ns = now + 1000000000ull;
             LOG("[coop] fx: ripple handle %llx id %x live %d flags %x pos %.2f %.2f %.2f (avatar %.2f %.2f %.2f)\n",
-                (unsigned long long)p, LD32(rip.h + 8), in_guest(p) ? (int)LD32(p + 0x20) : -1,
+                (unsigned long long)p, LD32(rp->rip.h + 8), in_guest(p) ? (int)LD32(p + 0x20) : -1,
                 in_guest(p) ? LD32(p + 0x180) : 0, in_guest(p) ? RIPF(p + 0xcc) : 0.0f, in_guest(p) ? RIPF(p + 0xdc) : 0.0f,
                 in_guest(p) ? RIPF(p + 0xec) : 0.0f, m[3], m[7], m[11]);
         }
     }
-    if (!in_guest(p) || LD32(p + 0x20) != LD32(rip.h + 8)) {  // (the effect ended by itself: start it again next frame)
-        rip.on = false;
-        avl.rp_refire_ns = plat_now_ns() + 500000000ull;
+    if (!in_guest(p) || LD32(p + 0x20) != LD32(rp->rip.h + 8)) {  // (the effect ended by itself: start it again next frame)
+        rp->rip.on = false;
+        rp->avl.rp_refire_ns = plat_now_ns() + 500000000ull;
         return;
     }
     // (2026-11-15, attempt 8: the deep compare showed the object behind our Link's ring handle (+0x10) with +0x10 = 3
@@ -431,22 +428,22 @@ static void ripple_frame(Cpu *c, uint64_t a, bool swim) {
         }
         if (every > 0 && age >= (unsigned)every) {
             Cpu saved = *c;
-            c->x[0] = rip.h;
+            c->x[0] = rp->rip.h;
             guest_call(c, A_FX_KILL);
             *c = saved;
-            memset((void *)(uintptr_t)rip.h, 0, 0x20);
-            rip.on = false;  // (fired again next frame, with the values forced first)
+            memset((void *)(uintptr_t)rp->rip.h, 0, 0x20);
+            rp->rip.on = false;  // (fired again next frame, with the values forced first)
             return;
         }
     }
-    float dx = m[3] - rip.prev[0], dz = m[11] - rip.prev[2], dl = sqrtf(dx * dx + dz * dz);
-    if (dl > 0.01f && dl < 2.0f) rip.fwd[0] = dx / dl, rip.fwd[1] = dz / dl;  // (moving: its heading)
+    float dx = m[3] - rp->rip.prev[0], dz = m[11] - rp->rip.prev[2], dl = sqrtf(dx * dx + dz * dz);
+    if (dl > 0.01f && dl < 2.0f) rp->rip.fwd[0] = dx / dl, rp->rip.fwd[1] = dz / dl;  // (moving: its heading)
     else if (dl <= 0.01f) {
         float fl = sqrtf(m[2] * m[2] + m[10] * m[10]);
-        if (fl > 1e-3f) rip.fwd[0] = m[2] / fl, rip.fwd[1] = m[10] / fl;  // (still: its facing)
+        if (fl > 1e-3f) rp->rip.fwd[0] = m[2] / fl, rp->rip.fwd[1] = m[10] / fl;  // (still: its facing)
     }
-    rip.prev[0] = m[3], rip.prev[1] = m[7], rip.prev[2] = m[11];
-    float fx = rip.fwd[0], fz = rip.fwd[1];
+    rp->rip.prev[0] = m[3], rp->rip.prev[1] = m[7], rp->rip.prev[2] = m[11];
+    float fx = rp->rip.fwd[0], fz = rp->rip.fwd[1];
     // (2026-11-15, user: still no ring when standing / swimming slowly, with model shown 1 and depth 2 forced and the
     // handle live: the asset choice is ruled out.) Height check against OUR Link's own ring (player+0x2340 handle,
     // +0x2348 id) when we swim too: its matrix y minus our actor's y is the offset the game uses;
@@ -548,7 +545,7 @@ static bool wobj_ok(uint64_t q, float wy) {
 }
 static void waterobj_scan(void) {
     uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0, pl = pinfo ? LD64(pinfo + 0x60) : 0;
-    uint64_t av = avatar.actor;
+    uint64_t av = rp->avatar.actor;
     if (!in_guest(pl)) return;
     float wy = RIPF(pl + 0x20d4);
     LOG("[coop] waterobj: player %llx water y %.2f y %.2f; avatar %llx\n", (unsigned long long)pl, wy,
@@ -585,7 +582,6 @@ static void waterobj_scan(void) {
 // user. For charged attacks follow the avatar's active hold events so a spear flurry can play separate thrusts.
 // SAVAGEWIND_COOP_WEAPONFX=0 disables all weapon-puppet effects.
 enum { WFX_BLUR, WFX_SPEAR };
-static struct { uint64_t h[2], actor; uint16_t as; uint8_t seq, active; bool charged; unsigned said; } wfx;
 static uint64_t wfx_windows;
 
 static uint64_t weapon_fx_trail_data(uint64_t actor) {
@@ -601,7 +597,7 @@ static float weapon_fx_trail_frames(uint64_t data) {
     // The AS can open the hold window one frame before the model starts its new skeletal clip.
     // Starting then leaves the emitter with no trail samples. Check the same clips and frame range
     // as the native SwordBlur callback before starting it.
-    uint64_t model = LD64(avatar.actor + ACTOR_MODEL);
+    uint64_t model = LD64(rp->avatar.actor + ACTOR_MODEL);
     uint64_t blend = in_guest(model) ? LD64(model + 0xd0) : 0;
     if (!in_guest(blend)) return 0;
     uint64_t layer = LD64(blend + 0x48), table = LD64(blend + 0x68), rows = LD64(data + 0x10);
@@ -627,7 +623,7 @@ static float weapon_fx_trail_frames(uint64_t data) {
 }
 
 static bool weapon_fx_hold(Cpu *c, unsigned kind) {
-    uint64_t as = LD64(avatar.actor + 0x560), checker = LD64(0x7001d67388ull);
+    uint64_t as = LD64(rp->avatar.actor + 0x560), checker = LD64(0x7001d67388ull);
     if (!in_guest(as) || !in_guest(checker)) return false;
     Cpu saved = *c;
     c->x[0] = as, c->x[1] = kind, c->x[2] = 0, c->x[3] = 0, c->x[4] = 0;
@@ -639,7 +635,7 @@ static bool weapon_fx_hold(Cpu *c, unsigned kind) {
 }
 
 static uint64_t weapon_fx_effect(unsigned i) {
-    uint64_t h = wfx.h[i], effect = h ? LD64(h) : 0;
+    uint64_t h = rp->wfx.h[i], effect = h ? LD64(h) : 0;
     return in_guest(effect + 0x190) && LD32(effect + 0x20) == LD32(h + 8) ? effect : 0;
 }
 
@@ -650,7 +646,7 @@ static uint64_t weapon_fx_trail(void) {
 }
 
 static float weapon_fx_blur_lifetime(Cpu *c, float sample_frames) {
-    uint64_t as = LD64(avatar.actor + ACTOR_AS);
+    uint64_t as = LD64(rp->avatar.actor + ACTOR_AS);
     if (!wfx_windows) wfx_windows = (uint64_t)(uintptr_t)hle_alloc(0x188);
     if (!wfx_windows || !in_guest(as)) return 0;
     // Native SwordBlur trigger: collect active blur windows, then divide the first window's frames by
@@ -678,11 +674,11 @@ static float weapon_fx_blur_lifetime(Cpu *c, float sample_frames) {
 }
 
 static void weapon_fx_stop(Cpu *c, unsigned i, bool fade) {
-    uint64_t h = wfx.h[i];
+    uint64_t h = rp->wfx.h[i];
     if (h && elink_live_effect(h)) {
         if (!fade && i == WFX_BLUR) {
             uint64_t trail = weapon_fx_trail();
-            if (trail && LD64(trail + 8) == avatar.actor) ST64(trail + 8, 0);
+            if (trail && LD64(trail + 8) == rp->avatar.actor) ST64(trail + 8, 0);
         }
         Cpu saved = *c;
         c->x[0] = h;
@@ -692,12 +688,12 @@ static void weapon_fx_stop(Cpu *c, unsigned i, bool fade) {
     } else if (h) {
         memset((void *)(uintptr_t)h, 0, 0x20);
     }
-    wfx.active &= ~(1u << i);
+    rp->wfx.active &= ~(1u << i);
 }
 
 static void weapon_fx_kill(Cpu *c) {
     for (int i = 0; i < 2; i++) weapon_fx_stop(c, i, false);
-    wfx.actor = 0;
+    rp->wfx.actor = 0;
 }
 
 static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weapon, bool charged) {
@@ -710,32 +706,32 @@ static void weapon_fx_start(Cpu *c, unsigned i, const char *as, const char *weap
     static int trailbind_c = -1;
     static unsigned waited;
     bool bind = i == WFX_BLUR && (charged || sw_on_c(TRAILBIND, &trailbind_c));
-    uint64_t data = bind ? weapon_fx_trail_data(avatar.actor) : 0;
+    uint64_t data = bind ? weapon_fx_trail_data(rp->avatar.actor) : 0;
     float frames = data ? weapon_fx_trail_frames(data) : 0;
     if (data && !frames) {
         if (charged || ++waited < 12) return;
         data = 0;  // (not in the table: unbound)
     }
     if (i == WFX_BLUR) waited = 0;
-    if (!wfx.h[i]) wfx.h[i] = (uint64_t)(uintptr_t)hle_alloc(0x20);
-    if (!wfx.h[i]) return;
+    if (!rp->wfx.h[i]) rp->wfx.h[i] = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    if (!rp->wfx.h[i]) return;
     weapon_fx_stop(c, i, false);  // a fading instance may still occupy this handle
-    memset((void *)(uintptr_t)wfx.h[i], 0, 0x20);
-    xl_event_h(c, wfx.actor, keys[i], XL_EV_ELINK, wfx.h[i]);
+    memset((void *)(uintptr_t)rp->wfx.h[i], 0, 0x20);
+    xl_event_h(c, rp->wfx.actor, keys[i], XL_EV_ELINK, rp->wfx.h[i]);
     uint64_t effect = weapon_fx_effect(i);
     uint64_t trail = data ? weapon_fx_trail() : 0;
     if (trail) {
         float life = weapon_fx_blur_lifetime(c, frames);
-        float scale = RIPF(wfx.actor + 0x418) * RIPF(trail + 0x18);
-        ST64(trail + 8, avatar.actor);
+        float scale = RIPF(rp->wfx.actor + 0x418) * RIPF(trail + 0x18);
+        ST64(trail + 8, rp->avatar.actor);
         memcpy((void *)(uintptr_t)(trail + 0x18), &scale, sizeof scale);
         if (life > 0) {
             memcpy((void *)(uintptr_t)(effect + 0x100), &life, sizeof life);
             ST32(effect + 0x180, LD32(effect + 0x180) | 0x100);
         }
     }
-    wfx.active |= 1u << i;
-    if (wfx.said++ < 60 || coop_look_log())
+    rp->wfx.active |= 1u << i;
+    if (rp->wfx.said++ < 60 || coop_look_log())
         LOG("[coop] fx: the other player's %s with %s: %s %s%s\n", as, weapon, keys[i], effect ? "fired" : "no handle",
             trail ? " (wielder bound)" : "");
 }
@@ -749,22 +745,22 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     static int on = -1;
     if (on < 0) on = sw_on(WEAPONFX);
     if (!on) return;
-    struct Pup *p = &gear_pup[COOP_GEAR_WEAPON];
+    struct Pup *p = &rp->gear_pup[COOP_GEAR_WEAPON];
     uint64_t w = p->actor && pup_alive(p) ? p->actor : 0;
-    uint16_t as = astree.active ? astree.as[0] : 0;
-    uint8_t seq = astree.active ? astree.seq[0] : 0;
+    uint16_t as = rp->astree.active ? rp->astree.as[0] : 0;
+    uint8_t seq = rp->astree.active ? rp->astree.seq[0] : 0;
     const char *n = as && as < COOP_AS_NAME_COUNT ? coop_as_names[as] : "";
     const char *wn = rs->gear[COOP_GEAR_WEAPON].name;
     bool spear = starts(wn, "Weapon_Spear_"), lsword = starts(wn, "Weapon_Lsword_");
     bool charged = starts(n, "CutCharge");
     bool want = w && (spear || lsword || starts(wn, "Weapon_Sword_")) && starts(n, "Cut") &&
                 !charge_hold_as(n) && (!charged || charge_fx_on()) && fx_user(w);
-    if (wfx.actor != w) weapon_fx_kill(c);
-    if (!want || wfx.as != as || wfx.seq != seq)
+    if (rp->wfx.actor != w) weapon_fx_kill(c);
+    if (!want || rp->wfx.as != as || rp->wfx.seq != seq)
         for (unsigned i = 0; i < 2; i++)
-            if ((wfx.active >> i) & 1) weapon_fx_stop(c, i, wfx.charged || spearwin_fade());
+            if ((rp->wfx.active >> i) & 1) weapon_fx_stop(c, i, rp->wfx.charged || spearwin_fade());
     if (!want) return;
-    wfx.actor = w, wfx.as = as, wfx.seq = seq, wfx.charged = charged;
+    rp->wfx.actor = w, rp->wfx.as = as, rp->wfx.seq = seq, rp->wfx.charged = charged;
     // The claymore release's hold can be reported while its old spin clip is still on the model.
     // Its sampled finishing clip tells weapon_fx_start when the blade trail can actually begin.
     bool lsword_finish = lsword && !strcmp(n, "CutCharge");
@@ -777,7 +773,7 @@ static void weapon_fx_frame(Cpu *c, const CoopState *rs) {
     bool active[2] = {!charged || lsword_finish || weapon_fx_hold(c, 48),
                       spear && ((!charged && !spearwin) || weapon_fx_hold(c, 3))};
     for (unsigned i = 0; i < 2; i++) {
-        bool running = (wfx.active >> i) & 1;
+        bool running = (rp->wfx.active >> i) & 1;
         if (active[i] && !running) weapon_fx_start(c, i, n, wn, charged);
         if (!active[i] && running) weapon_fx_stop(c, i, charged || spearwin);
     }
@@ -812,29 +808,29 @@ static void wadesplash_frame(Cpu *c, uint64_t a, bool swim) {
     static int on_c = -1;
     if (!sw_on_c(WADESPLASH, &on_c) || !a || !fx_user(a)) return;
     const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
-    if (!astree.active || !(astree.rx.flags & COOP_ASTREE_FX) || !(astree.rx.fx_mask >> VS & 1)) return;
+    if (!rp->astree.active || !(rp->astree.rx.flags & COOP_ASTREE_FX) || !(rp->astree.rx.fx_mask >> VS & 1)) return;
     float v;
-    memcpy(&v, &astree.rx.fx[VS], 4);
+    memcpy(&v, &rp->astree.rx.fx[VS], 4);
     if (!isfinite(v)) return;
     uint64_t now_ms = plat_now_ns() / 1000000ull;
-    if (v < avl.af_w.vmin || now_ms - avl.af_w.vmin_t > 600) avl.af_w.vmin = v, avl.af_w.vmin_t = now_ms;
+    if (v < rp->avl.af_w.vmin || now_ms - rp->avl.af_w.vmin_t > 600) rp->avl.af_w.vmin = v, rp->avl.af_w.vmin_t = now_ms;
     const char *key = NULL;
     // (the sent depth is 0 in the air: a hop leaves the water for a moment. A take-off counts while the partner waded in
     // the last 0.4 s; a landing waits up to 0.4 s for the depth to come back, so a landing on dry ground stays dust.)
     // (swim: the partner really swims; the dive-in splash covers that)
-    uint64_t wade_ms = avl.fx_wade_ns / 1000000ull;
-    bool wading = !swim && (avl.fx_wade || now_ms - wade_ms < 400);
-    if (wading && v > 0.05f && avl.af_w.vprev <= 0.05f && now_ms - avl.af_w.jump_t > 500)
-        key = "Jump", avl.af_w.jump_t = now_ms;
-    else if (v > -0.03f && avl.af_w.vprev <= -0.03f && avl.af_w.vmin < -0.08f && now_ms - avl.af_w.vmin_t <= 600 &&
-             now_ms - avl.af_w.land_t > 500)
-        avl.af_w.land_t = now_ms, avl.af_w.land_v = avl.af_w.vmin, avl.af_w.vmin = 0,
-        avl.af_w.land_pend = true;  // (landed: water or not, below)
-    if (!key && avl.af_w.land_pend) {
-        if (now_ms - avl.af_w.land_t > 400 || swim) avl.af_w.land_pend = false;
-        else if (avl.fx_wade) key = "ReactionWater_In", avl.af_w.land_pend = false;
+    uint64_t wade_ms = rp->avl.fx_wade_ns / 1000000ull;
+    bool wading = !swim && (rp->avl.fx_wade || now_ms - wade_ms < 400);
+    if (wading && v > 0.05f && rp->avl.af_w.vprev <= 0.05f && now_ms - rp->avl.af_w.jump_t > 500)
+        key = "Jump", rp->avl.af_w.jump_t = now_ms;
+    else if (v > -0.03f && rp->avl.af_w.vprev <= -0.03f && rp->avl.af_w.vmin < -0.08f && now_ms - rp->avl.af_w.vmin_t <= 600 &&
+             now_ms - rp->avl.af_w.land_t > 500)
+        rp->avl.af_w.land_t = now_ms, rp->avl.af_w.land_v = rp->avl.af_w.vmin, rp->avl.af_w.vmin = 0,
+        rp->avl.af_w.land_pend = true;  // (landed: water or not, below)
+    if (!key && rp->avl.af_w.land_pend) {
+        if (now_ms - rp->avl.af_w.land_t > 400 || swim) rp->avl.af_w.land_pend = false;
+        else if (rp->avl.fx_wade) key = "ReactionWater_In", rp->avl.af_w.land_pend = false;
     }
-    avl.af_w.vprev = v;
+    rp->avl.af_w.vprev = v;
     if (!key) return;
     static uint64_t hs[4];
     static unsigned hi;
@@ -847,22 +843,22 @@ static void wadesplash_frame(Cpu *c, uint64_t a, bool swim) {
     // player code's water entry, ReactionWater_In, which picks its splash by 垂直速度 (<= -0.08 medium, <= -0.3 big):
     // the fall speed from just before the landing goes there, held a few frames as SPLASHVS does.)
     bool landing = strcmp(key, "Jump") != 0;
-    if (landing && fx_map(a, &fx_avatar_map, "avatar effect") && fx_avatar_map.idx[VS] >= 0) {
-        float lv = avl.af_w.land_v < -0.08f ? avl.af_w.land_v : -0.1f;
-        memcpy(&avl.af_s.vbits, &lv, 4), avl.af_s.vhold = 4;
-        uint64_t ui = fx_avatar_map.ui;
-        int k = fx_avatar_map.idx[VS];
-        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+    if (landing && fx_map(a, &rp->fx_avatar_map, "avatar effect") && rp->fx_avatar_map.idx[VS] >= 0) {
+        float lv = rp->avl.af_w.land_v < -0.08f ? rp->avl.af_w.land_v : -0.1f;
+        memcpy(&rp->avl.af_s.vbits, &lv, 4), rp->avl.af_s.vhold = 4;
+        uint64_t ui = rp->fx_avatar_map.ui;
+        int k = rp->fx_avatar_map.idx[VS];
+        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, rp->avl.af_s.vbits);
         ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
     }
     bool ok = xl_event_h(c, a, key, XL_EV_ELINK, h);
     // (the play test video 16:08: the landing ring was missing on the figure - its feet are on the stream bed, 0.2-0.5 m
     // under the surface, and the ring was drawn there, under the water. Placed at the surface: feet + the sent depth.)
-    float up = avl.fx_wade_last > 0.02f && avl.fx_wade_last < 3.0f ? avl.fx_wade_last : 0.0f;
+    float up = rp->avl.fx_wade_last > 0.02f && rp->avl.fx_wade_last < 3.0f ? rp->avl.fx_wade_last : 0.0f;
     uint64_t live = ok ? fx_place_live(c, a, h, up) : 0;
-    if (avl.af_w.n++ < 60 || coop_look_log())
+    if (rp->avl.af_w.n++ < 60 || coop_look_log())
         LOG("[coop] fx: wadesplash: the partner %s in the water: %s %s (fall speed %.3f), effect %s\n",
-            landing ? "lands" : "jumps", key, ok ? "fired" : "failed", landing ? avl.af_w.land_v : 0.0f,
+            landing ? "lands" : "jumps", key, ok ? "fired" : "failed", landing ? rp->avl.af_w.land_v : 0.0f,
             live ? "made, placed" : "none");
 }
 
@@ -872,7 +868,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     // (coop-multi: static struct { uint64_t actor; bool swim; unsigned splashes; } s; -> per avatar, avl)
     static int on = -1;
     if (on < 0) on = sw_on(SPLASH);
-    uint64_t a = avatar.actor;
+    uint64_t a = rp->avatar.actor;
     if (fx_dev.pending) {
         fx_dev.pending = 0;
         if (!strcmp(fx_dev.key, "props")) {
@@ -880,7 +876,7 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
             uint64_t pinfo = g_site.player_info ? LD64(g_site.player_info) : 0;
             xprobe_dump("player", pinfo ? LD64(pinfo + 0x60) : 0);
         } else if (!strncmp(fx_dev.key, "w:", 2)) {  // (2026-11-16) w:<key>: on the weapon puppet; w:props its properties
-            struct Pup *wp = &gear_pup[COOP_GEAR_WEAPON];
+            struct Pup *wp = &rp->gear_pup[COOP_GEAR_WEAPON];
             uint64_t w = wp->actor && pup_alive(wp) ? wp->actor : 0;
             if (!strcmp(fx_dev.key + 2, "props")) xprobe_dump("weaponpup", w);
             else LOG("[coop] fx: key %s on the weapon puppet %s -> %s\n", fx_dev.key + 2, wp->name,
@@ -889,9 +885,9 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
             LOG("[coop] fx: key %s on the avatar -> %s\n", fx_dev.key, fx_emit(c, a, fx_dev.key) ? "fired" : "no effect set");
         }
     }
-    if (avl.af_s.actor != a) avl.af_s.actor = a, avl.af_s.swim = false;
-    if (!a || avatar.frames < 30) { ripple_frame(c, a, false); return; }
-    if (astree.active) fx_write(a, &astree.rx);
+    if (rp->avl.af_s.actor != a) rp->avl.af_s.actor = a, rp->avl.af_s.swim = false;
+    if (!a || rp->avatar.frames < 30) { ripple_frame(c, a, false); return; }
+    if (rp->astree.active) fx_write(a, &rp->astree.rx);
     weapon_fx_frame(c, rs);
     bool swim = fx_swimming(rs);
     ripple_frame(c, a, swim);
@@ -906,21 +902,21 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
     if (vs_on < 0) vs_on = sw_on(SPLASHVS);
     const int VS = 8;  // coop_fx_prop_names[8] = 垂直速度
     uint64_t now_ms = plat_now_ns() / 1000000ull;
-    if (astree.active && (astree.rx.flags & COOP_ASTREE_FX) && (astree.rx.fx_mask >> VS & 1) && !swim) {
+    if (rp->astree.active && (rp->astree.rx.flags & COOP_ASTREE_FX) && (rp->astree.rx.fx_mask >> VS & 1) && !swim) {
         float v;
-        memcpy(&v, &astree.rx.fx[VS], 4);
-        if (isfinite(v) && (v < avl.af_s.vmin || now_ms - avl.af_s.vmin_t > 500)) avl.af_s.vmin = v, avl.af_s.vmin_t = now_ms;
+        memcpy(&v, &rp->astree.rx.fx[VS], 4);
+        if (isfinite(v) && (v < rp->avl.af_s.vmin || now_ms - rp->avl.af_s.vmin_t > 500)) rp->avl.af_s.vmin = v, rp->avl.af_s.vmin_t = now_ms;
     }
-    if (swim && !avl.af_s.swim && on && fx_user(a)) {
-        float v = now_ms - avl.af_s.vmin_t <= 700 && isfinite(avl.af_s.vmin) ? avl.af_s.vmin : 0.0f;
-        if (vs_on && v < -0.08f) memcpy(&avl.af_s.vbits, &v, 4), avl.af_s.vhold = 4;
+    if (swim && !rp->avl.af_s.swim && on && fx_user(a)) {
+        float v = now_ms - rp->avl.af_s.vmin_t <= 700 && isfinite(rp->avl.af_s.vmin) ? rp->avl.af_s.vmin : 0.0f;
+        if (vs_on && v < -0.08f) memcpy(&rp->avl.af_s.vbits, &v, 4), rp->avl.af_s.vhold = 4;
         float before = NAN;  // (the figure's own value at this moment: what the splash would use without SPLASHVS)
-        if (fx_map(a, &fx_avatar_map, "avatar effect") && fx_avatar_map.idx[VS] >= 0)
-            before = RIPF(LD64(fx_avatar_map.ui + 0x70) + (uint64_t)fx_avatar_map.idx[VS] * 4);
-        if (avl.af_s.vhold && fx_avatar_map.ui == fx_user(a) && fx_avatar_map.idx[VS] >= 0) {
-            uint64_t ui = fx_avatar_map.ui;
-            int k = fx_avatar_map.idx[VS];
-            ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+        if (fx_map(a, &rp->fx_avatar_map, "avatar effect") && rp->fx_avatar_map.idx[VS] >= 0)
+            before = RIPF(LD64(rp->fx_avatar_map.ui + 0x70) + (uint64_t)rp->fx_avatar_map.idx[VS] * 4);
+        if (rp->avl.af_s.vhold && rp->fx_avatar_map.ui == fx_user(a) && rp->fx_avatar_map.idx[VS] >= 0) {
+            uint64_t ui = rp->fx_avatar_map.ui;
+            int k = rp->fx_avatar_map.idx[VS];
+            ST32(LD64(ui + 0x70) + (uint64_t)k * 4, rp->avl.af_s.vbits);
             ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
         }
         // (fired with a handle, as the game's spin swirl: 'handle live' = the game made a splash effect, 'empty' = the
@@ -959,18 +955,18 @@ static void avatarfx_frame(Cpu *c, const CoopState *rs) {
                 }
             }
         }
-        if (avl.af_s.splashes++ < 50 || coop_look_log())
+        if (rp->avl.af_s.splashes++ < 50 || coop_look_log())
             LOG("[coop] fx: the other player went into the water: splash %s (fall speed %.3f%s; the figure had %.3f): handle %s%s\n", ok ? "fired" : "failed", v,
                 !vs_on ? ", SPLASHVS off" : v < -0.3f ? ", big" : v < -0.08f ? ", medium" : ", too slow: no splash", before,
                 live ? "live" : "empty", placed ? ", placed" : pos_on ? ", not placed" : ", SPLASHPOS off");
-    } else if (avl.af_s.vhold > 0 && fx_avatar_map.ui && fx_avatar_map.idx[VS] >= 0 && fx_avatar_map.ui == fx_user(a)) {
+    } else if (rp->avl.af_s.vhold > 0 && rp->fx_avatar_map.ui && rp->fx_avatar_map.idx[VS] >= 0 && rp->fx_avatar_map.ui == fx_user(a)) {
         // (keep it a few frames: the effect may read the value in the game's own XLink update, after this frame)
-        avl.af_s.vhold--;
-        uint64_t ui = fx_avatar_map.ui;
-        int k = fx_avatar_map.idx[VS];
-        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, avl.af_s.vbits);
+        rp->avl.af_s.vhold--;
+        uint64_t ui = rp->fx_avatar_map.ui;
+        int k = rp->fx_avatar_map.idx[VS];
+        ST32(LD64(ui + 0x70) + (uint64_t)k * 4, rp->avl.af_s.vbits);
         ST64(ui + 0x68, LD64(ui + 0x68) | 1ull << (k & 63));
     }
     wadesplash_frame(c, a, swim);
-    avl.af_s.swim = swim;
+    rp->avl.af_s.swim = swim;
 }

@@ -63,7 +63,7 @@ static void evcalm_frame(void) {
 }
 static bool evcalm_held(void) { return evc.held; }
 // The avatar at pos is put out of sight this frame (avatar.inc: its matrices are written EVCALM_PARK_M lower).
-// The partner (the current peer view: multi.inc swaps it with the avatar) plays an event too: its body AS is a scene
+// The partner (the current peer view: multi.inc changes it with rp) plays an event too: its body AS is a scene
 // AS (not in the name table: sent as 0), Demo* or Talk*. A free partner stays visible (EVANIM keeps it animating).
 static bool evcalm_partner_in_event(void) {
     CoopAsTree t;
@@ -156,13 +156,13 @@ static void evanim_frame(void) {
     int n = 0;
     if (evanim_on() && framepace_in_event() && local_in_world() &&
         !(towerhold_on() && (spawn_hold_tower_event(framepace_event_name()) || spawn_hold_tower_event(shold.event)))) {
-        if (avatar.actor && avatar_alive() && (!towerhold_on() || avatar.frames >= 10)) {
-            evanim_add(list, &n, avatar.actor);
-            evanim_add_puppets(list, &n, armor_pup, hr.p, gear_pup, held_pup, &glidefx_pup);
-            evanim_add_pup(list, &n, &pouch.p[0]), evanim_add_pup(list, &n, &pouch.p[1]);
+        if (rp->avatar.actor && avatar_alive() && (!towerhold_on() || rp->avatar.frames >= 10)) {
+            evanim_add(list, &n, rp->avatar.actor);
+            evanim_add_puppets(list, &n, rp->armor_pup, rp->hr.p, rp->gear_pup, rp->held_pup, &rp->glidefx_pup);
+            evanim_add_pup(list, &n, &rp->pouch.p[0]), evanim_add_pup(list, &n, &rp->pouch.p[1]);
         }
         for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
-            MultiCtx *m = multi_ctx[k];
+            PlayerState *m = multi_ctx[k];
             if (!m || !m->avatar.actor || !av_ptr_alive(m->avatar.actor, m->avatar.unit, m->avatar.unit_id)) continue;
             if (towerhold_on() && m->avatar.frames < 10) continue;
             evanim_add(list, &n, m->avatar.actor);
@@ -183,13 +183,13 @@ static void jumpwake_frame(Cpu *c) {  // Game thread, once a frame: every partne
     uint64_t list[EVANIM_MAX];
     int n = 0;
     if (local_in_world()) {
-        if (avatar.actor && avatar_alive() && avatar.frames >= 10) {
-            evanim_add(list, &n, avatar.actor);
-            evanim_add_puppets(list, &n, armor_pup, hr.p, gear_pup, held_pup, &glidefx_pup);
-            evanim_add_pup(list, &n, &pouch.p[0]), evanim_add_pup(list, &n, &pouch.p[1]);
+        if (rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 10) {
+            evanim_add(list, &n, rp->avatar.actor);
+            evanim_add_puppets(list, &n, rp->armor_pup, rp->hr.p, rp->gear_pup, rp->held_pup, &rp->glidefx_pup);
+            evanim_add_pup(list, &n, &rp->pouch.p[0]), evanim_add_pup(list, &n, &rp->pouch.p[1]);
         }
         for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
-            MultiCtx *m = multi_ctx[k];
+            PlayerState *m = multi_ctx[k];
             if (!m || !m->avatar.actor || m->avatar.frames < 10 ||
                 !av_ptr_alive(m->avatar.actor, m->avatar.unit, m->avatar.unit_id)) continue;
             evanim_add(list, &n, m->avatar.actor);
@@ -220,7 +220,7 @@ static volatile int evanim_dev;
 static void evanim_dev_frame(Cpu *c) {
     if (!evanim_dev) return;
     evanim_dev = 0;
-    uint64_t a = avatar.actor;
+    uint64_t a = rp->avatar.actor;
     static uint32_t last[6];
     if (!a || !avatar_alive()) { LOG("[coop] evanim dev: no avatar\n"); return; }
     if (evjob_actor != a) { evjob_actor = a; memset((void *)evjob_calls, 0, sizeof evjob_calls); memset(last, 0, sizeof last); }

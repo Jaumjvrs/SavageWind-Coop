@@ -261,14 +261,14 @@ static void pvp_melee(Cpu *c, uint64_t pa, const CoopState *rs, uint64_t now, bo
     if (rs->anim_seq != pvp.seq_cur) pvp.seq_cur = rs->anim_seq, pvp.start_ns = now, pvp.have_prev = false;
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
-    const float *am = (const float *)(uintptr_t)(avatar.actor + ACTOR_MTX);
+    const float *am = (const float *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX);
     float apos[3] = {am[3], am[7], am[11]};
     if (dist3(apos, me) > 5.0f && !trace) { pvp.have_prev = false; return; }
     float b[12], m[12];
-    if (!bone_matrix(c, avatar.actor, "Weapon_R", b)) return;
+    if (!bone_matrix(c, rp->avatar.actor, "Weapon_R", b)) return;
     // (the bone is from the last model update, before this frame's move of the avatar: carried along, gear_frame)
     float inv[12], delta[12], bn[12];
-    if (avatar.have_prev && mtx_inv(avatar.mtx_prev, inv)) {
+    if (rp->avatar.have_prev && mtx_inv(rp->avatar.mtx_prev, inv)) {
         mtx_mul(am, inv, delta);
         mtx_mul(delta, b, bn);
         memcpy(b, bn, sizeof b);
@@ -860,14 +860,14 @@ static void pvp_wind(Cpu *c, uint64_t pa, const CoopState *rs, uint64_t now) {
     wind.seq_done = rs->anim_seq;  // (one gust per swing, whether it reaches us or not)
     float me[3];
     memcpy(me, (const void *)(uintptr_t)(player_info_ptr() + 0x88), 12);
-    float a = avatar.yaw * 3.14159265f / 180, f[2] = {sinf(a), cosf(a)};  // (yaw 0 = +z, write_mtx)
-    float dx = me[0] - avatar.pos[0], dz = me[2] - avatar.pos[2], dy = me[1] - avatar.pos[1];
+    float a = rp->avatar.yaw * 3.14159265f / 180, f[2] = {sinf(a), cosf(a)};  // (yaw 0 = +z, write_mtx)
+    float dx = me[0] - rp->avatar.pos[0], dz = me[2] - rp->avatar.pos[2], dy = me[1] - rp->avatar.pos[1];
     float along = dx * f[0] + dz * f[1], side = fabsf(-dx * f[1] + dz * f[0]);
     bool in = along > -0.3f && along < WIND_LEN && side < WIND_RADIUS + along * 0.15f && fabsf(dy) < 3.0f;
     LOG("[coop] wind: the other player swings the Korok Leaf; we are %.1f m in front, %.1f m to the side: %s\n", along,
         side, in ? "blown" : "not reached");
-    raft_gust(c, avatar.pos, f);  // (2026-11-21 RAFTGUST: our rafts in the gust, objects.inc)
-    if (in && raft_shared_ride(me, avatar.pos)) {
+    raft_gust(c, rp->avatar.pos, f);  // (2026-11-21 RAFTGUST: our rafts in the gust, objects.inc)
+    if (in && raft_shared_ride(me, rp->avatar.pos)) {
         LOG("[coop] wind: we ride the same raft: the gust goes into the sail, not knocked down (RAFTCALM)\n");
         return;
     }
@@ -1287,7 +1287,7 @@ static void pvp_frame(Cpu *c) {
         guard_fx(c, pa, from);
     }
     foe_melee_frame(c, pa, now);
-    if (!have ||!avatar.actor || !avatar_alive() || avatar.frames < 6) {
+    if (!have ||!rp->avatar.actor || !avatar_alive() || rp->avatar.frames < 6) {
         pvp.have_prev = false;
         return;
     }

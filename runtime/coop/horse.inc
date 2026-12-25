@@ -39,8 +39,6 @@ _Static_assert(sizeof horse_as_names / sizeof horse_as_names[0] == COOP_HORSE_AS
 #define HORSE_ACC_M 3.0f     // a mane / saddle / reins this close to the horse is its own
 #define HORSE_KEEP_M 150.0f  // after a dismount: sent while this close to the player...
 #define HORSE_KEEP_S 120.0   // ...for at most this long
-#define HORSE_PARTS 4        // body, mane, saddle, reins
-#define CYC_BONES 3          // (coop/cyclefx.inc) Wheel_F, Wheel_R, Handle
 #define HORSE_LAYERS 3       // layers 0..2 of a slot take turns for the main AS (layer 3: the Horseshoe overlay)
 static const char *const horse_part_name[HORSE_PARTS] = {"body", "mane", "saddle", "reins"};
 
@@ -558,27 +556,6 @@ static void horse_publish(Cpu *c) {
 }
 
 // ---- the receiver
-static struct {
-    struct Pup p[HORSE_PARTS];
-    uint8_t as[COOP_HORSE_SLOTS], seq[COOP_HORSE_SLOTS];
-    bool ready[HORSE_PARTS];            // (playing the horse's AS: replay all when one becomes ready)
-    float pos[3], rot[9], rel[12];
-    bool placed, rel_have, riding;
-    float mtx_prev[12];
-    bool have_prev;
-    CoopHorse rx;
-    volatile uint64_t targets[HORSE_PARTS];
-    volatile int have;
-    char want[HORSE_PARTS][48];
-    bool want_ok[HORSE_PARTS];
-    int kind;                           // MOUNT_* of the shown body (from its name)
-    struct {                            // (coop/cyclefx.inc) the Master Cycle puppet's wheels / handlebar
-        uint64_t actor, node[CYC_BONES];
-        bool on[CYC_BONES], failed[CYC_BONES], axis_ok[CYC_BONES], have_prev, fake_have;
-        float axis[CYC_BONES][3], spin_f, spin_r, steer, prev[12], fake[12];
-        float done[CYC_BONES], h0[2], steer_seen;  // (angle already applied per bone; handle rest direction)
-    } cyc;
-} hr;
 static void cycle_fx(Cpu *c, uint64_t body, float m[12], double dt);  // (coop/cyclefx.inc)
 static void cycle_fx_drop(Cpu *c);
 
@@ -598,33 +575,33 @@ static bool horse_target_alive(const struct Pup *p, uint64_t a) {
 }
 // (called from coop/astree.inc astree_npc_hook, after the NPC class's own per-frame input update)
 static void horse_npc_inputs(uint64_t a) {
-    if (multi_foreign() || !hr.have || !a) return;
+    if (multi_foreign() || !rp->hr.have || !a) return;
     for (int k = 0; k < HORSE_PARTS; k++)
-        if (hr.targets[k] == a && horse_target_alive(&hr.p[k], a)) { horse_write_inputs(a, &hr.rx); return; }
+        if (rp->hr.targets[k] == a && horse_target_alive(&rp->hr.p[k], a)) { horse_write_inputs(a, &rp->hr.rx); return; }
 }
 
 static void horse_drop_all(Cpu *c) {
-    hr.have = 0;
+    rp->hr.have = 0;
     cycle_fx_drop(c);  // (unlinks its bone nodes while the cycle puppet still lives)
     for (int k = 0; k < HORSE_PARTS; k++) {
-        hr.targets[k] = 0;
-        if (hr.p[k].actor) LOG("[coop] horse: %s puppet %s deleted\n", horse_part_name[k], hr.p[k].name);
-        pup_drop(c, &hr.p[k]);
-        hr.ready[k] = false;
+        rp->hr.targets[k] = 0;
+        if (rp->hr.p[k].actor) LOG("[coop] horse: %s puppet %s deleted\n", horse_part_name[k], rp->hr.p[k].name);
+        pup_drop(c, &rp->hr.p[k]);
+        rp->hr.ready[k] = false;
     }
-    memset(hr.as, 0, sizeof hr.as);
-    hr.placed = hr.rel_have = hr.have_prev = hr.riding = false;
+    memset(rp->hr.as, 0, sizeof rp->hr.as);
+    rp->hr.placed = rp->hr.rel_have = rp->hr.have_prev = rp->hr.riding = false;
 }
 // The puppet name for a sent actor name, "" when the overlay has none (pack_exists is a file test: cached per name).
 static const char *horse_puppet(int k, const char *real) {
     char want[48] = "";
     if (real[0]) snprintf(want, sizeof want, HORSE_PREFIX "%.38s", real);
-    if (strcmp(want, hr.want[k])) {
-        memcpy(hr.want[k], want, sizeof want);
-        hr.want_ok[k] = want[0] && pack_exists(want);
-        if (want[0] && !hr.want_ok[k]) LOG("[coop] horse: no puppet %s in the overlay (rebuild it: build_overlay.py)\n", want);
+    if (strcmp(want, rp->hr.want[k])) {
+        memcpy(rp->hr.want[k], want, sizeof want);
+        rp->hr.want_ok[k] = want[0] && pack_exists(want);
+        if (want[0] && !rp->hr.want_ok[k]) LOG("[coop] horse: no puppet %s in the overlay (rebuild it: build_overlay.py)\n", want);
     }
-    return hr.want_ok[k] ? hr.want[k] : "";
+    return rp->hr.want_ok[k] ? rp->hr.want[k] : "";
 }
 // Rotation smoothing: the 3x3 part blended toward the target, then made orthonormal again (columns = axes).
 static void horse_orthonormal(float r[9]) {
@@ -680,13 +657,13 @@ static void horse_reins_hands(Cpu *c, const CoopHorse *h, const float am_prev[12
     if (on < 0) on = sw_on(REINS);
     // (coop-multi: static float last[3]; -> per avatar, avl)
     // (coop-multi: static bool have_last; -> per avatar, avl)
-    uint64_t reins = hr.targets[3];
-    if (!on || !reins || !hr.targets[0]) { avl.rh_have_last = false; return; }
+    uint64_t reins = rp->hr.targets[3];
+    if (!on || !reins || !rp->hr.targets[0]) { rp->avl.rh_have_last = false; return; }
     float cur[12];
-    if (avl.rh_have_last && bone_matrix(c, reins, "Reins_5_L", cur))
-        reins_drift = sqrtf((cur[3] - avl.rh_last[0]) * (cur[3] - avl.rh_last[0]) + (cur[7] - avl.rh_last[1]) * (cur[7] - avl.rh_last[1]) +
-                            (cur[11] - avl.rh_last[2]) * (cur[11] - avl.rh_last[2]));
-    avl.rh_have_last = false;
+    if (rp->avl.rh_have_last && bone_matrix(c, reins, "Reins_5_L", cur))
+        reins_drift = sqrtf((cur[3] - rp->avl.rh_last[0]) * (cur[3] - rp->avl.rh_last[0]) + (cur[7] - rp->avl.rh_last[1]) * (cur[7] - rp->avl.rh_last[1]) +
+                            (cur[11] - rp->avl.rh_last[2]) * (cur[11] - rp->avl.rh_last[2]));
+    rp->avl.rh_have_last = false;
     // the avatar's hand bones are from its last pose (at am_prev): carried along to where it was just put (am)
     // The setter takes the bone's matrix relative to the reins skeleton's root bone Reins_Root (the bit, in the horse's
     // mouth), applied from the next frame on: measured 2026-11-14 (probe: identity -> exactly on
@@ -695,12 +672,12 @@ static void horse_reins_hands(Cpu *c, const CoopHorse *h, const float am_prev[12
     float inv[12], delta[12], rinv[12], root[12], root_now[12], pinv[12], pdelta[12];
     if (!bone_matrix(c, reins, "Reins_Root", root)) return;
     const float *rm = (const float *)(uintptr_t)(reins + ACTOR_MTX);
-    if (hr.have_prev && mtx_inv(hr.mtx_prev, pinv)) {
+    if (rp->hr.have_prev && mtx_inv(rp->hr.mtx_prev, pinv)) {
         mtx_mul(rm, pinv, pdelta);
         mtx_mul(pdelta, root, root_now);
     } else memcpy(root_now, root, sizeof root);
     if (!mtx_inv(root_now, rinv)) return;
-    bool av = avatar.actor && mtx_inv(am_prev, inv);
+    bool av = rp->avatar.actor && mtx_inv(am_prev, inv);
     if (av) mtx_mul(am, inv, delta);
     // A grip no hand holds goes where the game puts it (0x7101195f44): on the horse's Spine_2 times a fixed offset
     // (left: identity, t 0.44 0.15 -0.25; right: rotation diag(1, -1, -1), t 0.44 0.15 0.25). The setter's value
@@ -708,20 +685,20 @@ static void horse_reins_hands(Cpu *c, const CoopHorse *h, const float am_prev[12
     static const float spine_off[2][12] = {{1, 0, 0, 0.44f, 0, 1, 0, 0.15f, 0, 0, 1, -0.25f},
                                            {1, 0, 0, 0.44f, 0, -1, 0, 0.15f, 0, 0, -1, 0.25f}};
     float spine[12], spine_now[12];
-    bool sp = bone_matrix(c, hr.targets[0], "Spine_2", spine);
+    bool sp = bone_matrix(c, rp->hr.targets[0], "Spine_2", spine);
     if (sp) {
-        if (hr.have_prev && mtx_inv(hr.mtx_prev, pinv)) mtx_mul(pdelta, spine, spine_now);
+        if (rp->hr.have_prev && mtx_inv(rp->hr.mtx_prev, pinv)) mtx_mul(pdelta, spine, spine_now);
         else memcpy(spine_now, spine, sizeof spine);
     }
     static const char *const hand[2] = {"Weapon_L", "Weapon_R"}, *const grip[2] = {"Reins_5_L", "Reins_5_R"};
     for (int s = 0; s < 2; s++) {
         float hb[12], w[12], lm[12];
-        bool held = av && (h->flags & (s ? COOP_HORSE_HAND_R : COOP_HORSE_HAND_L)) && bone_matrix(c, avatar.actor, hand[s], hb);
+        bool held = av && (h->flags & (s ? COOP_HORSE_HAND_R : COOP_HORSE_HAND_L)) && bone_matrix(c, rp->avatar.actor, hand[s], hb);
         if (held) mtx_mul(delta, hb, w);
         else if (sp) mtx_mul(spine_now, spine_off[s], w);
         else continue;
         mtx_mul(rinv, w, lm);
-        if (bone_set(c, reins, grip[s], lm) && s == 0) avl.rh_last[0] = w[3], avl.rh_last[1] = w[7], avl.rh_last[2] = w[11], avl.rh_have_last = true;
+        if (bone_set(c, reins, grip[s], lm) && s == 0) rp->avl.rh_last[0] = w[3], rp->avl.rh_last[1] = w[7], rp->avl.rh_last[2] = w[11], rp->avl.rh_have_last = true;
     }
 }
 
@@ -734,7 +711,7 @@ static void horse_twin_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     float p[3];
     if (!t->found && !strcmp(name, t->name) && actor_dist(a, t->at, p) < t->r) {
         for (int k = 0; k < HORSE_PARTS; k++)
-            if (hr.p[k].actor == a) return;  // (our own puppet)
+            if (rp->hr.p[k].actor == a) return;  // (our own puppet)
         t->found = true;
     }
 }
@@ -770,7 +747,7 @@ static void horse_frame(Cpu *c) {
     }
     CoopHorse h;
     double age = 1e9;
-    bool av = avatar.actor && avatar_alive() && avatar.frames >= 6;
+    bool av = rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6;
     bool show = horse_on() && av && local_in_world() && coop_net_remote_horse(&h, &age) && age < 1.0 &&
                 (h.flags & COOP_HORSE_SHOWN);
     if (horse_report) {
@@ -778,129 +755,129 @@ static void horse_frame(Cpu *c) {
         LOG("[coop] horse report: sending %s%s%s at %.1f %.1f %.1f | received %s age %.2f flags %d | puppets %s %s %s %s at %.1f %.1f %.1f | riding %d, avatar at %.1f %.1f %.1f, reins drift %.2f\n",
             hs.part[0].actor ? hs.part[0].name : "none", hs.riding ? " (ridden)" : "", hs.part[1].actor ? " +mane" : "",
             hs.sent.mtx[3], hs.sent.mtx[7], hs.sent.mtx[11],
-            show ? h.body : "none", age < 1e8 ? age : -1.0, show ? h.flags : 0, hr.p[0].actor ? hr.p[0].name : "-",
-            hr.p[1].actor ? hr.p[1].name : "-", hr.p[2].actor ? hr.p[2].name : "-", hr.p[3].actor ? hr.p[3].name : "-",
-            hr.pos[0], hr.pos[1], hr.pos[2], (int)hr.riding, avatar.pos[0], avatar.pos[1], avatar.pos[2], reins_drift);
+            show ? h.body : "none", age < 1e8 ? age : -1.0, show ? h.flags : 0, rp->hr.p[0].actor ? rp->hr.p[0].name : "-",
+            rp->hr.p[1].actor ? rp->hr.p[1].name : "-", rp->hr.p[2].actor ? rp->hr.p[2].name : "-", rp->hr.p[3].actor ? rp->hr.p[3].name : "-",
+            rp->hr.pos[0], rp->hr.pos[1], rp->hr.pos[2], (int)rp->hr.riding, rp->avatar.pos[0], rp->avatar.pos[1], rp->avatar.pos[2], reins_drift);
     }
     // (coop-multi: static uint64_t twin_ns; -> per avatar, avl)
     // (coop-multi: static bool twin; -> per avatar, avl)
     int kind = show ? mount_kind(h.body) : -1;
     if (show && !mount_kind_on(kind)) show = false;  // (not a mount we know, or that kind switched off here)
-    if (show && kind != hr.kind && (hr.p[0].actor || hr.p[1].actor || hr.p[2].actor || hr.p[3].actor)) horse_drop_all(c);
-    if (show && kind != hr.kind) LOG("[coop] horse: the partner's mount is a %s (%s)\n", mount_kind_name[kind], h.body);
-    if (show) hr.kind = kind;
+    if (show && kind != rp->hr.kind && (rp->hr.p[0].actor || rp->hr.p[1].actor || rp->hr.p[2].actor || rp->hr.p[3].actor)) horse_drop_all(c);
+    if (show && kind != rp->hr.kind) LOG("[coop] horse: the partner's mount is a %s (%s)\n", mount_kind_name[kind], h.body);
+    if (show) rp->hr.kind = kind;
     if (show && (kind != MOUNT_HORSE || !(h.flags & COOP_HORSE_RIDDEN))) {
-        if (now >= avl.hf_twin_ns) {
-            avl.hf_twin_ns = now + (kind == MOUNT_HORSE ? 1000000000ull : 300000000ull);
+        if (now >= rp->avl.hf_twin_ns) {
+            rp->avl.hf_twin_ns = now + (kind == MOUNT_HORSE ? 1000000000ull : 300000000ull);
             struct HorseTwin t = {{h.mtx[3], h.mtx[7], h.mtx[11]}, h.body, kind == MOUNT_HORSE ? 1.5f : MOUNT_TWIN_M, false};
             walk_actors(c, mount_body_name, horse_twin_seen, &t);
-            if (t.found != avl.hf_twin) LOG("[coop] horse puppet: %s %s\n", h.body, t.found ? "stands here in our world too: hidden" : "shown");
-            avl.hf_twin = t.found;
+            if (t.found != rp->avl.hf_twin) LOG("[coop] horse puppet: %s %s\n", h.body, t.found ? "stands here in our world too: hidden" : "shown");
+            rp->avl.hf_twin = t.found;
         }
-        if (avl.hf_twin) show = false;
+        if (rp->avl.hf_twin) show = false;
     } else
-        avl.hf_twin = false, avl.hf_twin_ns = 0;
+        rp->avl.hf_twin = false, rp->avl.hf_twin_ns = 0;
     if (!show) {
-        if (hr.p[0].actor || hr.p[1].actor || hr.p[2].actor || hr.p[3].actor) horse_drop_all(c);
+        if (rp->hr.p[0].actor || rp->hr.p[1].actor || rp->hr.p[2].actor || rp->hr.p[3].actor) horse_drop_all(c);
         return;
     }
     const char *real[HORSE_PARTS] = {h.body, h.mane, h.saddle, h.reins};
-    bool body_ok = pup_need(c, &hr.p[0], horse_puppet(0, h.body));
-    for (int k = 1; k < HORSE_PARTS; k++) pup_need(c, &hr.p[k], body_ok ? horse_puppet(k, real[k]) : "");
-    if (!body_ok) { hr.have = 0; return; }
+    bool body_ok = pup_need(c, &rp->hr.p[0], horse_puppet(0, h.body));
+    for (int k = 1; k < HORSE_PARTS; k++) pup_need(c, &rp->hr.p[k], body_ok ? horse_puppet(k, real[k]) : "");
+    if (!body_ok) { rp->hr.have = 0; return; }
     // place: smoothed toward the sent matrix (packets come 20 times a second)
     // (coop-multi: static uint64_t last_ns; -> per avatar, avl)
-    double dt = avl.hf_last_ns && now > avl.hf_last_ns ? (now - avl.hf_last_ns) / 1e9 : 1 / 60.0;
-    avl.hf_last_ns = now;
+    double dt = rp->avl.hf_last_ns && now > rp->avl.hf_last_ns ? (now - rp->avl.hf_last_ns) / 1e9 : 1 / 60.0;
+    rp->avl.hf_last_ns = now;
     float k = (float)(dt * 12 > 1 ? 1 : dt * 12), d2 = 0;
     float tp[3] = {h.mtx[3], h.mtx[7], h.mtx[11]}, tr[9] = {h.mtx[0], h.mtx[1], h.mtx[2], h.mtx[4], h.mtx[5], h.mtx[6],
                                                             h.mtx[8], h.mtx[9], h.mtx[10]};
-    for (int i = 0; i < 3; i++) d2 += (tp[i] - hr.pos[i]) * (tp[i] - hr.pos[i]);
-    if (!hr.placed || d2 > 20 * 20) k = 1;  // (new, or far: jump there)
-    for (int i = 0; i < 3; i++) hr.pos[i] += (tp[i] - hr.pos[i]) * k;
-    for (int i = 0; i < 9; i++) hr.rot[i] += (tr[i] - hr.rot[i]) * k;
-    horse_orthonormal(hr.rot);
-    hr.placed = true;
-    float m[12] = {hr.rot[0], hr.rot[1], hr.rot[2], hr.pos[0], hr.rot[3], hr.rot[4], hr.rot[5], hr.pos[1],
-                   hr.rot[6], hr.rot[7], hr.rot[8], hr.pos[2]};
-    uint64_t body = hr.p[0].actor;
-    memcpy(hr.mtx_prev, (void *)(uintptr_t)(body + ACTOR_MTX), sizeof hr.mtx_prev);
-    hr.have_prev = hr.p[0].frames > 0;
+    for (int i = 0; i < 3; i++) d2 += (tp[i] - rp->hr.pos[i]) * (tp[i] - rp->hr.pos[i]);
+    if (!rp->hr.placed || d2 > 20 * 20) k = 1;  // (new, or far: jump there)
+    for (int i = 0; i < 3; i++) rp->hr.pos[i] += (tp[i] - rp->hr.pos[i]) * k;
+    for (int i = 0; i < 9; i++) rp->hr.rot[i] += (tr[i] - rp->hr.rot[i]) * k;
+    horse_orthonormal(rp->hr.rot);
+    rp->hr.placed = true;
+    float m[12] = {rp->hr.rot[0], rp->hr.rot[1], rp->hr.rot[2], rp->hr.pos[0], rp->hr.rot[3], rp->hr.rot[4], rp->hr.rot[5], rp->hr.pos[1],
+                   rp->hr.rot[6], rp->hr.rot[7], rp->hr.rot[8], rp->hr.pos[2]};
+    uint64_t body = rp->hr.p[0].actor;
+    memcpy(rp->hr.mtx_prev, (void *)(uintptr_t)(body + ACTOR_MTX), sizeof rp->hr.mtx_prev);
+    rp->hr.have_prev = rp->hr.p[0].frames > 0;
     bool resync = false;
     for (int p = 0; p < HORSE_PARTS; p++) {
-        if (!hr.p[p].actor) { hr.ready[p] = false, hr.targets[p] = 0; continue; }
-        memcpy((void *)(uintptr_t)(hr.p[p].actor + ACTOR_MTX), m, sizeof m);
-        memcpy((void *)(uintptr_t)(hr.p[p].actor + ACTOR_MTX2), m, sizeof m);
-        hr.p[p].frames++;
-        bool ready = hr.p[p].frames >= 6;  // (its AS and model are ready by then)
-        if (ready && !hr.ready[p]) resync = true;
-        hr.ready[p] = ready;
-        hr.targets[p] = ready ? hr.p[p].actor : 0;
+        if (!rp->hr.p[p].actor) { rp->hr.ready[p] = false, rp->hr.targets[p] = 0; continue; }
+        memcpy((void *)(uintptr_t)(rp->hr.p[p].actor + ACTOR_MTX), m, sizeof m);
+        memcpy((void *)(uintptr_t)(rp->hr.p[p].actor + ACTOR_MTX2), m, sizeof m);
+        rp->hr.p[p].frames++;
+        bool ready = rp->hr.p[p].frames >= 6;  // (its AS and model are ready by then)
+        if (ready && !rp->hr.ready[p]) resync = true;
+        rp->hr.ready[p] = ready;
+        rp->hr.targets[p] = ready ? rp->hr.p[p].actor : 0;
     }
-    if (kind == MOUNT_CYCLE) cycle_fx(c, hr.targets[0], m, dt);  // (the Master Cycle: wheels roll, handlebar steers)
+    if (kind == MOUNT_CYCLE) cycle_fx(c, rp->hr.targets[0], m, dt);  // (the Master Cycle: wheels roll, handlebar steers)
     // inputs (again after the NPC class's own update: horse_npc_inputs), then the AS, all parts in the same frame
-    hr.rx = h;
-    hr.have = 1;
+    rp->hr.rx = h;
+    rp->hr.have = 1;
     for (int p = 0; p < HORSE_PARTS; p++)
-        if (hr.targets[p]) horse_write_inputs(hr.targets[p], &h);
+        if (rp->hr.targets[p]) horse_write_inputs(rp->hr.targets[p], &h);
     int tn;
     const char *const *tab = mount_as_table(kind, &tn);
     for (int s = 0; s < COOP_HORSE_SLOTS; s++) {
         if (h.as[s] >= tn) h.as[s] = 0;  // (an index past this kind's table: nothing)
-        if (!resync && h.as[s] == hr.as[s] && h.seq[s] == hr.seq[s]) continue;
+        if (!resync && h.as[s] == rp->hr.as[s] && h.seq[s] == rp->hr.seq[s]) continue;
         for (int p = 0; p < HORSE_PARTS; p++) {
-            if (!hr.targets[p]) continue;
-            if (h.as[s]) play_anim_l(c, hr.targets[p], tab[h.as[s]], s, 0);
-            else if (hr.as[s]) stop_anim_l(c, hr.targets[p], s, 0);
+            if (!rp->hr.targets[p]) continue;
+            if (h.as[s]) play_anim_l(c, rp->hr.targets[p], tab[h.as[s]], s, 0);
+            else if (rp->hr.as[s]) stop_anim_l(c, rp->hr.targets[p], s, 0);
         }
-        if (h.as[s] != hr.as[s] && (coop_look_log() || s == 0))
+        if (h.as[s] != rp->hr.as[s] && (coop_look_log() || s == 0))
             LOG("[coop] horse puppet: slot %d %s\n", s, h.as[s] ? tab[h.as[s]] : "(stopped)");
-        hr.as[s] = h.as[s], hr.seq[s] = h.seq[s];
+        rp->hr.as[s] = h.as[s], rp->hr.seq[s] = h.seq[s];
     }
     // the accessories in step with the body (separate AS instances: same phase each frame)
-    if (hr.targets[0])
+    if (rp->hr.targets[0])
         for (int p = 1; p < HORSE_PARTS; p++) {
-            if (!hr.targets[p]) continue;
+            if (!rp->hr.targets[p]) continue;
             for (int s = 0; s < COOP_HORSE_SLOTS; s++) {
-                const char *nb = as_layer_name(as_layer_rec(hr.targets[0], s, 0));
-                if (nb[0] && !strcmp(nb, as_layer_name(as_layer_rec(hr.targets[p], s, 0))))
-                    as_sync_layer(c, hr.targets[p], hr.targets[0], s, s, 0, 0);
+                const char *nb = as_layer_name(as_layer_rec(rp->hr.targets[0], s, 0));
+                if (nb[0] && !strcmp(nb, as_layer_name(as_layer_rec(rp->hr.targets[p], s, 0))))
+                    as_sync_layer(c, rp->hr.targets[p], rp->hr.targets[0], s, s, 0, 0);
             }
         }
     // the coat: on a change or a newly ready part, else checked every 15 frames (held frame, AS still playing)
     if (h.coat && horse_coat_on() && kind == MOUNT_HORSE) {
         // (coop-multi: static uint8_t shown_coat, shown_socks; -> per avatar, avl)
         // (coop-multi: static unsigned tick; -> per avatar, avl)
-        bool chg = h.coat != avl.hf_shown_coat || h.socks != avl.hf_shown_socks;
-        if (chg || resync || ++avl.hf_tick % 15 == 0)
+        bool chg = h.coat != rp->avl.hf_shown_coat || h.socks != rp->avl.hf_shown_socks;
+        if (chg || resync || ++rp->avl.hf_tick % 15 == 0)
             for (int p = 0; p < 2; p++)
-                if (hr.targets[p]) horse_coat_apply(c, hr.targets[p], p, &h, chg || resync);
-        if (chg && hr.targets[0]) {
+                if (rp->hr.targets[p]) horse_coat_apply(c, rp->hr.targets[p], p, &h, chg || resync);
+        if (chg && rp->hr.targets[0]) {
             LOG("[coop] horse puppet: coat %d socks %d (%s)%s\n", h.coat - 1, (h.socks & 31) - 1, horse_coat_as[h.socks >> 5],
-                hr.targets[1] ? ", mane too" : "");
-            avl.hf_shown_coat = h.coat, avl.hf_shown_socks = h.socks;
+                rp->hr.targets[1] ? ", mane too" : "");
+            rp->avl.hf_shown_coat = h.coat, rp->avl.hf_shown_socks = h.socks;
         }
     }
     // the rider: the avatar on the puppet's saddle bone (bones are one frame old: carried along this frame's move)
-    bool ride = (h.flags & COOP_HORSE_RIDDEN) && hr.targets[0];
-    if (ride != hr.riding) LOG("[coop] horse: avatar %s the horse puppet\n", ride ? "seated on" : "no longer on");
-    hr.riding = ride;
+    bool ride = (h.flags & COOP_HORSE_RIDDEN) && rp->hr.targets[0];
+    if (ride != rp->hr.riding) LOG("[coop] horse: avatar %s the horse puppet\n", ride ? "seated on" : "no longer on");
+    rp->hr.riding = ride;
     if (!ride) {
-        hr.rel_have = false;
+        rp->hr.rel_have = false;
         // not ridden: the grips on the horse (dev `coop horse reins`: on the standing avatar's hands)
         CoopHorse f = h;
         f.flags &= ~(COOP_HORSE_HAND_L | COOP_HORSE_HAND_R);
         if (horse_reins_dev) f.flags |= COOP_HORSE_HAND_L | COOP_HORSE_HAND_R;
         float am[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-        if (avatar.actor) memcpy(am, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof am);
+        if (rp->avatar.actor) memcpy(am, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof am);
         horse_reins_hands(c, &f, am, am);
         return;
     }
     float ref[12];
     bool bone = (h.flags & COOP_HORSE_REL_SADDLE) && bone_matrix(c, body, "Saddle_Root", ref);
-    if (bone && hr.have_prev) {
+    if (bone && rp->hr.have_prev) {
         float inv[12], delta[12], moved[12];
-        if (mtx_inv(hr.mtx_prev, inv)) {
+        if (mtx_inv(rp->hr.mtx_prev, inv)) {
             mtx_mul(m, inv, delta);
             mtx_mul(delta, ref, moved);
             memcpy(ref, moved, sizeof ref);
@@ -910,17 +887,17 @@ static void horse_frame(Cpu *c) {
         if (h.flags & COOP_HORSE_REL_SADDLE) return;  // (the puppet's bones are not there yet: avatar_frame's place)
         memcpy(ref, m, sizeof ref);
     }
-    if (!hr.rel_have) memcpy(hr.rel, h.rel, sizeof hr.rel), hr.rel_have = true;
-    for (int i = 0; i < 12; i++) hr.rel[i] += (h.rel[i] - hr.rel[i]) * k;
+    if (!rp->hr.rel_have) memcpy(rp->hr.rel, h.rel, sizeof rp->hr.rel), rp->hr.rel_have = true;
+    for (int i = 0; i < 12; i++) rp->hr.rel[i] += (h.rel[i] - rp->hr.rel[i]) * k;
     float am[12];
-    mtx_mul(ref, hr.rel, am);
+    mtx_mul(ref, rp->hr.rel, am);
     for (int i = 0; i < 12; i++)
         if (!isfinite(am[i])) return;
     float am_prev[12];
-    memcpy(am_prev, (void *)(uintptr_t)(avatar.actor + ACTOR_MTX), sizeof am_prev);
-    memcpy((void *)(uintptr_t)(avatar.actor + ACTOR_MTX), am, sizeof am);
-    memcpy((void *)(uintptr_t)(avatar.actor + ACTOR_MTX2), am, sizeof am);
+    memcpy(am_prev, (void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), sizeof am_prev);
+    memcpy((void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX), am, sizeof am);
+    memcpy((void *)(uintptr_t)(rp->avatar.actor + ACTOR_MTX2), am, sizeof am);
     horse_reins_hands(c, &h, am_prev, am);
-    avatar.pos[0] = am[3], avatar.pos[1] = am[7], avatar.pos[2] = am[11];  // (avatar_frame smooths on from here)
-    avatar.yaw = atan2f(am[2], am[0]) * 180 / 3.14159265f;
+    rp->avatar.pos[0] = am[3], rp->avatar.pos[1] = am[7], rp->avatar.pos[2] = am[11];  // (avatar_frame smooths on from here)
+    rp->avatar.yaw = atan2f(am[2], am[0]) * 180 / 3.14159265f;
 }

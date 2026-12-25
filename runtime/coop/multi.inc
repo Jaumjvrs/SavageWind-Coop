@@ -1,28 +1,14 @@
 // (coop-multi, protocol 56) More than two players: one avatar per extra player.
-// The partner's avatar (the world partner: coop_net.c) uses the avatar code's file-scope state as before. Every other
-// player gets a saved copy of all that state (a "context"): each frame, for each such player, the context is swapped
-// into the statics, coop_net_view(pid) points the remote-state calls at that player, the receive half of the avatar
-// pipeline runs (as in rt_coop_game_frame), then everything is swapped back. So the 2-player path is unchanged and
-// the avatar code is not rewritten. What the extra avatars do not do (phase 1): enemies, pvp, grass, map star, gates.
+// The avatar code works on the player rp points at (coop/player_state.inc): normally the world partner. Each frame, for
+// every other player, rp is pointed at that player's own state, coop_net_view(pid) points the remote-state calls at them,
+// the receive half of the avatar pipeline runs (as in rt_coop_game_frame), then rp goes back to the partner. So the
+// 2-player path is unchanged. What the extra avatars do not do (phase 1): enemies, pvp, grass, map star, gates.
 // SAVAGEWIND_COOP_MULTI=0: no extra avatars (the network still relays). SAVAGEWIND_COOP_MAX_AVATARS=<n>: at most n
 // extra avatars drawn (default 7).
 
-// Everything one avatar's receive path keeps between frames (coop.c avl: its function-local statics).
-#define MULTI_SWAP(X) X(avatar) X(astree) X(astree_end) X(astree_charge_lv) X(nodepos_avatar) X(gear_pup) X(armor_pup) X(held_pup) \
-    X(gtail) X(hurt_flash) X(outfit_done) X(armor_resync) X(glidefx_pup) X(pouch) X(ears) X(hr) X(rag) X(rag_pup) X(aim) \
-    X(aim_pup) X(fx_avatar_map) X(rip) X(rip_water_set) X(wfx) X(step_pup) X(snd_avatar_map) X(steps) X(avl) \
-    X(col) X(body_pup) X(hcol) X(hbody_pup) X(grass) X(magbeam) X(stasisfx) X(champ) X(fire_torch) \
-    X(grip) X(grip_node) X(boltfx) X(quiver_pup) X(nock_pup) X(upper_hold_in_hand) X(wbinds) X(fik) \
-    X(hn) X(chemfx) X(magne_snd_pup) X(eat_snd_pup) X(gearlag)
-#define MULTI_FIELD(v) __typeof__(v) v;
-typedef struct { MULTI_SWAP(MULTI_FIELD) } MultiCtx;
-#undef MULTI_FIELD
-
-static MultiCtx multi_pristine;             // the state as at start (a new context starts from it)
-static bool multi_sampled;
-static MultiCtx *multi_ctx[COOP_MAX_PLAYERS];
+static PlayerState *multi_ctx[COOP_MAX_PLAYERS];
 static uint32_t multi_wanted;
-static volatile int multi_in;               // (game thread) a context is swapped in now
+static volatile int multi_in;               // (game thread) rp points at an extra player now
 static int multi_cur = -1;                  // its player id
 
 static bool multi_on(void) {
@@ -40,38 +26,13 @@ static int multi_max_avatars(void) {
     }
     return n;
 }
-static void multi_save(MultiCtx *m) {
-#define MULTI_X(v) memcpy((void *)&m->v, (const void *)&v, sizeof v);
-    MULTI_SWAP(MULTI_X)
-#undef MULTI_X
-}
-static void multi_restore(const MultiCtx *m) {
-#define MULTI_X(v) memcpy((void *)&v, (const void *)&m->v, sizeof v);
-    MULTI_SWAP(MULTI_X)
-#undef MULTI_X
-}
-static void multi_exchange(MultiCtx *m) {
-    static MultiCtx tmp;  // (game thread only; too big for the stack with every map)
-    multi_save(&tmp);
-    multi_restore(m);
-    *m = tmp;
-}
-// First game frame, before any avatar code ran: keep the initial state.
-static void multi_snapshot(void) {
-    if (multi_sampled) return;
-    multi_save(&multi_pristine);
-    multi_sampled = true;
-    if (multi_on())
-        LOG("[coop] multi: up to %d extra avatars (%u bytes of state each)\n", multi_max_avatars(), (unsigned)sizeof(MultiCtx));
-}
-
-static bool multi_av_alive(const MultiCtx *m);
-// The NPC class's input hook (coop/astree.inc astree_npc_hook): the avatars and horse puppets of the saved contexts.
+static bool multi_av_alive(const PlayerState *m);
+// The NPC class's input hook (coop/astree.inc astree_npc_hook): the avatars and horse puppets of the extra players.
 // (Their effect / sound set inputs are not written: phase 1.)
 static void multi_npc_inputs(uint64_t a) {
-    if (!a || __atomic_load_n(&multi_in, __ATOMIC_ACQUIRE)) return;  // (in a swapped frame the statics are that context: the main hook path covers it)
+    if (!a || __atomic_load_n(&multi_in, __ATOMIC_ACQUIRE)) return;  // (while an extra player is done, the main hook path covers it)
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
-        MultiCtx *m = __atomic_load_n(&multi_ctx[p], __ATOMIC_ACQUIRE);
+        PlayerState *m = __atomic_load_n(&multi_ctx[p], __ATOMIC_ACQUIRE);
         if (!m) continue;
         if (m->astree.have)
             for (int i = 0; i < ASTREE_TARGETS; i++)
@@ -118,7 +79,7 @@ static void multi_run(Cpu *c) {
     champ_frame(c);
     hurt_flash_frame(c, &rs, have);
     ears_frame(c, &rs, have);
-    doors_frame(c, have ? avatar.actor : 0);  // (2026-11-21) doors the other player opens
+    doors_frame(c, have ? rp->avatar.actor : 0);  // (2026-11-21) doors the other player opens
     avatarsnd_frame(c, &rs, have);
     if (multibody_on()) {  // (n4) its body, its horse's body, its sword in our grass
         collide_frame(c);
@@ -131,7 +92,7 @@ static void multi_run(Cpu *c) {
 static bool multi_col_near(const float p[3], float r) {
     if (!multibody_on() || multi_in) return false;
     for (int k = 0; k < COOP_MAX_PLAYERS; k++) {
-        MultiCtx *m = multi_ctx[k];
+        PlayerState *m = multi_ctx[k];
         if (m && col_body_near(m->col.on, m->col.actor, p, r)) return true;
     }
     return false;
@@ -139,20 +100,20 @@ static bool multi_col_near(const float p[3], float r) {
 
 // (n4) rav: every other player's avatar drawn here (the partner's first) and that player's newest state, once a frame
 // after multi_frame (arrows.inc, enemies.inc use it).
-static bool multi_av_alive(const MultiCtx *m) {
+static bool multi_av_alive(const PlayerState *m) {
     return m->avatar.frames >= 6 && av_ptr_alive(m->avatar.actor, m->avatar.unit, m->avatar.unit_id);
 }
 static void rav_update(void) {
     rav_n = 0;
     double age = 99;
-    if (avatar.actor && avatar_alive() && avatar.frames >= 6) {
+    if (rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 6) {
         struct RemoteAv *r = &rav[rav_n++];
-        r->actor = avatar.actor, r->pid = coop_net_partner_id(), r->partner = true;
+        r->actor = rp->avatar.actor, r->pid = coop_net_partner_id(), r->partner = true;
         r->fresh = coop_net_get_remote(&r->rs, &age) && age < 1.0;
     }
     if (!multi_on() || multi_in) return;
     for (int p = 0; p < COOP_MAX_PLAYERS && rav_n < COOP_MAX_PLAYERS; p++) {
-        MultiCtx *m = multi_ctx[p];
+        PlayerState *m = multi_ctx[p];
         if (!m || p == coop_net_partner_id() || !multi_av_alive(m)) continue;
         struct RemoteAv *r = &rav[rav_n++];
         r->actor = m->avatar.actor, r->pid = p, r->partner = false;
@@ -231,23 +192,23 @@ static void multi_frame(Cpu *c) {
         if (!want && !(multi_wanted >> p & 1)) continue;
         if (!multi_ctx[p]) {
             if (!want) continue;
-            MultiCtx *nm = malloc(sizeof *nm);
+            PlayerState *nm = malloc(sizeof *nm);
             if (!nm) continue;
-            *nm = multi_pristine;
+            *nm = (PlayerState)PLAYER_FRESH;
             __atomic_store_n(&multi_ctx[p], nm, __ATOMIC_RELEASE);
             LOG("[coop] multi: player %d gets an avatar of its own\n", p);
         }
         multi_cur = p, multi_mine = true;
         __atomic_store_n(&multi_in, 1, __ATOMIC_SEQ_CST);
-        multi_exchange(multi_ctx[p]);
+        rp = multi_ctx[p];
         // Drain the avatar and its puppets once before parking the slot. Keep only reusable effect-handle buffers
         // (hle_alloc cannot free them). A new avatar must not inherit pointers or animation choices from this one.
         coop_net_view(want ? p : COOP_VIEW_NONE);
         multi_run(c);
         coop_net_view(-1);
-        multi_exchange(multi_ctx[p]);
+        rp = &rp_partner;
         if (!want) {
-            MultiCtx *m = multi_ctx[p];
+            PlayerState *m = multi_ctx[p];
             uint64_t charge = m->avl.cf_h, ice = m->avl.ice_h, fire = m->avl.fire_h, shock = m->avl.shock_h, ripple = m->rip.h, beam = m->magbeam.handle;
             uint64_t glide_h = m->avl.glide_h, mg_h = m->avl.mg_h, mg_move_h = m->avl.mg_move_h;
             uint64_t stasis = m->stasisfx.handles, ears_mem = m->ears.mem, champ_mem = m->champ.mem;
@@ -255,7 +216,7 @@ static void multi_frame(Cpu *c) {
             uint64_t weapon[2] = {m->wfx.h[0], m->wfx.h[1]};
             uint64_t wb_mem[3] = {m->wbinds[0].mem, m->wbinds[1].mem, m->wbinds[2].mem};
             for (int i = 0; i < HN_N; i++) bmod_release(&m->hn.n[i].node);
-            *m = multi_pristine;
+            *m = (PlayerState)PLAYER_FRESH;
             m->avl.cf_h = charge, m->avl.ice_h = ice, m->avl.fire_h = fire, m->avl.shock_h = shock, m->rip.h = ripple;
             m->avl.glide_h = glide_h, m->avl.mg_h = mg_h, m->avl.mg_move_h = mg_move_h;
             m->magbeam.handle = beam;
@@ -288,7 +249,7 @@ static void multi_report(ControlReply *r) {
     int n = 0;
     for (int p = 0; p < COOP_MAX_PLAYERS; p++) {
         if (p == me || !(live >> p & 1)) continue;
-        uint64_t a = p == partner ? avatar.actor : multi_ctx[p] ? multi_ctx[p]->avatar.actor : 0;
+        uint64_t a = p == partner ? rp->avatar.actor : multi_ctx[p] ? multi_ctx[p]->avatar.actor : 0;
         n += snprintf(buf + n, sizeof buf - (size_t)n, "%s%d:%s:%llx", n ? " " : "", p, p == partner ? "partner" : "extra",
                       (unsigned long long)a);
         if (n >= (int)sizeof buf) break;
