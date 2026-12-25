@@ -1,5 +1,22 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.6.1 (2026-12-25)
+
+For Savage Wind 0.7.2-beta.1. A small release with two fixes. The co-op protocol stays 129: 0.7.6.1 plays with 0.7.1 to 0.7.6.
+
+#### Fixed
+- **Upgrading armor made a copy when a friend was wearing the same piece** (#178, reported by rvsting). With Shared inventory, the
+  friend kept the old piece on and got the upgraded one as well. Now the friend's worn piece is upgraded too: same dye, still worn.
+  A worn piece that you sell is now gone for your friend too, as with any other shared item. Copies you already have stay.
+
+#### Changed
+- **Clearer message when the Savage Wind version doesn't match** (#177, reported by Pxlmode): it names the version you need, and
+  says that a nightly build doesn't work.
+
+#### Known
+- The player who is wearing the armor needs 0.7.6.1 for the fix. `SAVAGEWIND_COOP_ARMORSWAP=0` turns it off.
+- Tested with two games on one PC and imitated upgrades; not tested at a real Great Fairy, online, or with three or more players.
+
 ## 0.7.6 (2026-12-25)
 
 **Merry Christmas, everyone! Thank you for playing, reporting and helping.** 🎄

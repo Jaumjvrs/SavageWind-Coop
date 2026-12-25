@@ -78,6 +78,7 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         return;
     }
     if (argc >= 3 && !strcmp(argv[1], "bonus")) { wb_cmd(argc, argv, r); return; }
+    if (argc >= 3 && !strcmp(argv[1], "worn")) { worn_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "sharedinv")) { sharedinv_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "rest")) { rest_cmd(argc, argv, r); return; }
     if (argc >= 3 && !strcmp(argv[1], "korok")) { korok_cmd(argc, argv, r); return; }

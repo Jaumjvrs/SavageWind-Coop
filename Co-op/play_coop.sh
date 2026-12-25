@@ -310,7 +310,8 @@ if [[ "$SOURCE_BUILD" -eq 0 && -f "$COOP_DIR/gamelib.id" && -f "$LIBRARY.id" ]];
     have="$(tr -d '[:space:]' < "$LIBRARY.id")"
     if ! tr -d '\r' < "$COOP_DIR/gamelib.id" | grep -qxF -- "$have"; then
         echo "Error: This co-op build doesn't match your Savage Wind game library ($have)." >&2
-        echo "Set up the Savage Wind version this co-op release asks for (see coop-linux.md), then try again." >&2
+        echo "Set up the normal Savage Wind release this co-op version asks for (see coop-linux.md), then try again." >&2
+        echo "A nightly build or a newer version does not work, even if its number looks the same." >&2
         exit 1
     fi
 fi

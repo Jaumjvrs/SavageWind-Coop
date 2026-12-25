@@ -739,6 +739,8 @@ SW_VAL(STASISFX)
 
 // coop/weaponbonus.inc
 SW_ON(WEAPONBONUS)
+// coop/armorswap.inc
+SW_ON(ARMORSWAP)
 // coop/sharedinv.inc
 SW_ON(SHAREINV_LIVEPAUSE)
 SW_ON(SHARERUPEES)

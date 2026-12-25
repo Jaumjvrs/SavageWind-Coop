@@ -24,6 +24,8 @@
 #endif
 
 typedef wchar_t Path[1024];
+/* The Savage Wind release this co-op version is built for (the one whose game library gamelib.id names). */
+#define SAVAGEWIND_NEEDED L"0.7.2-beta.1"
 static wchar_t title[128] = L"Savage Wind Co-op " COOP_VERSION_FALLBACK;
 static const wchar_t setup_text[] =
     L"Setting up co-op from your game files (a few minutes, more with mods)...";
@@ -516,10 +518,18 @@ static BOOL check_gamelib_match(const wchar_t *want, const wchar_t *have, BOOL r
     }
     if (!ok) {
         const wchar_t *shown = *desc ? desc : trim(expected);
-        swprintf(err, err_cap,
-                 L"This co-op zip needs a different Savage Wind version than the one installed "
-                 L"(game library %ls, the zip needs %ls). Update normal Savage Wind (or use the "
-                 L"matching co-op zip), start it once normally, then try again.",
+        if (require_want) swprintf(err, err_cap,  /* (an update: which release it needs is not known here) */
+                 L"The new co-op version needs a different Savage Wind release than the one installed. Your "
+                 L"existing files were not changed.\n\nInstall the Savage Wind release named in the new co-op "
+                 L"version's release notes (not a nightly build), start it once normally, then update again.\n\n"
+                 L"(Installed game library %ls, needed %ls.)",
+                 inst_trimmed, shown);
+        else swprintf(err, err_cap,
+                 L"This co-op version needs the normal Savage Wind " SAVAGEWIND_NEEDED L" release, and a "
+                 L"different one is installed. A nightly build or a newer version does not work, even if its "
+                 L"number looks the same.\n\nInstall Savage Wind " SAVAGEWIND_NEEDED L" from its Releases page, start it "
+                 L"once normally, then try again. Or check if there is a newer co-op version.\n\n"
+                 L"(Installed game library %ls, needed %ls.)",
                  inst_trimmed, shown);
     }
     free(expected);

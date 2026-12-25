@@ -1031,6 +1031,8 @@ static int32_t sinv_twin_local(Cpu *c, const char *name, int32_t delta, uint64_t
     return delta;
 }
 
+#include "armorswap.inc"  // (ARMORSWAP, #178) an armor piece we wear, upgraded or sold by the partner
+
 static void sinv_drain_in(Cpu *c, uint64_t now) {
     if (!sinv.in_n) { sinv.calm_ns = 0; return; }
     if (!local_in_world() || spawn_hold()) { sinv.calm_ns = 0; return; }
@@ -1087,6 +1089,8 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
             if (delta > 0) sinv_pouch_add(c, ev->name, delta, b, bn);
             else if (delta < 0) sinv_pouch_remove_bonus(c, ev->name, -delta, b, bn);
             int32_t now_has = pouch_count_of(ev->name);
+            if (delta < 0 && now_has > 0 && now_has > had + delta && armor_lose_worn(c, ev->name, now)) now_has = pouch_count_of(ev->name);
+            if (delta > 0 && now_has > had) armor_gained(c, ev->name, now);
             sinv_sync_other_baselines(ev->name, now_has);
             if (delta > 0 && now_has > had && pickup_toast_on() && getdemo_mode() >= 0)
                 getdemo_push(ev->name);
@@ -1718,6 +1722,7 @@ static void sharedinv_frame(Cpu *c) {
         coop_net_set_hostsave(e && *e ? atoi(e) != 0 : g_settings.coop_hostsave != 0);
     }
     sinv_dev_frame(c);
+    worn_dev_frame(c);
     quest_take_frame(c);
 
     sinv_reload_watch();
