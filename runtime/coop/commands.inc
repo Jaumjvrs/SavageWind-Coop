@@ -1146,6 +1146,19 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "foodbuff") && !strcmp(argv[2], "status")) {  // coop foodbuff status (dev, FOODBUFF)
+        __atomic_store_n(&foodbuff_st.dev.pending, 1, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued (see log: [coop] foodbuff ...)");
+        return;
+    }
+    if (argc == 6 && !strcmp(argv[1], "foodbuff") && !strcmp(argv[2], "set")) {  // coop foodbuff set <0..11> <lvl> <sec> (dev)
+        foodbuff_st.dev.slot = atoi(argv[3]);
+        foodbuff_st.dev.lvl = atoi(argv[4]);
+        foodbuff_st.dev.dur = (float)atof(argv[5]);
+        __atomic_store_n(&foodbuff_st.dev.pending, 2, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued");
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "chained")) {  // coop chained 0|1 (dev): CHAINED live, for A/B tests
         chained_dev = atoi(argv[2]);
         control_field_str(r, "state", chained_dev ? "on" : "off");

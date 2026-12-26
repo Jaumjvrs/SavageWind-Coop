@@ -1,5 +1,22 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.2 (2026-12-26)
+
+For Savage Wind 0.7.2-beta.1. Adds an optional host setting to share timed food and elixir status effects when Shared inventory is on.
+The co-op protocol stays 129: 0.7.8.2 plays with 0.7.1 to 0.7.8.1 (all players need 0.7.8.2 for shared food effects to work). No rebuild
+of the co-op files.
+
+#### Added
+- **Share food effects** (#192, requested by Hatic733; **off by default** in Options > Co-op, requires Shared inventory): when turned on
+  by the host, eating a meal or elixir with a timed status effect (cold/heat/fireproof/shock resistance, attack, defense, speed, stealth)
+  applies that same buff and timer to everyone. Extra yellow hearts and stamina remain per-player (`SAVAGEWIND_COOP_FOODBUFF=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (live two-player probe verifying default-off, Host→Guest Cold Resistance, and Guest→Host
+  Attack Up lvl 3 on both HUDs via screenshots, plus all unit tests).
+- Not live-tested in this release: eating a real cooked dish from the pause menu (the probe applied buffs through BOTW's own
+  `applyPendingCookEffects` via the dev command).
+
 ## 0.7.8.1 (2026-12-26)
 
 For Savage Wind 0.7.2-beta.1. Follow-up patch fixing sky dragon sync when players arrive at different times, plus three split-screen fixes

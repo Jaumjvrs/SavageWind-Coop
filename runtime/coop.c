@@ -705,6 +705,7 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/enemyweapon.inc"  // (116, WEAPONSYNC) an enemy's weapons, the same in every game
 #include "coop/beastwp.inc"  // (129, BEASTWP, #159) Dark Beast Ganon's weak points, the same in both games
 #include "coop/dragon.inc"  // (129, DRAGONSYNC, #182) sky dragon wake sync across arrivals
+#include "coop/foodbuff.inc"  // (129, FOODBUFF, #192) optional shared food/elixir status effects
 #include "coop/hostsave.inc"  // (118, HOSTSAVE) "Host saves for everyone": the guests save / load along with the host
 
 // The game draws its frames since it was started, or restarted, and its co-op session is back: a player may be added
@@ -873,6 +874,7 @@ void rt_coop_game_frame(void) {
         castle_frame(gc);
         beastwp_frame(gc);
         dragon_frame(gc);
+        foodbuff_frame(gc);
         memories_frame(gc);
         rbscan_frame(gc);
         downed_frame(gc);

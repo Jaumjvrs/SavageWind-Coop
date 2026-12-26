@@ -31,6 +31,7 @@ static bool gate_actor_name(const char *n) { return !strncmp(n, "DgnObj_Entrance
 static bool gate_tower_name(const char *n) { return !strcmp(n, "FldObj_DownloadTerminal_A_01"); }
 static bool shared_prog_on(void);  // (106, Issue #9: sharedinv.inc)
 static void dragon_ev(const void *data, int len);  // (129, DRAGONSYNC, #182: dragon.inc)
+static void foodbuff_ev(const void *data, int len);  // (129, FOODBUFF, #192: foodbuff.inc)
 // (TOWERSOLO, 2026-12-11, user: GitHub #110) With Shared progression a tower starts with the partner far away: they
 // get MapTower_NN at any distance (the region and the travel point), without the scene. Not the Great Plateau's (both
 // pedestals at -560 1695): it raises all the towers, a story moment for both. SAVAGEWIND_COOP_TOWERSOLO=0: off.
@@ -1278,6 +1279,8 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         beam_ev(c, data, len);
     } else if (type == COOP_EV_DRAGON) {  // (dragon.inc: a partner's active sky dragon)
         dragon_ev(data, len);
+    } else if (type == COOP_EV_FOODBUFF) {  // (foodbuff.inc: host option + shared food/elixir status effects)
+        foodbuff_ev(data, len);
     } else if (type == COOP_EV_MAPMARK) {  // (mapmark.inc: a map marker placed / removed there)
         mapmark_ev(c, data, len);
     } else if (type == COOP_EV_ARROW_FLY) {  // (arrows.inc, protocol 74: the other player's arrow in flight)

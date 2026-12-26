@@ -416,6 +416,7 @@ typedef struct {
     bool coop_share_prog; // (Issue #9) host: share hearts, stamina, shrines & towers globally (off by default)
     bool coop_share_inv;  // (Issue #9) host: share inventory additions & consumptions globally (off by default)
     bool coop_share_rupees; // (108) host: share rupees too (only with shared inventory; off by default)
+    bool coop_share_buffs;  // (#192) host: share food/elixir status effects (only with shared inventory; off by default)
     bool coop_shared_story;  // (111) host: shared cutscenes (on by default; off: each player sees their own)
     bool coop_player_damage; // (111) host: players can hurt each other (on by default)
     int split_audio;     // (coop-splitaudio) split screen player 2's sound: SPLIT_AUDIO_* (runtime/split_audio.h), 0 off

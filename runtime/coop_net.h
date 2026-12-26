@@ -332,6 +332,10 @@ int coop_net_share_inv(void);
 // or solo, the host's as a guest (-1 until heard).
 void coop_net_set_share_rupees(bool on);
 int coop_net_share_rupees(void);
+// (#192, FOODBUFF) Host option "Share food effects" (only with shared inventory; off by default).
+void coop_net_set_share_buffs(bool on);
+void coop_net_set_host_share_buffs(int on);
+int coop_net_share_buffs(void);
 // (108) The session id of player pid as we know it (the host knows every guest's; a guest the host's and 0 for another
 // guest); our own id for ourselves; 0 when there is no world link. Changes when that player restarts or reconnects.
 uint64_t coop_net_player_session(int pid);
@@ -981,6 +985,16 @@ typedef struct {
     uint32_t kind;  // 0..2
     float pos[3];   // finite, y >= 0
 } CoopDragonEv;
+// (129, FOODBUFF, GitHub #192) Optional shared food/elixir status effects + host toggle (runtime/coop/foodbuff.inc).
+// Older 129 builds ignore unknown event 58.
+#define COOP_EV_FOODBUFF 58
+enum { COOP_FOODBUFF_OPT = 0, COOP_FOODBUFF_APPLY = 1 };
+typedef struct {
+    uint8_t kind, slot;
+    uint16_t pad;
+    int32_t level;
+    float duration;
+} CoopFoodBuffEv;
 // (118, HOSTSAVE) "Host saves for everyone" (the host's option, CoopNamePacket.share_opts bit 7): the host's game made a
 // manual save / an autosave (the guests make the same kind of save and remember `id` for the slot it went to), or is
 // loading the save it knows as `id` (the guests load their save with that id; 0: none known, their newest).

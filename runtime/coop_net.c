@@ -957,6 +957,7 @@ static int local_respawn = 0, host_respawn = -1;  // (106) COOP_RESPAWN_*
 static int local_share_prog = 0, host_share_prog = -1;  // (106, Issue #9)
 static int local_share_inv = 0, host_share_inv = -1;    // (106, Issue #9)
 static int local_share_rupees = 0, host_share_rupees = -1;  // (108)
+static int local_share_buffs = 0, host_share_buffs = -1;    // (#192, FOODBUFF)
 static int local_voice_range = 1, host_voice_range = -1;  // (107) 0..3 (default 1 = 30 m)
 static int local_rest_mode = 0, host_rest_mode = -1;      // (107) COOP_REST_*
 static int local_hostsave = 0, host_hostsave = -1;        // (118) "Host saves for everyone"
@@ -3607,6 +3608,26 @@ int coop_net_share_rupees(void) {
     pthread_mutex_unlock(&lock);
     return v;
 }
+void coop_net_set_share_buffs(bool on) {
+    pthread_mutex_lock(&lock);
+    local_share_buffs = on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+void coop_net_set_host_share_buffs(int on) {
+    pthread_mutex_lock(&lock);
+    int v = on < 0 ? -1 : (on ? 1 : 0);
+    if (host_share_buffs != v) {
+        host_share_buffs = v;
+        if (v >= 0) LOG("[coop] the host's shared food effects: %s\n", v ? "on" : "off");
+    }
+    pthread_mutex_unlock(&lock);
+}
+int coop_net_share_buffs(void) {
+    pthread_mutex_lock(&lock);
+    int v = running && !host_mode ? host_share_buffs : local_share_buffs;
+    pthread_mutex_unlock(&lock);
+    return v;
+}
 // (108) Player pid's session as we know it (same link rules as a dish transfer). Our own id for ourselves, 0 when that
 // player has no world link with us.
 uint64_t coop_net_player_session(int pid) {
@@ -4727,6 +4748,8 @@ void coop_net_stop(void) {
     host_respawn = -1;
     host_share_prog = -1;
     host_share_inv = -1;
+    host_share_rupees = -1;
+    host_share_buffs = -1;
     host_voice_range = -1;
     host_rest_mode = -1;
     host_story = host_pvp = host_arena = host_liveworld = host_lwhits = -1;  // (111)

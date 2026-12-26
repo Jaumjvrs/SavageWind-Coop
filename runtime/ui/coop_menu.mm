@@ -57,9 +57,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_STORY, R_LIVEWORLD, R_LWHITS, R_HOSTSAVE, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_SHARE_BUFFS, R_STORY, R_LIVEWORLD, R_LWHITS, R_HOSTSAVE, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_SHARE_BUFFS_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_WINDOWS, R_SPLIT_PAD1, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP, R_SPLIT_JOIN, R_SPLIT_SHARE,
     R_SPLIT_LAYOUT_L, R_SPLIT_WINDOWS_L, R_SPLIT_PAD1_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L, R_SPLIT_JOIN_L, R_SPLIT_SHARE_L,
@@ -205,6 +205,8 @@ const CoopMenuRow k_rows[] = {
      "Host: all players share the same inventory. Picking up or using items applies to everyone."},
     {R_SHARE_RUPEES, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share rupees",
      "Host: rupees picked up or spent apply to everyone (needs Shared inventory)."},
+    {R_SHARE_BUFFS, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share food effects",
+     "Host: timed food and elixir status effects (cold/heat/fireproof/shock resistance, attack, defense, speed, stealth) apply to everyone (needs Shared inventory)."},
     {R_STORY, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared cutscenes",
      "Host: story cutscenes play for every player nearby at once. Off: each player sees their own."},
     {R_LIVEWORLD, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Live world in menus",
@@ -231,6 +233,8 @@ const CoopMenuRow k_rows[] = {
      "Host: all players share the same inventory. Picking up or using items applies to everyone."},
     {R_SHARE_RUPEES_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share rupees",
      "Host: rupees picked up or spent apply to everyone (needs Shared inventory)."},
+    {R_SHARE_BUFFS_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share food effects",
+     "Host: timed food and elixir status effects (cold/heat/fireproof/shock resistance, attack, defense, speed, stealth) apply to everyone (needs Shared inventory)."},
     {R_STORY_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared cutscenes",
      "Host: story cutscenes play for every player nearby at once. Off: each player sees their own."},
     {R_LIVEWORLD_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Live world in menus",
@@ -479,6 +483,7 @@ bool rest_row(int id) { return id == R_REST || id == R_REST_L; }
 bool share_prog_row(int id) { return id == R_SHARE_PROG || id == R_SHARE_PROG_L; }
 bool share_inv_row(int id) { return id == R_SHARE_INV || id == R_SHARE_INV_L; }
 bool share_rupees_row(int id) { return id == R_SHARE_RUPEES || id == R_SHARE_RUPEES_L; }
+bool share_buffs_row(int id) { return id == R_SHARE_BUFFS || id == R_SHARE_BUFFS_L; }
 bool story_row(int id) { return id == R_STORY || id == R_STORY_L; }  // (111) "Shared cutscenes"
 bool pvp_row(int id) { return id == R_PVP || id == R_PVP_L; }  // (111) "Player damage"
 // (2026-11-28, LOOK; 109 LOOKS) "Your look": settings coop_look (0 Link, 1..15 the overlay's look <n>), read by
@@ -779,7 +784,7 @@ extern "C" int coop_menu_count(int id) {
     if (name_size_row(id) || arrow_size_row(id) || outline_row(id)) return 3;
     if (outline_w_row(id)) return 4;
     if (rest_row(id)) return COOP_REST_MODES;
-    if (share_prog_row(id) || share_inv_row(id) || share_rupees_row(id) || story_row(id) || pvp_row(id)) return 2;
+    if (share_prog_row(id) || share_inv_row(id) || share_rupees_row(id) || share_buffs_row(id) || story_row(id) || pvp_row(id)) return 2;
     if (look_row(id)) return look_count();
     if (id == R_VOICE || id == R_VOICE_MODE || id == R_VOICE_AGC) return 2;
     if (id == R_VOICE_RANGE) return COOP_VOICE_RANGE_COUNT;
@@ -867,6 +872,10 @@ extern "C" int coop_menu_get(int id) {
     }
     if (share_rupees_row(id)) {
         int v = ehp_guest() && coop_net_share_rupees() >= 0 ? coop_net_share_rupees() : (g_settings.coop_share_rupees ? 1 : 0);
+        return v ? 1 : 0;
+    }
+    if (share_buffs_row(id)) {
+        int v = ehp_guest() && coop_net_share_buffs() >= 0 ? coop_net_share_buffs() : (g_settings.coop_share_buffs ? 1 : 0);
         return v ? 1 : 0;
     }
     if (story_row(id)) {
@@ -967,6 +976,7 @@ extern "C" void coop_menu_set(int id, int v) {
     if (share_prog_row(id) && !ehp_guest()) g_settings.coop_share_prog = v != 0, coop_net_set_share_prog(v != 0);
     if (share_inv_row(id) && !ehp_guest()) g_settings.coop_share_inv = v != 0, coop_net_set_share_inv(v != 0);
     if (share_rupees_row(id) && !ehp_guest()) g_settings.coop_share_rupees = v != 0, coop_net_set_share_rupees(v != 0);
+    if (share_buffs_row(id) && !ehp_guest()) g_settings.coop_share_buffs = v != 0, coop_net_set_share_buffs(v != 0);
     if (story_row(id) && !ehp_guest()) g_settings.coop_shared_story = v != 0, coop_net_set_shared_story(v != 0);
     if (pvp_row(id) && !ehp_guest()) g_settings.coop_player_damage = v != 0, coop_net_set_player_damage(v != 0);
     if (look_row(id) && v >= 0 && v < look_count() && v != g_settings.coop_look) g_settings.coop_look = v, settings_save();
@@ -1019,6 +1029,10 @@ extern "C" bool coop_menu_off(int id, int) {
     if (share_rupees_row(id)) {
         int inv = ehp_guest() && coop_net_share_inv() >= 0 ? coop_net_share_inv() : (g_settings.coop_share_inv ? 1 : 0);
         return ehp_guest() || (id == R_SHARE_RUPEES && g_settings.coop_mode == COOP_MODE_JOIN) || !inv;
+    }
+    if (share_buffs_row(id)) {
+        int inv = ehp_guest() && coop_net_share_inv() >= 0 ? coop_net_share_inv() : (g_settings.coop_share_inv ? 1 : 0);
+        return ehp_guest() || (id == R_SHARE_BUFFS && g_settings.coop_mode == COOP_MODE_JOIN) || !inv;
     }
     if (look_row(id)) return fs_coop_look_count() <= 0 && g_settings.coop_look != 0;  // (no look: nothing to pick)
     if (look_apply_row(id)) return !look_pending() || coop_split_pending();
@@ -1998,6 +2012,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         row2(R_SHARE_PROG, R_SHARE_PROG_L);
         row2(R_SHARE_INV, R_SHARE_INV_L);
         row2(R_SHARE_RUPEES, R_SHARE_RUPEES_L);
+        row2(R_SHARE_BUFFS, R_SHARE_BUFFS_L);
         row2(R_STORY, R_STORY_L);
         row2(R_LIVEWORLD, R_LIVEWORLD_L);
         row2(R_LWHITS, R_LWHITS_L);

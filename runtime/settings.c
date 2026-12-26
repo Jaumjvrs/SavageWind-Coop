@@ -73,6 +73,7 @@ Settings g_settings = {
     .coop_share_prog = false,
     .coop_share_inv = false,
     .coop_share_rupees = false,
+    .coop_share_buffs = false,
     .coop_shared_story = true,
     .coop_player_damage = true,
     .split_pad = 1,
@@ -1058,6 +1059,7 @@ void settings_load(void) {
         else if (!strcmp(key, "coop_share_prog")) g_settings.coop_share_prog = atoi(val) != 0;
         else if (!strcmp(key, "coop_share_inv")) g_settings.coop_share_inv = atoi(val) != 0;
         else if (!strcmp(key, "coop_share_rupees")) g_settings.coop_share_rupees = atoi(val) != 0;
+        else if (!strcmp(key, "coop_share_buffs")) g_settings.coop_share_buffs = atoi(val) != 0;
         else if (!strcmp(key, "coop_shared_story")) g_settings.coop_shared_story = atoi(val) != 0;
         else if (!strcmp(key, "coop_player_damage")) g_settings.coop_player_damage = atoi(val) != 0;
         else if (!strcmp(key, "coop_tint")) g_settings.coop_tint = atoi(val) >= 0 && atoi(val) < 8 ? atoi(val) : 0;
@@ -1517,6 +1519,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "coop_share_prog = %d\n", g_settings.coop_share_prog ? 1 : 0);
     fprintf(f, "coop_share_inv = %d\n", g_settings.coop_share_inv ? 1 : 0);
     fprintf(f, "coop_share_rupees = %d\n", g_settings.coop_share_rupees ? 1 : 0);
+    fprintf(f, "coop_share_buffs = %d\n", g_settings.coop_share_buffs ? 1 : 0);
     fprintf(f, "coop_shared_story = %d\n", g_settings.coop_shared_story ? 1 : 0);
     fprintf(f, "coop_player_damage = %d\n", g_settings.coop_player_damage ? 1 : 0);
     fprintf(f, "split_audio = %d\n", g_settings.split_audio);
