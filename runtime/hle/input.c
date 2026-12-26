@@ -1240,6 +1240,9 @@ void input_handle_event(const SDL_Event *e) {
         }
         recompute_pad();
         break;
+    case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:  // (the order changed in Steam: a virtual pad stands for another controller now)
+        pads_motion_refresh();
+        break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:  // (the controller whose sensors the motion takes: not always the one in use)
         if (pad_focused() && !host_test && e->gsensor.which == motion_sensor_pad()) motion_sensor_event(e);
         break;
