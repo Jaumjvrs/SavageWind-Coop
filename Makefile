@@ -1101,6 +1101,16 @@ test-loop-shadow: $(B)/test_loop_shadow
 
 .PHONY: test-loop-shadow
 
+# Linux, amdgpu: the part of the game's heap a game gives the GPU beside another game's (split screen on a handheld)
+$(B)/test_heap_share: tests/test_heap_share.c runtime/nvn/vulkan/heap_share.h runtime/perfmon.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-heap-share: $(B)/test_heap_share
+	$(B)/test_heap_share
+
+.PHONY: test-heap-share
+
 # The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
 $(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h
 	@mkdir -p $(B)

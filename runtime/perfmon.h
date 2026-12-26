@@ -36,6 +36,8 @@ void perfmon_set_gpu_hint(const char *n);  // the Vulkan device's name: which GP
 void perfmon_set_vram_total(uint64_t mb);  // largest Vulkan device-local heap, fallback when sensors have no total
 #ifdef __linux__
 void perfmon_set_gpu_drm(int major, int minor);  // selected Vulkan device's render (or primary) node
+typedef struct { int64_t gtt_total, gtt_used, vram_total, vram_used; } PerfGpuMemory;  // MB, every program's
+bool perfmon_gpu_memory(PerfGpuMemory *m);  // GTT: the RAM the GPU may use. false: not an amdgpu device
 #endif
 #ifdef _WIN32
 void perfmon_set_gpu_luid(const uint8_t *luid, bool shared);  // Vulkan's 8 LUID bytes (NULL if unknown); shared on iGPUs
