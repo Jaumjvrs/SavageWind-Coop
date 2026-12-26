@@ -659,16 +659,6 @@ if [[ "$EXCLUSIVE" -eq 0 && "${SAVAGEWIND_COOP_EXCLUSIVE:-}" != "1" ]]; then
     fi
 fi
 
-if [[ ! -d "$DATA_DIR/cache" ]]; then
-    mkdir -p "$DATA_DIR/cache"
-    for cdir in "$GAME_DIR/cache" "$XDG_SW/cache"; do
-        if [[ -d "$cdir" ]]; then
-            find "$cdir" -maxdepth 1 -type f -exec cp {} "$DATA_DIR/cache/" \;
-            break
-        fi
-    done
-fi
-
 SAVE_DIR="$DATA_DIR/save"
 if [[ "$FRESH_SAVE" -eq 1 && -d "$SAVE_DIR" ]]; then
     old="$SAVE_DIR-old-$(date +%Y%m%d-%H%M%S)"
@@ -686,6 +676,23 @@ if [[ ! -d "$SAVE_DIR" ]]; then
         mkdir -p "$SAVE_DIR"
         echo "No normal save on this PC yet: the co-op game starts a new adventure."
     fi
+fi
+
+if [[ ! -d "$DATA_DIR/cache" ]]; then  # (after the save: a full disk must not cut it short)
+    mkdir -p "$DATA_DIR/cache"
+    for cdir in "$GAME_DIR/cache" "$XDG_SW/cache"; do
+        if [[ -d "$cdir" ]]; then
+            find "$cdir" -maxdepth 1 -type f -exec cp {} "$DATA_DIR/cache/" \;
+            for sub in xlate spirv text; do  # (folders: without them the pipeline list names shaders this one does not have)
+                [[ -d "$cdir/$sub" ]] || continue
+                cp -RL "$cdir/$sub" "$DATA_DIR/cache/" || {  # (-L: no link here, see "Linked data paths" above)
+                    rm -rf "${DATA_DIR:?}/cache/$sub"
+                    echo "Note: the shader cache could not be copied: the game makes it again as you play." >&2
+                }
+            done
+            break
+        fi
+    done
 fi
 
 new_room_code() {

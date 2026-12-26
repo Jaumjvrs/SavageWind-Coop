@@ -1091,6 +1091,26 @@ test-gpu-adapters: $(B)/test_gpu_adapters
 
 .PHONY: test-gpu-adapters
 
+# Split screen: players 2-4's settings file made from player 1's, their own keys kept
+$(B)/test_split_settings: tests/test_split_settings.cpp runtime/coop_split_settings.h
+	@mkdir -p $(B)
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-split-settings: $(B)/test_split_settings
+	$(B)/test_split_settings
+
+.PHONY: test-split-settings
+
+# Split screen: player 1's shader cache for the other players (Linux)
+$(B)/test_split_cache: tests/test_split_cache.cpp runtime/coop_split_cache.h
+	@mkdir -p $(B)
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-split-cache: $(B)/test_split_cache
+	$(B)/test_split_cache
+
+.PHONY: test-split-cache
+
 # AMD's driver: the shaders setup leaves to the game, a depth-compare sample in a loop (#1766)
 $(B)/test_loop_shadow: tests/test_loop_shadow.c runtime/nvn/maxwell/loop_shadow.h
 	@mkdir -p $(B)

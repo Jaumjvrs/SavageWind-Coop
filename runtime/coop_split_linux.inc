@@ -631,6 +631,41 @@ void copy_once(const fs::path &src, const fs::path &dst, bool directory) {
     }
 }
 
+// "Same settings for all players" (coop_split_settings.h), as on Windows: dst is made again from player 1's file
+bool split_read_lines(const fs::path &p, std::vector<std::string> &out) {
+    FILE *f = fopen(p.c_str(), "rbe");
+    if (!f) return false;
+    std::string line;
+    for (int c; (c = getc(f)) != EOF;) {
+        if (c == '\n') out.push_back(line), line.clear();
+        else if (c != '\r') line += (char)c;
+    }
+    if (!line.empty()) out.push_back(line);
+    bool ok = !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+void split_share_settings(const fs::path &src, const fs::path &dst) {
+    if (!g_settings.split_share_settings || !sw_on(SPLITSETTINGS)) return;
+    std::vector<std::string> p1, own;
+    if (!split_read_lines(src, p1) || p1.empty()) return;
+    if (!split_read_lines(dst, own)) return;  // (never without this player's own keys)
+    int shared = 0, kept = 0;
+    std::string out = split_merge_settings(p1, own, "\n", &shared, &kept);
+    fs::path tmp = dst;
+    tmp += ".share-tmp";
+    FILE *f = fopen(tmp.c_str(), "wbe");
+    if (!f) return;
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    ok = fclose(f) == 0 && ok;
+    if (ok && !rename(tmp.c_str(), dst.c_str()))
+        fprintf(stderr, "[coop] split: %d settings from player 1 for %s, %d of its own kept (SPLITSETTINGS)\n", shared,
+                dst.parent_path().filename().c_str(), kept);
+    else
+        unlink(tmp.c_str());
+}
+
 void copy_fonts(const fs::path &root, const fs::path &data) {
     for (const auto &entry : fs::directory_iterator(root))
         if (!strcasecmp(entry.path().extension().c_str(), ".ttf"))
@@ -650,23 +685,13 @@ fs::path prepare_data(int slot) {
         throw std::runtime_error("Player " + std::to_string(slot + 1) + "'s data folder is already in use or cannot be opened");
     copy_once(fs::absolute(fs::path(sp_session_save_dir())), data / "save", true);
     copy_once(fs::absolute(fs::path(settings_file())), data / "savagewind.ini", false);
+    split_share_settings(fs::absolute(fs::path(settings_file())), data / "savagewind.ini");
     copy_once(root / "colour-luts", data / "colour-luts", false);
     copy_fonts(root, data);
-    if (!fs::exists(fs::symlink_status(data / "cache")) && sw_on(SPLITCACHE)) {
-        fs::path src_cache = root / "cache";
-        std::error_code ec;
-        if (fs::is_directory(src_cache, ec) && !fs::is_symlink(src_cache, ec)) {
-            fs::create_directory(data / "cache", ec);
-            if (!ec) {
-                for (const auto &entry : fs::directory_iterator(src_cache, ec)) {
-                    std::error_code e2;
-                    auto st = entry.symlink_status(e2);
-                    if (!e2 && fs::is_regular_file(st))
-                        fs::copy_file(entry.path(), data / "cache" / entry.path().filename(),
-                                      fs::copy_options::skip_existing, e2);
-                }
-            }
-        }
+    if (sw_on(SPLITCACHE) && split_cache_poor(root / "cache", data / "cache")) {
+        int n = split_cache_copy(root / "cache", data / "cache");
+        fprintf(stderr, n < 0 ? "[split] player %d's shader cache could not be copied\n"
+                              : "[split] player %d's shader cache copied from player 1's (%d files)\n", slot + 1, n);
     }
     return data;
 }

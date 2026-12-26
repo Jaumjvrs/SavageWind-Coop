@@ -112,8 +112,8 @@ The commands are the same for the package and a source build.
   one of the mod looks in **Options > Co-op > Your look** (`coop_look` in `savagewind.ini`). Per-look textures,
   `Player_Animation`, and hair cloth are isolated so one player can use a character mod while another plays as vanilla
   Link without cross-contamination. In split screen, each player has their own
-  `Co-op/play/split-playerN/savagewind.ini` (copied once from player 1's), so each player can pick their own look
-  independently.
+  `Co-op/play/split-playerN/savagewind.ini` (made from player 1's at each start, with each player's own look, name,
+  controls and sound kept), so each player can pick their own look independently.
 - Off switches (same as Windows): `SAVAGEWIND_COOP_SWMMPLUS=0` disables SWMM+ integration, `SAVAGEWIND_COOP_MODSTAB=0`
   disables Mods-tab integration, and `SAVAGEWIND_COOP_MODS=0` disables all mod integration.
 
@@ -129,7 +129,8 @@ Linux shares the same co-op runtime and protocol (107) as Windows, including:
   partner arrow, **Respawn after Game Over**, **HUD Size** up to **200%** + per-element sliders, and click-to-copy
   **Room code** in the lobby (host & guest).
 - **Split screen polish:** instant guest boot splash in an up-front-sized pane, automatic Vulkan shader cache seeding
-  from Player 1's `cache/` on first boot (`SAVAGEWIND_COOP_SPLITCACHE=0` off switch), and SteamOS/Gamescope
+  from Player 1's `cache/` on first boot, and again when theirs lacks most of it (`SAVAGEWIND_COOP_SPLITCACHE=0` off
+  switch), and SteamOS/Gamescope
   `STEAM_GAME` / `_STEAM_GAME` property forwarding on the split container window.
 - **Upscalers:** Savage Wind's built-in **FSR 3.1** works on Linux Vulkan; NVIDIA DLSS and Intel XeSS DLLs are
   Windows-only in upstream Savage Wind 0.7.0.
@@ -167,6 +168,8 @@ their own game, controller (the **Player N controller** row) and data folder `Co
 - **F11** (or Alt+Enter) in any pane: the whole window fullscreen.
 - Sound: Player 2 sound can be Off, Shared speakers or Own device (Co-op > Split screen), as on Windows; players 3 and
   4 are silent.
+- **Same settings for all players** (Co-op > Split screen, on by default): the other players start with player 1's
+  graphics and gameplay settings each time; their name, look, controls and sound stay their own.
 - Off switch: `SAVAGEWIND_COOP_LINUXSPLIT=0` (the Split screen rows are hidden).
 - How it works: player 1 makes a plain X11 window and moves its own game window into it; the other players' games are
   started by player 1, each makes an X11 child window of it, and they end together with player 1.
