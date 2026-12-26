@@ -335,7 +335,26 @@ bool wm_running() {
     return check != 0;
 }
 
+// Steam's Gaming Mode on a handheld: the container is a plain window of the size set in Video > Window size, as the
+// one-player window there (winsize_gaming_mode): gamescope scales it to the screen. At the size Steam gives games
+// (1280x800 unless told otherwise; this window's with none set), each of two players has 640x800, on a 4K TV too.
+bool gaming_mode_size(WinSize *s) {
+    if (getenv("SAVAGEWIND_WINDOW") || !winsize_gaming_mode()) return false;
+    *s = winsize_gaming_mode_size();
+    return s->w > 1 && s->h > 1;
+}
+
 void apply_fullscreen() {
+    WinSize set;
+    if (g_container && gaming_mode_size(&set)) {
+        XGuard guard;
+        XWindowAttributes a;
+        if (X.XGetWindowAttributes(g_dpy, g_container, &a) && (a.width != set.w || a.height != set.h)) {
+            X.XMoveResizeWindow(g_dpy, g_container, 0, 0, (unsigned)set.w, (unsigned)set.h);
+            fprintf(stderr, "[split] window %dx%d\n", set.w, set.h);
+        }
+        return;
+    }
     bool fullscreen = g_settings.fullscreen && !getenv("SAVAGEWIND_WINDOW");
     if (g_fullscreen == fullscreen || !g_container) return;
     g_fullscreen = fullscreen;
@@ -378,6 +397,16 @@ void copy_cardinal(Window from, Window to, Atom prop) {
     if (x_cardinal(from, prop, &v)) x_set_cardinal(to, prop, v);
 }
 
+// Gaming Mode, no size set: another display, as on a dock, changes the size Steam gives the game, and gamescope resizes
+// fullscreen windows only. (A size picked comes through coop_split_apply, where the stepping stops)
+void follow_display() {
+    static WinSize was;
+    WinSize set, now = winsize_desktop();
+    if (!g_container || !gaming_mode_size(&set) || (now.w == was.w && now.h == was.h)) return;
+    was = now;
+    apply_fullscreen();
+}
+
 // Player 1: the container, and its own SDL window moved into it
 bool make_container(SDL_Window *window) {
     Window game = xwin(window);
@@ -393,6 +422,8 @@ bool make_container(SDL_Window *window) {
     int h = full_bounds ? work.h : work.h * 4 / 5;
     int x = full_bounds ? work.x : work.x + (work.w - w) / 2;
     int y = full_bounds ? work.y : work.y + (work.h - h) / 2;
+    if (WinSize set; gaming_mode_size(&set)) x = y = 0, w = set.w, h = set.h;
+    fprintf(stderr, "[split] window %dx%d\n", w, h);
     XGuard guard;
     unsigned long black = BlackPixel(g_dpy, DefaultScreen(g_dpy));
     g_container = X.XCreateSimpleWindow(g_dpy, g_root, x, y, (unsigned)w, (unsigned)h, 0, black, black);
@@ -447,6 +478,7 @@ bool make_container(SDL_Window *window) {
 // (macOS: no container; every player's game places its own window)
 void publish_panes() {}
 void apply_fullscreen() {}
+void follow_display() {}
 bool make_container(SDL_Window *) { return false; }
 #endif
 
@@ -1235,6 +1267,7 @@ void coop_split_poll(SDL_Window *window) {
     if (g_container) {
         container_events();
         focus_state();
+        follow_display();
     }
     for (int i = 1; i < k_slots; i++) {
         Guest &g = g_guests[i];

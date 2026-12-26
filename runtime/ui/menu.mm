@@ -1068,7 +1068,7 @@ static void tab_display(void) {
         const char *names[WINSIZE_MAX];
         int n = winsize_list(list, g_settings.fullscreen), cur = 0, def = 0;
         WinSize e = winsize_effective(g_settings.fullscreen), d = winsize_default(g_settings.fullscreen);
-        WinSize desk = winsize_desktop();
+        WinSize desk = winsize_native();
         for (int i = 0; i < n; i++) {
             winsize_name(list[i], tr("native"), names_buf[i], sizeof names_buf[i]);
             names[i] = names_buf[i];
@@ -1076,9 +1076,12 @@ static void tab_display(void) {
             if (list[i].w == d.w && list[i].h == d.h) def = i;
         }
         char desc[600];
-        snprintf(desc, sizeof desc, tr("The size of the game's window, or of the screen in fullscreen. Only the sizes your "
-                                       "display can show: its own first, then grouped by shape. Any shape other than 16:9 "
-                                       "is filled with Fill wide screens on; off, it keeps 16:9 with bars.\n\nYour display: %d x %d."), desk.w, desk.h);
+        if (winsize_gaming_mode())  // (bigger than the display Steam gives the game, too)
+            snprintf(desc, sizeof desc, tr("Window or fullscreen size. A: choose it from a list. Your display: %d x %d."), desk.w, desk.h);
+        else
+            snprintf(desc, sizeof desc, tr("The size of the game's window, or of the screen in fullscreen. Only the sizes your "
+                                           "display can show: its own first, then grouped by shape. Any shape other than 16:9 "
+                                           "is filled with Fill wide screens on; off, it keeps 16:9 with bars.\n\nYour display: %d x %d."), desk.w, desk.h);
         bool picked;
         if (opt_list("Window size", &cur, names, n, def, desc, &picked)) {  // (past either end: the other one)
             g_settings.window_w = list[cur].w, g_settings.window_h = list[cur].h;

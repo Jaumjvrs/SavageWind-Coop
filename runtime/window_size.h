@@ -8,16 +8,23 @@ enum { WINSIZE_MAX = 48 };
 
 // The sizes offered: the desktop's own size first, then the others grouped by shape (16:9, 21:9, 16:10, 4:3 / 5:4,
 // then any other the desktop has): those of the list that fit on the window's display. Fullscreen also offers bigger
-// sizes the display has a mode for (GPU downsampling such as NVIDIA DSR). Any thread.
+// sizes the display has a mode for (GPU downsampling such as NVIDIA DSR). In Steam's Gaming Mode on a handheld sizes
+// up to 2560x1600 whatever Steam gives the game (winsize_gaming_mode). Any thread.
 int winsize_list(WinSize *out, bool fullscreen);
 // The size the setting gives (g_settings.window_w / window_h; unset: 1280 x 720 in a window, the desktop in
 // fullscreen), one of the sizes offered. Any thread.
 WinSize winsize_effective(bool fullscreen);
 WinSize winsize_default(bool fullscreen);  // (the setting unset)
 WinSize winsize_desktop(void);
+WinSize winsize_native(void);  // what the menus call the display's own: that one, or in Gaming Mode on a handheld (no TV) its screen's
+// Steam's Gaming Mode on a handheld: the game is a plain window of the size set, never fullscreen (gamescope scales it to
+// the screen). Any thread.
+bool winsize_gaming_mode(void);
+// The split-screen window's size there: the one set, no bigger than those offered; none set: the display Steam gives the game's
+WinSize winsize_gaming_mode_size(void);
 // The window's display's refresh rate, Hz (0: not known yet). Any thread.
 float winsize_refresh_rate(void);
-// "1920 x 1080  (16:9)"; the desktop's size with `native` (the word, translated; NULL: none) too:
+// "1920 x 1080  (16:9)"; the display's own size (winsize_native) with `native` (the word, translated; NULL: none) too:
 // "1920 x 1080  (16:9, native)"
 void winsize_name(WinSize s, const char *native, char *buf, int n);
 // "16:9", "21:9", "16:10", "4:3", "5:4", or NULL for another shape

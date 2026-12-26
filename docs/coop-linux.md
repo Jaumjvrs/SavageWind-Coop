@@ -165,6 +165,11 @@ their own game, controller (the **Player N controller** row) and data folder `Co
 
 - Keyboard and mouse belong to one pane at a time: click a pane, or press **Ctrl+Tab** to go to the next one.
 - **F11** (or Alt+Enter) in any pane: the whole window fullscreen.
+- **Steam's Gaming Mode on a handheld whose screen the game knows** (Steam Deck, ROG Ally, Legion Go...): the window has
+  the size picked in **Video > Window size** (up to 2560 x 1600) and Gaming Mode scales it to the screen. With none picked
+  it has the size Steam gives the game, 1280 x 800 unless changed there: each of two players then has 640 x 800. The
+  screen's own size is the sharpest. A mouse or the touch screen can't reach past the size Steam gives the game: for them,
+  raise it in Steam (the game's properties, Game Resolution).
 - Sound: Player 2 sound can be Off, Shared speakers or Own device (Co-op > Split screen), as on Windows; players 3 and
   4 are silent.
 - Off switch: `SAVAGEWIND_COOP_LINUXSPLIT=0` (the Split screen rows are hidden).
