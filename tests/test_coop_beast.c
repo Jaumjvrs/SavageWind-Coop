@@ -283,7 +283,7 @@ static void test_beast_join_retry_all_four(void) {
         fake_gdt_put_bool(die, false);
         fake_gdt_put_s32(cnt, 0);
 
-        assert(beast_appear_from_partner(appear, area_crc) == true);
+        assert(beast_appear_from_partner(&cpu, appear, area_crc, 0) == true);
         assert(beast_join.pending == true && beast_join.b == b);
 
         // Must wait while paused or spawn_hold
@@ -315,6 +315,30 @@ static void test_beast_join_retry_all_four(void) {
     }
 
     printf("PASS test_beast_join_retry_all_four (#124)\n");
+}
+
+// Test 2b: #179 the partner's boss sleeps after a reload: only the saved flag is taken, no first intro is started
+static void test_beast_asleep_takes_flag_only(void) {
+    static const char *const names[4] = {"Water", "Fire", "Wind", "Electric"};
+    Cpu cpu = {0};
+    for (int b = 0; b < 4; b++) {
+        fake_gdt_init();
+        beast_join.pending = false;
+        beast_join.b = -1;
+        fake_ev_starts = 0;
+        snprintf(fake_area_name, sizeof fake_area_name, "MainFieldDungeon/Remains%s", names[b]);
+        char appear[48], die[48];
+        snprintf(appear, sizeof appear, "Appear_PGanon%s", names[b]);
+        snprintf(die, sizeof die, "Die_PGanon%s", names[b]);
+        fake_gdt_put_bool(appear, false);
+        fake_gdt_put_bool(die, false);
+        assert(beast_appear_from_partner(&cpu, appear, crc_of(fake_area_name), BEAST_ASLEEP) == true);
+        assert(gdt_get_bool(appear) == 1);
+        assert(beast_join.pending == false);
+        beast_join_frame(&cpu);
+        assert(fake_ev_starts == 0);
+    }
+    printf("PASS test_beast_asleep_takes_flag_only (#179)\n");
 }
 
 // Test 3: #124 Verify story.inc solo[] checks entry name (oe) as well as flow name (of)
@@ -368,6 +392,7 @@ int main(void) {
     test_gdt_queue_during_save();
     test_beast_announce_and_3p_catchup();
     test_beast_join_retry_all_four();
+    test_beast_asleep_takes_flag_only();
     test_story_solo_checks_entry_name();
     printf("PASS all Divine Beast tests\n");
     return 0;

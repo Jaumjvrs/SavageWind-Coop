@@ -503,6 +503,14 @@ static void beast_rot_ev(const uint8_t *data, int len) {
 // a black screen. Now, while both players are in the same beast, each sends the progress it has (terminals on, all
 // terminals on): on arriving together and again twice 10 s apart. The receiver takes it as any flag from the same beast
 // (gate.inc whole_beast) and beast_frame below fixes its counter. SAVAGEWIND_COOP_BEASTCATCHUP=0: off.
+//
+// (BEASTASLEEP, GitHub #179, CarlosEvCode 2026-12-25: both died, and after the reload the guest did not see the boss) Appear_PGanon<Beast>
+// is saved, Appear_PGanonAgain ("awake now", the map's Create signal of the boss) is not. After a reload the host's boss sleeps until
+// somebody walks to the middle (Demo044_0 PGanonAppearAgain turns Again on). The guest's save can be older than the fight: the catch-up
+// below then played it the FIRST intro around a sleeping boss, which used Again up, so the wake-up scene did nothing there. Now a
+// partner whose boss sleeps says so (hashid of its Appear event; older versions ignore it) and we only take the saved flag: both
+// games are then in the same state and the wake-up scene brings the boss in both. SAVAGEWIND_COOP_BEASTASLEEP=0: off.
+#define BEAST_ASLEEP 1u
 static void beast_catchup_frame(void) {
     static int on_c = -1;
     static uint32_t sent_area, prev_peers, ann_area, ann_peers;
@@ -566,6 +574,7 @@ static void beast_catchup_frame(void) {
             snprintf(die, sizeof die, "Die_PGanon%s", beast_tab[b].name);
             if (gdt_get_bool(die) == 1) continue;
             snprintf(w.flag, sizeof w.flag, "Appear_PGanon%s", beast_tab[b].name);
+            if (gdt_get_bool("Appear_PGanonAgain") == 0) w.hashid = BEAST_ASLEEP;
         }
         if (gdt_get_bool(w.flag) != 1) continue;
         if (coop_net_send_event(EV_WORLD, &w, sizeof w)) sent++;
@@ -581,7 +590,49 @@ static void beast_catchup_frame(void) {
 // our world; the enemy sync then has it follow the partner's. Not sent back (story.inc: beast_join_quiet).
 static struct { int b; bool pending; uint64_t since, quiet_until, retry_ns; } beast_join = {-1, false, 0, 0, 0};
 static bool beast_join_quiet(void) { return beast_join.quiet_until && plat_now_ns() < beast_join.quiet_until; }
-static bool beast_appear_from_partner(const char *flag, uint32_t area) {
+static bool beast_asleep_on(void) {
+    static int on = -1;
+    return sw_on_c(BEASTASLEEP, &on);
+}
+// The boss's AI only shows it and starts the fight once its intro film counts as seen (IsPlayed_DemoFlagName, saved): a guest whose
+// save is older than the fight has a woken boss that stays invisible and still (seen in a two-game test 2026-12-25).
+static void beast_intro_seen(Cpu *c, int b) {
+    static const struct { const char *beast, *flag; } t[4] = {{"Water", "IsPlayed_Demo162_0"}, {"Wind", "IsPlayed_Demo155_0"},
+                                                              {"Fire", "IsPlayed_Demo160_0"}, {"Electric", "IsPlayed_Demo158_0"}};
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(t[i].beast, beast_tab[b].name) && gdt_get_bool(t[i].flag) == 0) {
+            bool ok = gdt_set_bool(c, t[i].flag, true);
+            LOG("[coop] beast: the boss's intro counts as seen here (%s): %d\n", t[i].flag, ok);
+        }
+}
+// A sleeping boss (Appear on, Again off for 2 s: the first intro turns both on together) whose intro was never seen here: also saves
+// that got into this state before the fix.
+static void beast_asleep_frame(Cpu *c) {
+    static uint64_t since;
+    int b = beast_here();
+    char f[48], die[48];
+    if (b < 0 || !local_in_world() || !coop_net_on() || !beast_asleep_on()) { since = 0; return; }
+    snprintf(f, sizeof f, "Appear_PGanon%s", beast_tab[b].name);
+    snprintf(die, sizeof die, "Die_PGanon%s", beast_tab[b].name);
+    if (gdt_get_bool(f) != 1 || gdt_get_bool("Appear_PGanonAgain") != 0 || gdt_get_bool(die) == 1) { since = 0; return; }
+    if (!since) since = plat_now_ns();
+    if (plat_now_ns() - since > 2000000000ull) beast_intro_seen(c, b);
+}
+// The wake-up scene is about to start here because the partner's did: it needs the saved flag.
+static void beast_again_ready(Cpu *c, const char *flow, const char *entry) {
+    int b = beast_here();
+    char f[48], die[48];
+    if (b < 0 || strcmp(flow, "Demo044_0") || strcmp(entry, "PGanonAppearAgain") || !beast_asleep_on()) return;
+    snprintf(f, sizeof f, "Appear_PGanon%s", beast_tab[b].name);
+    snprintf(die, sizeof die, "Die_PGanon%s", beast_tab[b].name);
+    if (gdt_get_bool(die) == 1) return;
+    beast_intro_seen(c, b);
+    if (gdt_get_bool(f) != 0) return;
+    beast_join.pending = false;
+    bool ok = gdt_set_bool(c, f, true);
+    LOG("[coop] beast: the partner's boss wakes up: %s set here first: %d\n", f, ok);
+}
+static bool beast_appear_from_partner(Cpu *c, const char *flag, uint32_t area, uint32_t hashid) {
     if (strncmp(flag, "Appear_PGanon", 13)) return false;
     int b = beast_here();
     char here_name[96], f[48];
@@ -591,6 +642,13 @@ static bool beast_appear_from_partner(const char *flag, uint32_t area) {
     }
     snprintf(f, sizeof f, "Die_PGanon%s", beast_tab[b].name);
     if (gdt_get_bool(flag) == 1 || gdt_get_bool(f) == 1) return true;  // (our fight runs or is over)
+    if (hashid == BEAST_ASLEEP && beast_asleep_on()) {
+        if (!local_in_world()) return true;  // (sent again 10 s later)
+        beast_join.pending = false;
+        bool ok = gdt_set_bool(c, flag, true);
+        LOG("[coop] beast: the partner's boss sleeps after a reload: %s set here, no first intro: %d\n", flag, ok);
+        return true;
+    }
     if (!beast_join.pending) LOG("[coop] beast: the partner's boss fight is on (%s): our own start waits for a calm moment\n", flag);
     if (!beast_join.pending) beast_join.since = plat_now_ns(), beast_join.retry_ns = 0;
     beast_join.b = b, beast_join.pending = true;

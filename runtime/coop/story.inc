@@ -212,6 +212,8 @@ static bool story_own(const char *flow) {
     // with no disguised Yiga there; the partner's game crashed. Each game plays its own. SAVAGEWIND_COOP_YIGAOWN=0: shared.
     static int yiga_own = -1;
     if (!strncmp(flow, "Demo023_", 8) && sw_on_c(YIGAOWN, &yiga_own)) return true;
+    // (SWORDOWN, sword.inc) pulling the Master Sword gives "the sword standing there": replayed without it, an empty weapon slot
+    if ((!strncmp(flow, "Demo300_", 8) || !strcmp(flow, "Demo104_1") || !strcmp(flow, "Demo109_1")) && swordown_on()) return true;
     // (2026-11-20 evening, user: Hestu's dance (Demo707_0, entries Weapon_/Shield_/Bow_<place>) is each player's own:
     // each chooses which pouch to grow)
     for (size_t i = 0; i < sizeof own / sizeof *own; i++)
@@ -706,6 +708,7 @@ static void story_frame(Cpu *c) {
         LOG("[coop] story: %s starts from the other game's scene place %.2f %.2f %.2f\n", e->flow, sq->m[3], sq->m[7],
             sq->m[11]);
     }
+    beast_again_ready(c, e->flow, e->entry);  // (BEASTASLEEP)
     bool spot_started = monk || event_start(c, pa, e->flow, e->entry);
     evt_req.on = false;
     if (spot_started || (pa != link && event_start(c, link, e->flow, e->entry))) {

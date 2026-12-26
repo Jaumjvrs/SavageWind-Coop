@@ -81,6 +81,21 @@ static bool road_hold_on(void) {
     if (on < 0) on = sw_on(ROADHOLD);
     return on;
 }
+// (ROADSEAM, GitHub #31 2026-12-26: a traveller 35 m from player 2 jumped 85-90 m) Each game's own traveller of a name
+// can be at another place of the road when it starts to follow the other game's (first meeting, after a talk, after a
+// gap in the data). Over ROAD_SEAM_M apart it keeps its own AI until neither place is on our screen, then moves over.
+// SAVAGEWIND_COOP_ROADSEAM=0: at once, as before.
+#define ROAD_SEAM_M 3.0f
+#define ROAD_BACK_MAX 25.0f  // m: one next to our player is not brought back over more than this
+static int roadseam_c = -1;
+static bool road_seam(uint64_t actor, const float to[3]) {
+    if (!sw_on_c(ROADSEAM, &roadseam_c)) return false;
+    const float *am = (const float *)(uintptr_t)(actor + ACTOR_MTX);
+    float at[3] = {am[3], am[7], am[11]};
+    float dx = to[0] - at[0], dy = to[1] - at[1], dz = to[2] - at[2];
+    if (dx * dx + dy * dy + dz * dz < ROAD_SEAM_M * ROAD_SEAM_M) return false;
+    return npc_on_screen(at) || npc_on_screen(to);
+}
 static bool roadlog_on(void) {  // SAVAGEWIND_COOP_ROADLOG=1: the table once a second (dev)
     static int on = -1;
     if (on < 0) on = sw_on(ROADLOG);
@@ -110,6 +125,7 @@ static struct Road {
     bool adopted;           // guest: our own game's traveller, following the host's one of the same name (ROADADOPT)
     float rel[3];           // adopted: where it got its own AI back, and when (a jump from there: replaced)
     uint64_t rel_ns;
+    bool seam;              // waits to be off our screen before it moves to the other game's place (ROADSEAM)
     uint64_t sync_ns, sync_next_ns;  // copy: brought back to the owner's until then; not again before (ROADHOLD)
 } roads[ROAD_MAX];
 static int road_count;
@@ -471,7 +487,18 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 float d = actor_dist(r->actor, me, p);
                 if (in_event || d < NPC_TALK_LEAVE_R) continue;
                 if (road_adopt_on() && !road_animal(r->name)) {  // (the next scan lets it follow the host's)
-                    if (road_share_on() && !road_host_id(r->name)) continue;  // (the host has none: ours is shown there)
+                    uint32_t id = road_host_id(r->name);
+                    if (road_share_on() && !id) continue;  // (the host has none: ours is shown there)
+                    int e = 0;
+                    while (e < road_count && roads[e].id != id) e++;
+                    if (id && e == road_count && sw_on_c(ROADSEAM, &roadseam_c)) {
+                        // (at once, not at the next scan: a copy was made meanwhile, two of them for a moment)
+                        if (r->following) road_release(r, "it follows the host's now");
+                        r->id = id, r->native = false, r->adopted = true, r->dist = d;
+                        LOG("[coop] road %s %08x: our own traveller now follows the host's (%.1f m from our player)\n",
+                            r->name, id, d);
+                        continue;
+                    }
                     road_drop(i--);
                     continue;
                 }
@@ -599,7 +626,8 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 actor_dist(r->actor, me, cp);
                 float ox = op[0] - cp[0], oz = op[2] - cp[2];
                 float od = sqrtf(ox * ox + oz * oz);
-                if (od > ROAD_DRIFT && r->dist > 4.0f && now >= r->sync_next_ns) {
+                bool too_far = sw_on_c(ROADSEAM, &roadseam_c) && (r->seam || od > ROAD_BACK_MAX);  // (never across the view)
+                if (od > ROAD_DRIFT && !too_far && r->dist > 4.0f && now >= r->sync_next_ns) {
                     r->sync_ns = now + 700000000ull, r->sync_next_ns = now + 4000000000ull;
                     LOG("[coop] road %s %08x: %.1f m from the owner's: brought back\n", r->name, r->id, od);
                 }
@@ -666,6 +694,15 @@ static int road_frame(Cpu *c, uint64_t now, CoopEnemyDamage *out, int max) {
                 if (r->following) road_release(r, lock ? "our player is close / in an event" : "no fresh position");
                 continue;
             }
+            bool seam = !r->following && !ptalk && now >= r->sync_ns && road_seam(r->actor, p);
+            if (seam != r->seam) {
+                float sx = p[0] - q[0], sz = p[2] - q[2];
+                LOG("[coop] road %s %08x: %s (%.1f m between them, %.1f m from our player)\n", r->name, r->id,
+                    seam ? "on our screen: keeps its own way for now" : "off our screen: moves to the other game's place",
+                    sqrtf(sx * sx + sz * sz), r->dist);
+                r->seam = seam;
+            }
+            if (seam) continue;
             road_follow(c, r, p, rot, as);
             if (r->following && pub < ROAD_MAX) {
                 road_pub_actor[pub] = 0;  // (invalid while rewritten)

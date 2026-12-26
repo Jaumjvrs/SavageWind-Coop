@@ -594,6 +594,32 @@ static int32_t sinv_pouch_remove(Cpu *c, const char *name, int32_t count) {
     return had > now_has ? had - now_has : 0;
 }
 
+// The entry the game just made for one new `name`: its durability right. The new one is known by the durability the add
+// function gives (base + bonus, summed as they are); another with the same bonus and durability is as good.
+static void wb_life_fix(Cpu *c, const char *name, const struct WBonus *b) {
+    int base = items_base_durability(name);
+    uint64_t mgr = LD64(A_POUCH_MGR), found = 0;
+    int32_t extra = b->kind & 2 ? b->value : 0, made = base * 100 + extra;
+    int32_t want = b->life > 0 ? b->life : (base + extra) * 100;
+    if (!wb_life_on() || base <= 0 || base > 100000 || extra > 100000 || want == made || !strcmp(name, "Weapon_Sword_070") || !in_guest(mgr)) return;
+    dish_call(c, A_DISH_LOCK, mgr + 0x28, 0);
+    uint64_t head = mgr + 0x68, node = LD64(head + 8);
+    for (int step = 0; step < 1000 && in_guest(node) && node != head; step++, node = LD64(node + 8)) {
+        uint64_t item = node - 8, np = LD64(item + 0x30);
+        if (!in_guest(np) || strcmp((const char *)(uintptr_t)np, name) || (int32_t)LD32(item + 0x20) != made) continue;
+        struct WBonus have = wb_item_get(item, name);
+        if (!wb_same(&have, b)) continue;
+        found = item;
+        if (!LD8(item + 0x24)) break;  // (a new one is not in use)
+    }
+    if (found) {
+        ST32(found + 0x20, (uint32_t)want);
+        dish_call(c, A_DISH_SAVE, mgr, mgr + 0x68);
+    }
+    dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
+    LOG("[coop] bonus: %s durability %d -> %d%s%s\n", name, made, want, b->life > 0 ? "" : " (full)", found ? "" : ": its entry was not found");
+}
+
 static int32_t sinv_pouch_add(Cpu *c, const char *name, int32_t count, const struct WBonus *b, int bn) {
     if (count <= 0 || !name || !name[0]) return 0;
     int32_t had = pouch_count_of(name);
@@ -604,20 +630,22 @@ static int32_t sinv_pouch_add(Cpu *c, const char *name, int32_t count, const str
 
 // (WEAPONBONUS) One `name` weapon with exactly this bonus (NULL: a plain one) out of our pouch.
 static bool sinv_remove_bonus(Cpu *c, const char *name, const struct WBonus *b) {
-    struct WBonus want = b ? *b : (struct WBonus){0, 0};
+    struct WBonus want = b ? *b : (struct WBonus){0, 0, 0};
     uint64_t mgr = LD64(A_POUCH_MGR), found = 0;
     if (!in_guest(mgr)) return false;
-    bool eq = false;
+    bool eq = true;
+    int64_t best = INT64_MAX;
     dish_call(c, A_DISH_LOCK, mgr + 0x28, 0);
     uint64_t head = mgr + 0x68, node = LD64(head + 8);
     for (int step = 0; step < 1000 && in_guest(node) && node != head; step++, node = LD64(node + 8)) {
         uint64_t item = node - 8, np = LD64(item + 0x30);
         if (!in_guest(np) || strcmp((const char *)(uintptr_t)np, name)) continue;
-        struct WBonus have = {LD32(item + POUCH_BONUS_KIND), (int32_t)LD32(item + POUCH_BONUS_VALUE)};
-        if (!wb_ok(&have)) have = (struct WBonus){0, 0};
+        struct WBonus have = wb_item_get(item, name);
         if (!wb_same(&have, &want)) continue;
-        found = item, eq = LD8(item + 0x24) != 0;
-        if (!eq) break;
+        bool in_use = LD8(item + 0x24) != 0;
+        int64_t off = want.life && have.life ? llabs((long long)have.life - want.life) : 0;
+        if (found && (in_use > eq || (in_use == eq && off >= best))) continue;
+        found = item, eq = in_use, best = off;  // (not the one in use if there is another; the nearest durability)
     }
     if (found && !eq) dish_recycle(c, mgr, found);
     dish_call(c, A_DISH_UNLOCK, mgr + 0x28, 0);
@@ -715,10 +743,12 @@ static bool sinv_pouch_on(void) {
     static int on = -1;
     return sw_on_c(POUCHSHARE, &on) && shared_prog_on();
 }
+// (as bought from Hestu: the weapon slot that comes with our own Master Sword is not in it, SWORDOWN)
 static bool sinv_pouch_read(int32_t out[3]) {
     for (int i = 0; i < 3; i++)
         if (!gdt_get_s32(sinv_pouch_flag[i], &out[i]) || out[i] < sinv_pouch_lo[i] || out[i] > sinv_pouch_hi[i])
             return false;
+    out[0] -= sword_slot(out[0]);
     return true;
 }
 static bool sinv_pouch_event(const int32_t p[3], int32_t seeds_paid, CoopSharedInv *ev) {
@@ -731,15 +761,25 @@ static bool sinv_pouch_event(const int32_t p[3], int32_t seeds_paid, CoopSharedI
 }
 static void sinv_apply_pouch(Cpu *c, const CoopSharedInv *ev) {
     int32_t cur[3], want[3] = {ev->delta, ev->val2 & 0xff, (ev->val2 >> 8) & 0xff};
+    int32_t raw = 0, own = 0;
     if (!sinv_pouch_read(cur)) return;
+    // (a rise of ours still waiting in sinv_pouch_poll is kept, with the seeds it cost, and sent afterwards)
+    bool held = sinv.prev_pouch[0] && (cur[0] > sinv.prev_pouch[0] || cur[1] > sinv.prev_pouch[1] || cur[2] > sinv.prev_pouch[2]);
+    if (gdt_get_s32(sinv_pouch_flag[0], &raw)) own = raw - cur[0];
     for (int i = 0; i < 3; i++) {
         if (want[i] <= cur[i]) continue;
-        bool ok = gdt_set_s32(c, sinv_pouch_flag[i], want[i]);
+        int32_t set = want[i] + (i == 0 ? own : 0);
+        if (set > sinv_pouch_hi[i]) set = sinv_pouch_hi[i];
+        bool ok = gdt_set_s32(c, sinv_pouch_flag[i], set);
         LOG("[coop] sharedinv: %s %d -> %d from the partner (POUCHSHARE)%s\n", sinv_pouch_flag[i], cur[i], want[i],
             ok ? "" : " (failed)");
-        if (ok) cur[i] = want[i];
+        if (ok) {
+            cur[i] = want[i];
+            if (held) sinv.prev_pouch[i] = want[i];
+        }
     }
-    memcpy(sinv.prev_pouch, cur, sizeof cur);
+    if (!held) memcpy(sinv.prev_pouch, cur, sizeof cur);
+    int32_t seeds_before = held ? pouch_count_of("Obj_KorokNuts") : 0;
     if (ev->orb_delta < 0 && !shared_inv_on()) {
         int32_t had = pouch_count_of("Obj_KorokNuts");
         sinv_pouch_remove(c, "Obj_KorokNuts", -ev->orb_delta);
@@ -748,7 +788,43 @@ static void sinv_apply_pouch(Cpu *c, const CoopSharedInv *ev) {
         LOG("[coop] sharedinv: paid %d Korok Seeds for the partner's Hestu slot (pouch %d -> %d)\n", -ev->orb_delta,
             had, now_has);
     }
-    sinv.prev_seeds = pouch_count_of("Obj_KorokNuts"), sinv.seed_drop = 0;
+    int32_t seeds_now = pouch_count_of("Obj_KorokNuts");
+    if (held) sinv.prev_seeds += seeds_now - seeds_before;
+    else sinv.prev_seeds = seeds_now, sinv.seed_drop = 0;
+}
+// (HESTUPRICE, GitHub #181: one player's slot cost 12 seeds, the other's still 1) Hestu's price follows his own flags, one per slot sold
+// (Npc_OldKorok_Weapon01-11 / _Bow01-08 / _Shield01-16), not the pouch size. Each sale turns one on and adds one slot, so the size
+// says how many are due: those missing are turned on here, also in saves already out of step. SAVAGEWIND_COOP_HESTUPRICE=0: off.
+static void sinv_hestu_frame(Cpu *c) {
+    static const char *const kind[3] = {"Weapon", "Bow", "Shield"};
+    static const int sold_max[3] = {11, 8, 16};
+    static uint64_t next_ns, since;
+    static int on = -1;
+    uint64_t now = plat_now_ns();
+    int32_t p[3];
+    if (now < next_ns) return;
+    next_ns = now + 1000000000ull;
+    if (!sw_on_c(HESTUPRICE, &on) || !sinv_pouch_on() || !coop_net_on() || !local_in_world() || event_running() || coop_save_busy() ||
+        !sinv_pouch_read(p)) { since = 0; return; }
+    for (int pass = 0; pass < 2; pass++) {
+        int missing = 0;
+        for (int i = 0; i < 3; i++) {
+            int due = p[i] - sinv_pouch_lo[i], set = 0;
+            if (due > sold_max[i]) due = sold_max[i];
+            for (int k = 1; k <= due; k++) {
+                char f[48];
+                snprintf(f, sizeof f, "Npc_OldKorok_%s%02d", kind[i], k);
+                if (gdt_get_bool(f) != 0) continue;
+                missing++;
+                if (pass && gdt_set_bool(c, f, true)) set++;
+            }
+            if (set) LOG("[coop] sharedinv: Hestu: %d more %s slot(s) count as sold here (%d in all): his price follows\n", set, kind[i], due);
+        }
+        if (!missing) { since = 0; return; }
+        if (!since) since = now;
+        if (now - since < 3000000000ull) return;  // (our own purchase: he sets the flag and the size a moment apart)
+    }
+    since = 0;
 }
 // (POUCHSHARE) the local poll: a rise of any pouch size goes to the partners
 static void sinv_pouch_poll(uint64_t now, bool inv_on) {
@@ -764,8 +840,13 @@ static void sinv_pouch_poll(uint64_t now, bool inv_on) {
         LOG("[coop] sharedinv: pouch baseline weapons %d bows %d shields %d (POUCHSHARE)\n", p[0], p[1], p[2]);
         return;
     }
-    if (sinv.seed_drop && now - sinv.seed_drop_ns > 60000000000ull) sinv.seed_drop = 0;
     bool rose = p[0] > sinv.prev_pouch[0] || p[1] > sinv.prev_pouch[1] || p[2] > sinv.prev_pouch[2];
+    // (SWORDOWN, test_mastersword.sh: pulling the sword adds its slot a moment before the sword counts as ours, and the partner was
+    // sent it as one bought) A rise is sent once no scene or talk runs and 2 s have passed. The baselines wait with it.
+    static uint64_t rose_ns;
+    if (!rose || (swordown_on() && event_running())) rose_ns = now;
+    if (rose && swordown_on() && now - rose_ns < 2000000000ull) return;
+    if (sinv.seed_drop && now - sinv.seed_drop_ns > 60000000000ull) sinv.seed_drop = 0;
     if (rose) {
         int32_t lost = sinv.seed_drop + ((seeds >= 0 && sinv.prev_seeds >= 0 && seeds < sinv.prev_seeds) ? sinv.prev_seeds - seeds : 0);
         CoopSharedInv ev;

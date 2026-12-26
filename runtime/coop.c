@@ -647,6 +647,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/dev_probes.inc"  // dev probes run on the game thread (rbscan, rbmove, setflag, flag)
 
 #include "coop/beast.inc"  // (2026-11-12) Divine Beasts: terminal count, s32 game flags
+#include "coop/fairy.inc"  // (FAIRYSHARE, #180) Great Fairy Fountains paid by one player open for both
 #include "coop/weather.inc"  // host weather and midnight events
 #include "coop/swordbolt.inc"  // (SWORDBOLT, #31) lightning on a metal item lying on the ground, in both games
 
@@ -690,6 +691,7 @@ static uint8_t elemarrow_publish(uint64_t pa);
 #include "coop/splithud.inc"  // (2026-11-27) split map: this game's player line for the empty quarter's map  // (2026-11-21) split screen player 2 on shared speakers: quiet near player 1
 extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/downed.inc"  // (103, REVIVE) "When a player dies": Game Over / revive window / shared fate
+#include "coop/sword.inc"  // (SWORDOWN, #181) each player gets a Master Sword of their own
 #include "coop/sharedinv.inc"  // (106, Issue #9) optional shared progression stats & shared inventory
 #include "coop/rest.inc"  // (107, REST) campfire / inn rest vote & shared clock advance
 #include "coop/korok.inc"  // (110, KOROKAPPEAR) a Korok found by one player appears for the close partners too
@@ -850,6 +852,10 @@ void rt_coop_game_frame(void) {
         leave_follow(gc);
         setflag_frame(gc);
         beast_frame(gc);
+        beast_asleep_frame(gc);
+        fairy_frame(gc);
+        sword_frame(gc);
+        sinv_hestu_frame(gc);
         castle_frame(gc);
         beastwp_frame(gc);
         memories_frame(gc);

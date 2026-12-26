@@ -303,6 +303,8 @@ static void memories_named(void) {}
 static bool castle_flag_private(const char *n) { (void)n; return false; }
 static bool castle_whole(const float a[3], const float b[3]) { (void)a, (void)b; return false; }
 static bool castle_item_own(const char *n) { (void)n; return false; }
+struct WBonus;
+static void wb_life_fix(Cpu *c, const char *n, const struct WBonus *b);
 static bool shared_prog_on(void) { return fake_shared_prog; }
 static bool shared_inv_on(void) { return fake_shared_inv; }
 static bool shared_rupees_on(void) { return fake_shared_rupees; }
@@ -326,7 +328,7 @@ static void fardead_add(uint32_t h) { (void)h; }
 static bool coop_save_busy(void) { return false; }
 static bool gdtq_put(const char *n, bool s, int32_t v) { (void)n, (void)s, (void)v; return false; }
 static bool event_running(void) { return fake_in_event; }
-static bool beast_appear_from_partner(const char *f, uint32_t a) { (void)f, (void)a; return false; }
+static bool beast_appear_from_partner(Cpu *c, const char *f, uint32_t a, uint32_t h) { (void)c, (void)f, (void)a, (void)h; return false; }
 static bool event_start(Cpu *c, uint64_t a, const char *f, const char *e) { (void)c, (void)a, (void)f, (void)e; return false; }
 static bool event_start_args(Cpu *c, uint64_t a, const char *f, const char *e, const char *sn, const char *sv, const char *bn, bool bv) {
     (void)c, (void)a, (void)f, (void)e, (void)sn, (void)sv, (void)bn, (void)bv;
@@ -809,6 +811,7 @@ static void test_a4_orb_context_and_eager_entry(void) {
     printf("PASS test_a4_orb_context_and_eager_entry\n");
 }
 
+static void wb_life_fix(Cpu *c, const char *n, const struct WBonus *b) { (void)c, (void)n, (void)b; }
 // W1: a weapon's bonus behind its name (WEAPONBONUS): there and back, and nothing read from leftovers of older versions.
 static void test_w1_bonus_tail(void) {
     struct WBonus in[3] = {{0x1, 22}, {0x80000002u, 1500}, {0x100, 18}}, out[WB_MAX];
@@ -837,6 +840,25 @@ static void test_w1_bonus_tail(void) {
     assert(wb_unpack(n, sizeof n, out) == 0);
     memset(n, 'W', 47), n[47] = 0;  // (no room: the name stays whole)
     assert(wb_pack(n, sizeof n, in, 1) == 0 && strlen(n) == 47);
+    // W2 (WEAPONLIFE): durabilities behind the bonuses, plain weapons after them; 0.7.6's block stays where it was
+    struct WBonus mix[4] = {{0, 0, 2000}, {0x2, 12, 4600}, {0, 0, 0}, {0x1, 5, 0}};
+    wb_name_set(n, sizeof n, "Weapon_Lsword_056");
+    assert(wb_pack(n, sizeof n, mix, 2) == 1 && (uint8_t)n[18] == 0xb1 && wb_unpack(n, sizeof n, out) == 2);
+    assert(wb_same(&out[0], &mix[1]) && out[0].life == 4600 && !out[1].kind && out[1].life == 2000);
+    n[27] ^= 0x15;  // (a broken durability block: the bonus alone)
+    assert(wb_unpack(n, sizeof n, out) == 1 && wb_same(&out[0], &mix[1]) && !out[0].life);
+    wb_name_set(n, sizeof n, "Weapon_Sword_024");
+    assert(wb_pack(n, sizeof n, mix, 1) == 0 && wb_unpack(n, sizeof n, out) == 1 && !out[0].kind && out[0].life == 2000);
+    wb_name_set(n, sizeof n, "Weapon_Sword_024");
+    assert(wb_pack(n, sizeof n, mix + 2, 1) == 0 && !n[17] && wb_unpack(n, sizeof n, out) == 0);
+    wb_name_set(n, sizeof n, "Weapon_Sword_024");
+    assert(wb_pack(n, sizeof n, mix, 4) == 2 && wb_unpack(n, sizeof n, out) >= 2);
+    static struct WbSnap was, is;  // (one of two equal swords wore, a third came: the new one is the third)
+    was.n = 2, is.n = 3;
+    for (int i = 0; i < 3; i++) wb_name_set(was.e[i].name, 48, "Weapon_Sword_024"), wb_name_set(is.e[i].name, 48, "Weapon_Sword_024");
+    was.e[0].b.life = 3600, was.e[1].b.life = 1500;
+    is.e[0].b.life = 900, is.e[1].b.life = 3600, is.e[2].b.life = 1500;
+    assert(wb_diff(&is, &was, "Weapon_Sword_024", out) == 1 && out[0].life == 900);
     printf("W1 weapon bonus tail: PASS\n");
 }
 

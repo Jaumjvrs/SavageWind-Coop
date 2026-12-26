@@ -656,6 +656,7 @@ SW_ON(SOCKSEAT)
 SW_ON(RAFTGUST)
 SW_ON(RAFTCALM)
 SW_ON(BREAKFAR)
+SW_ON(BREAKFX)
 SW_ON(RAFTRIDER)
 SW_ON(RIVERFLOAT)
 SW_ON(BOTHNEAR)
@@ -722,6 +723,7 @@ SW_ON(ROADFRESH)
 SW_ON(ROADADOPT)
 SW_ON(ROADSHARE)
 SW_ON(ROADHOLD)
+SW_ON(ROADSEAM)
 SW_OFF(ROADLOG)
 
 // coop/runes.inc
@@ -739,6 +741,7 @@ SW_VAL(STASISFX)
 
 // coop/weaponbonus.inc
 SW_ON(WEAPONBONUS)
+SW_ON(WEAPONLIFE)
 // coop/armorswap.inc
 SW_ON(ARMORSWAP)
 // coop/sharedinv.inc
@@ -960,3 +963,11 @@ SW_VAL(SWMM_YML)
 
 // ui/menu.mm
 SW_ON(MINIFOLLOW)
+// coop/beast.inc (boss asleep after a reload)
+SW_ON(BEASTASLEEP)
+// coop/fairy.inc
+SW_ON(FAIRYSHARE)
+// coop/gate.inc, sword.inc (#181)
+SW_ON(SWORDOWN)
+// coop/sharedinv.inc (#181)
+SW_ON(HESTUPRICE)

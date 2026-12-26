@@ -1,5 +1,34 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.7 (2026-12-26)
+
+For Savage Wind 0.7.2-beta.1. Seven fixes, all from player reports. The co-op protocol stays 129: 0.7.7 plays with 0.7.1 to 0.7.6.1,
+but these fixes need 0.7.7 on every player's side to work fully.
+
+#### Fixed
+- **The Master Sword with a friend** (#181, reported by rvsting). When one player pulled the sword, the friend's pedestal went empty and
+  the friend could end up with only an extra weapon slot and no sword. Now each player gets their own sword.
+- **Hestu offered the same slot again** (#181, reported by rvsting, also seen by Buzzina-dev). With Shared inventory and Shared
+  progression, a slot one player bought was offered to the friend again for the old low price. Hestu now counts shared slots, also in
+  saves where this already happened. Extra slots you already got this way stay.
+- **Great Fairy Fountains are shared** (#180, reported by rvsting). Opening one now opens it for the friend too (nearby, or anywhere with
+  Shared progression), and the next price is right. Before, only one of them was shared.
+- **A Divine Beast boss stayed invisible for a friend** (#179, reported by CarlosEvCode) after everybody died to it and reloaded.
+- **Shared weapons keep their durability** (#176, reported by rvsting): a worn weapon arrives as worn as it is. After that, each copy
+  wears on its own.
+- **Rocks, pots, crates and barrels a friend breaks now burst into pieces** on your screen too, instead of just vanishing (#31, reported by
+  Buzzina-dev).
+- **Travellers on the road no longer jump to another place in front of you** (#31, reported by Buzzina-dev). When yours stands somewhere else than
+  your friend's, it moves there only while you are not looking.
+
+#### Known
+- Travellers that run too fast at 60 fps, or that vanish 80-100 m away and come back, are in Savage Wind without co-op as well.
+- Fountains opened while your friend was not connected are not caught up.
+- Tested with two games on one PC. Not tested: online, three or more players, a real purchase from Hestu, a real death to the boss (only
+  the boss in Vah Ruta was tested), and the sword pulled by player 2.
+- Each fix can be turned off: `SWORDOWN`, `HESTUPRICE`, `FAIRYSHARE`, `BEASTASLEEP`, `WEAPONLIFE`, `BREAKFX`, `ROADSEAM` (all with
+  the `SAVAGEWIND_COOP_` prefix) `=0`.
+
 ## 0.7.6.1 (2026-12-25)
 
 For Savage Wind 0.7.2-beta.1. A small release with two fixes. The co-op protocol stays 129: 0.7.6.1 plays with 0.7.1 to 0.7.6.

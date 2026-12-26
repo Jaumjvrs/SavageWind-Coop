@@ -850,6 +850,27 @@ static bool brk_kill(Cpu *c, uint64_t a) {
     ST32(life, 0);
     return true;
 }
+// (BREAKFX, GitHub #31: "the break effect only shows for the one who hit") A deleted actor bursts (its "Disappear" effect and sound: the
+// flying rock pieces) only when its death info says how it died: actor vfunc +0x438 -> info, u32 at +4 (1: burst, 0: nothing), read by
+// 0x70015302c0. The hit writes it; life 0 alone leaves 0. `kind` 1 with our break, 0 when the break is taken back (BREAKFAR).
+// SAVAGEWIND_COOP_BREAKFX=0: off.
+#define A_ACTOR_DEATH_VF 0x438
+static void brk_burst(Cpu *c, uint64_t a, const char *name, uint32_t kind) {
+    static int on = -1;
+    if (!sw_on_c(BREAKFX, &on)) return;
+    uint64_t vt = LD64(a), fn = in_guest(vt) ? LD64(vt + A_ACTOR_DEATH_VF) : 0;
+    if (fn < 0x7000000000ull || fn >= 0x7003000000ull) return;
+    Cpu saved = *c;
+    c->x[0] = a;
+    guest_call(c, fn);
+    uint64_t info = c->x[0];
+    *c = saved;
+    if (!in_guest(info)) return;
+    uint32_t was = LD32(info + 4);
+    if (was > 1 || was == kind) return;  // (burnt, transformed...: the game's own)
+    ST32(info + 4, kind);
+    if (kind) LOG("[coop] break: %s bursts as if hit here (BREAKFX)\n", name);
+}
 // Cleanly remove a breakable actor. Map-placed actors use the game's natural death (0x7001524598,
 // same as gone.inc / enemyweapon.inc), which marks MapObject bit 0x100000 and clears its static body/mesh
 // instead of leaving a collisionless visual shell or respawning. In MainField, wait out the 50-70 m LOD
@@ -909,6 +930,7 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
             return true;
         }
         if (!silent && !brk_delete_only(o->name) && brk_kill(c, o->actor)) {
+            brk_burst(c, o->actor, o->name, 1);
             o->kill_ns = now + BRK_KILL_NS, o->kill_despawn = false;
             fb_quiet(hash);
             LOG("[coop] break: %s %u broke in the other game: broken here too (life 0)\n", o->name, hash);
@@ -937,6 +959,7 @@ static bool brk_apply(Cpu *c, uint32_t hash, const float at[3], bool silent) {
         if (b->kill_ns) return true;
         // (2026-11-20) ice melts by its volume, not a life: life 0 left it standing. It is removed instead.
         if (!silent && !brk_delete_only(b->name) && brk_kill(c, b->actor)) {
+            brk_burst(c, b->actor, b->name, 1);
             b->kill_ns = now + BRK_KILL_NS, b->kill_despawn = false;
             fb_quiet(hash);
             LOG("[coop] break: %s %u broke in the other game: broken here too (life 0)\n", b->name, hash);
@@ -1011,6 +1034,7 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
                     if (!b->far_wait) {
                         uint64_t la = brk_life_addr(c, b->actor);
                         if (la && (int32_t)LD32(la) <= 0) ST32(la, b->life_first > 0 ? (uint32_t)b->life_first : 1u);
+                        brk_burst(c, b->actor, b->name, 0);
                         LOG("[coop] break: %s %u: %.0f m from us: breaks when we come near (BREAKFAR)\n", b->name, b->hash, kd);
                     }
                     b->far_wait = true;
@@ -1023,7 +1047,7 @@ static void brk_frame(Cpu *c, uint64_t now, const float me[3], const struct ObjN
                     bool k = brk_kill(c, b->actor);
                     LOG("[coop] break: %s %u: we are near it now (%.0f m): %s (BREAKFAR)\n", b->name, b->hash, kd,
                         k ? "broken (life 0)" : "no life to take");
-                    if (k) loot_break(b->name, b->hash, b->pos, false);
+                    if (k) brk_burst(c, b->actor, b->name, 1), loot_break(b->name, b->hash, b->pos, false);
                     continue;
                 }
             }

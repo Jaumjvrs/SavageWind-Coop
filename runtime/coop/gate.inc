@@ -63,6 +63,13 @@ static bool world_actor_name(const char *n) {
 }
 struct NamedCtx { const char *prefix; uint64_t now; float me[3]; };
 static void korok_seen(Cpu *c, uint64_t a, const char *name, uint32_t hid, const char *flag, const float p[3]);
+// (SWORDOWN, sword.inc) the Master Sword in its pedestal: each player's own, never sent and not taken from an older version
+static bool swordown_on(void) {
+    static int on = -1;
+    return sw_on_c(SWORDOWN, &on);
+}
+static bool sword_flag_own(const char *flag) { return !strncmp(flag, "MainField_Weapon_Sword_070_", 27) && swordown_on(); }
+static bool sword_item_own(const char *item) { return !strcmp(item, "Weapon_Sword_070") && swordown_on(); }
 static void named_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     struct NamedCtx *x = ctx;
     float p[3];
@@ -85,6 +92,7 @@ static void named_seen(Cpu *c, uint64_t a, const char *name, void *ctx) {
     if (!hid) return;
     char flag[96];
     snprintf(flag, sizeof flag, "%s_%s_%u", x->prefix, name, hid);
+    if (sword_flag_own(flag)) return;
     named_add(flag, hid, x->now);
     if (korok_actor_name(name) && !strcmp(x->prefix, "MainField")) korok_seen(c, a, name, hid, flag, p);
 }
@@ -416,7 +424,8 @@ static bool held_by_live_enemy(uint64_t a) {
     return false;
 }
 static bool event_running(void);
-static bool beast_appear_from_partner(const char *flag, uint32_t area);  // (coop/beast.inc)
+static bool beast_appear_from_partner(Cpu *c, const char *flag, uint32_t area, uint32_t hashid);
+static void beast_again_ready(Cpu *c, const char *flow, const char *entry);  // (coop/beast.inc)
 static bool event_start_args(Cpu *c, uint64_t actor, const char *flow, const char *entry, const char *sname,
                              const char *sval, const char *bname, bool bval);
 // (2026-11-15: show this screen to the other player too, so they see what was in the chest) Items from the
@@ -925,7 +934,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         peer_clear_name[0] = 0, peer_clear_done_before = false;
         kor_hold_last = -1;
         // (BEASTCATCHUP, beast.inc) the partner's boss fight is on: never set raw here, our own start is played
-        if (beast_appear_from_partner(w.flag, w.area)) { peer_world_taken = false; return; }
+        if (beast_appear_from_partner(c, w.flag, w.area, w.hashid)) { peer_world_taken = false; return; }
         // (FARTRAVEL, sharedinv.inc) a travel point the partner unlocked, with Shared progression: ours too, anywhere
         if (sinv_travel_peer(w.flag, w.pos, me)) {
             peer_world_taken = false;
@@ -964,6 +973,11 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
             }
             peer_world_taken = false;
             LOG("[coop] share from the other player: %s - we are loading: kept for later\n", w.flag);
+            return;
+        }
+        if (sword_flag_own(w.flag)) {
+            peer_world_taken = false;
+            LOG("[coop] share from the other player: %s - each player has their own Master Sword (SWORDOWN)\n", w.flag);
             return;
         }
         // (FARDEATH, enemies_frame.inc) an enemy that died in the partner's game: its flag here at any distance, so
@@ -1903,7 +1917,8 @@ static void world_frame(Cpu *c) {
                 wb_append(acq.items[k].name, sizeof acq.items[k].name, recent_gains[i].name, sizeof recent_gains[i].name);
                 from_buf[k] = true;
                 LOG("[coop] share: %s x%d more just before the flag: counted\n", recent_gains[i].name, recent_gains[i].count);
-            } else if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
+            } else if (!drops_owns_gain(recent_gains[i].name, now) && !castle_item_own(recent_gains[i].name) &&
+                       !sword_item_own(recent_gains[i].name) && acq.n < ACQ_ITEMS) {
                 wb_name_set(acq.items[acq.n].name, sizeof acq.items[acq.n].name, recent_gains[i].name);
                 wb_append(acq.items[acq.n].name, sizeof acq.items[acq.n].name, recent_gains[i].name, sizeof recent_gains[i].name);
                 from_buf[acq.n] = gaindedup;
@@ -1923,7 +1938,7 @@ static void world_frame(Cpu *c) {
                 if (!strcmp(pouch_prev[j].name, cur[i].name)) before = pouch_prev[j].count;
             // (protocol 32: a shared dropped item we picked up is not an acquisition of ours to share again)
             if (cur[i].count <= before || !strncmp(cur[i].name, "Item_Cook_", 10) || drops_owns_gain(cur[i].name, now) ||
-                castle_item_own(cur[i].name))
+                castle_item_own(cur[i].name) || sword_item_own(cur[i].name))
                 continue;
             if (!acq_allows_item(acq.w.flag, cur[i].name)) {
                 if (!strcmp(cur[i].name, "Obj_DungeonClearSeal")) preserve_orb = true;
