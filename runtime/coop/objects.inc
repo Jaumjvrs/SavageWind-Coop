@@ -301,6 +301,18 @@ static bool obj_is_seesaw(const char *n) {
     static int on = -1;
     return strstr(n, "Seesaw") != NULL && sw_on_c(SEESAWLOCAL, &on);
 }
+// (GEARSTASIS, 2026-12-26, GitHub #192: Owa Daim rotating gear Stasis did not sync) Shrine gears (SwitchGear_NoSpindle,
+// SwitchGear, SwitchGearSmall, SpurGearSmall — not static SwitchGearAcceptor* sockets) do not start with Obj_/DgnObj_,
+// so obj_name skipped them. Like seesaws, sync them only while Stasis-frozen so free-spinning gears never fight.
+// SAVAGEWIND_COOP_GEARSTASIS=0: off.
+static bool gearstasis_on(void) {
+    static int on = -1;
+    return sw_on_c(GEARSTASIS, &on);
+}
+static bool obj_is_stasis_gear(const char *n) {
+    if (!strncmp(n, "SwitchGearAcceptor", 18)) return false;
+    return !strncmp(n, "SwitchGear", 10) || !strncmp(n, "SpurGear", 8);
+}
 // The rigid body wrapper currently held by our local Magnesis rune, or 0. (2026-12-21, dumped during a real grab in
 // Dungeon058: manager +0x318 is a component of the held actor, not its body, so the takeover below never ran for any
 // object; +0x320 is the body's wrapper, the same pointer as Obj.rb.)
@@ -365,6 +377,7 @@ static bool obj_name(const char *n) {
         if (on < 0) on = sw_on(CRATES);
         return on;
     }
+    if (gearstasis_on() && obj_is_stasis_gear(n)) return true;
     if (strncmp(n, "Obj_", 4) && strncmp(n, "DgnObj_", 7)) return false;
     // (architecture, lights, water, the entrance/goal machinery, trees/plants/static rocks: they never move or must not be shared)
     static const char *const skip[] = {"DgnObj_Hrl_", "DgnObj_hrl_", "DgnObj_DungeonWater", "DgnObj_Pillar",
@@ -1561,7 +1574,7 @@ static void objects_frame(Cpu *c) {
         } else if (o->stasis) {
             o->stasis = false, o->moved_ns = now;
             if (o->fake_fixed) rb_fix(c, o->rb, false), o->fake_fixed = false;
-            if (obj_is_seesaw(o->name) && o->owner == 1) {
+            if ((obj_is_seesaw(o->name) || obj_is_stasis_gear(o->name)) && o->owner == 1) {
                 o->owner = 0, o->have_put = false, o->matched = false, o->changed_ns = now;
                 memcpy(o->rest, pos, 12);
             }
@@ -1609,6 +1622,7 @@ static void objects_frame(Cpu *c) {
         // this: two games took a box from each other 100 times a minute and flung it away)
         bool hinged = o->hinged && hinge_dev;  // (HINGE; `coop hinge 0|1` switches it live for A/B tests)
         bool calm = now - o->changed_ns > (hinged ? OBJ_HINGE_CALM_NS : OBJ_CALM_NS);
+        if (obj_is_stasis_gear(o->name) && !frozen) calm = false;  // (GEARSTASIS: claim only on Stasis, not motor spin)
         // (the avatar's body - collide_frame - pushes our copy where the other player's own body pushes theirs:
         // not a move of our player's, no claim while it is right there and our Link is not)
         if (calm && col_near_avatar(pos, 1.8f) && dist3(pos, me) > 1.6f) calm = false;
@@ -1796,7 +1810,7 @@ static void objects_frame(Cpu *c) {
         // the slab cleanly). Driving a free-swinging seesaw with rb_set_transform every frame without
         // angular velocity breaks Havok's character controller contact (Link falls straight through the
         // slab and cannot press it down with weight).
-        bool seesaw_local = obj_is_seesaw(o->name) && !o->frozen_there;
+        bool seesaw_local = (obj_is_seesaw(o->name) || obj_is_stasis_gear(o->name)) && !o->frozen_there;
         if (o->parked || o->free_until_ns || o->frozen_there || o->river_held || seesaw_local) {
             if (seesaw_local && o->owner == 2 && !theirs) {
                 o->owner = 0, o->have_put = false, o->matched = false, o->changed_ns = now;

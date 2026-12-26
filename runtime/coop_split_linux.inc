@@ -285,10 +285,12 @@ void pane_rect(int panes, int slot, int w, int h, int r[4]) {
     if (players > 2) {
         if (slot & 1) x0 = w / 2; else x1 = w / 2;
         if (slot & 2) y0 = h / 2; else y1 = h / 2;
-    } else if (g_layout == COOP_SPLIT_LEFT) {
-        if (slot) x0 = w / 2; else x1 = w / 2;
+    } else if (g_layout == COOP_SPLIT_LEFT || g_layout == COOP_SPLIT_RIGHT) {
+        bool right = (slot != 0) ^ (g_layout == COOP_SPLIT_RIGHT);
+        if (right) x0 = w / 2; else x1 = w / 2;
     } else {
-        if (slot) y0 = h / 2; else y1 = h / 2;
+        bool bottom = (slot != 0) ^ (g_layout == COOP_SPLIT_BOTTOM);
+        if (bottom) y0 = h / 2; else y1 = h / 2;
     }
     r[0] = x0, r[1] = y0, r[2] = std::max(1, x1 - x0), r[3] = std::max(1, y1 - y0);
 }
@@ -793,7 +795,10 @@ bool spawn_guest(const fs::path &data, const char *peer, const char *code, int p
         {"SAVAGEWIND_SETTINGS", (data / "savagewind.ini").string()},
         {"SAVAGEWIND_NO_LAUNCHER", "1"},
         {"SAVAGEWIND_HIDDEN", ""}, {"SAVAGEWIND_WINDOW", ""},
-        {"SAVAGEWIND_SPLIT", !g_screen.empty() ? g_screen : g_layout == COOP_SPLIT_LEFT ? "right" : "bottom"},
+        {"SAVAGEWIND_SPLIT", !g_screen.empty() ? g_screen
+                           : g_layout == COOP_SPLIT_LEFT ? "right"
+                           : g_layout == COOP_SPLIT_RIGHT ? "left"
+                           : g_layout == COOP_SPLIT_BOTTOM ? "top" : "bottom"},
         {"SAVAGEWIND_PAD", std::to_string(pad)},
         {"SAVAGEWIND_COOP_PORT", ""}, {"SAVAGEWIND_COOP_BIND", ""},
         {"SAVAGEWIND_COOP_PEER", peer},
@@ -1047,7 +1052,9 @@ bool start(SDL_Window *window, int layout, int pad) {
                     g_count++;
                     if (first && embed) winsize_apply(window);
                     else if (first && g_screen.empty()) {
-                        g_fallback = layout == COOP_SPLIT_LEFT ? "left" : "top";
+                        g_fallback = layout == COOP_SPLIT_LEFT ? "left"
+                                   : layout == COOP_SPLIT_RIGHT ? "right"
+                                   : layout == COOP_SPLIT_BOTTOM ? "bottom" : "top";
                         winsize_apply(window);
                     }
                 }
@@ -1098,7 +1105,7 @@ bool coop_split_available() {
 
 static bool split_request(bool add, int layout, int pad, int host_pad) {
     if (!coop_split_available()) return false;
-    if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
+    if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_RIGHT || pad < 1 || pad > 4 ||
                 g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
@@ -1262,7 +1269,9 @@ void *coop_split_guest_window() {
         exit(1);
     }
     const char *half = getenv("SAVAGEWIND_SPLIT");
-    g_layout = half && !strcmp(half, "right") ? COOP_SPLIT_LEFT : COOP_SPLIT_TOP;
+    g_layout = half && !strcmp(half, "right") ? COOP_SPLIT_LEFT
+             : half && !strcmp(half, "left") ? COOP_SPLIT_RIGHT
+             : half && !strcmp(half, "top") ? COOP_SPLIT_BOTTOM : COOP_SPLIT_TOP;
     int r[4] = {0, 0, 1, 1};
     if (sw_on(SPLITBOOT)) {
         XWindowAttributes pa;

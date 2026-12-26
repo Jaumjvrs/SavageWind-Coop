@@ -391,6 +391,7 @@ static void lightning_ev(Cpu *c, const uint8_t *d, int l) { (void)c, (void)d, (v
 static void swordbolt_ev(const uint8_t *d, int l) { (void)d, (void)l; }
 static void waterpuz_ev(const uint8_t *d, int l) { (void)d, (void)l; }
 static void beam_ev(Cpu *c, const uint8_t *d, int l) { (void)c, (void)d, (void)l; }
+static void dragon_ev(const void *d, int l) { (void)d, (void)l; }
 static void mapmark_ev(Cpu *c, const uint8_t *d, int l) { (void)c, (void)d, (void)l; }
 static void ping_ev(Cpu *c, const uint8_t *d, int l, int o) { (void)c, (void)d, (void)l, (void)o; }
 static bool fruit_flag_rx(Cpu *c, uint64_t a, const char *f) { (void)c, (void)a, (void)f; return false; }

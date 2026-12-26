@@ -1,5 +1,30 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.1 (2026-12-26)
+
+For Savage Wind 0.7.2-beta.1. Follow-up patch fixing sky dragon sync when players arrive at different times, plus three split-screen fixes
+and improvements from player reports. The co-op protocol stays 129: 0.7.8.1 plays with 0.7.1 to 0.7.8 (all players should update to 0.7.8.1
+for the dragon and gear Stasis fixes to work together). No rebuild of the co-op files.
+
+#### Added
+- **Bottom / top and Right / left split-screen layouts** (#192, requested by Hatic733): Options > Co-op > Split-screen layout now lets you
+  put player 1 on the bottom half or right half (on Windows and Linux).
+
+#### Fixed
+- **Sky dragons out of sync when players arrive at different times** (#182, reported by mrmraz24): when one player has Dinraal, Naydra, or
+  Farosh active in Hyrule, a partner entering the area whose dragons are still parked wakes that same dragon at its current position so
+  both players see it flying together (`SAVAGEWIND_COOP_DRAGONSYNC=0` to turn off).
+- **Player 2 cutscenes stretched in split screen** (#192, reported by Hatic733): 16:9 cutscenes, movies, scope, and camera views on player
+  2's window are now letterboxed the same way as player 1.
+- **Stasis on rotating shrine gears (Owa Daim)** (#192, reported by Hatic733): freezing a rotating gear (`SwitchGear*` / `SpurGear*`) with
+  Stasis now freezes it for your partner too (`SAVAGEWIND_COOP_GEARSTASIS=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (live Dinraal wake sync probe with screenshots, live Owa Daim gear Stasis probe, and all
+  co-op/split/output-scale unit tests).
+- Not live-tested in this release: natural post-Impa dragon spawns without the dev wake trigger, Naydra/Farosh individually, P2 Spirit Orb
+  cutscene by eye, and swapped split-screen layouts by eye on Windows/Linux.
+
 ## 0.7.8 (2026-12-26)
 
 For Savage Wind 0.7.2-beta.1. Nine pull requests by mickaelfree (fruit crash fix, start-screen HUD fix, Linux and handheld split-screen

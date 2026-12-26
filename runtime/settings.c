@@ -1070,7 +1070,7 @@ void settings_load(void) {
             g_settings.split_music[key[11] - '2'] = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strncmp(key, "split_name", 10) && key[10] >= '2' && key[10] <= '4' && !key[11])  // (#172)
             snprintf(g_settings.split_name[key[10] - '2'], sizeof g_settings.split_name[0], "%s", val);
-        else if (!strcmp(key, "split_layout")) g_settings.split_layout = atoi(val) == 1;
+        else if (!strcmp(key, "split_layout")) { int v = atoi(val); g_settings.split_layout = v >= 0 && v <= 3 ? v : 0; }
         else if (!strcmp(key, "split_pad")) g_settings.split_pad = atoi(val) >= 0 && atoi(val) < 4 ? atoi(val) : 1;
         else if (!strcmp(key, "split_pad1")) g_settings.split_pad1 = atoi(val) >= 0 && atoi(val) <= 4 ? atoi(val) : 0;
         else if (!strcmp(key, "split_windows")) g_settings.split_windows = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;

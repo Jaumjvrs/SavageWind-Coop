@@ -547,9 +547,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
     // (not in the album, the inventory and the other pages opened from it, which fill the window as they do from play, #1551)
     extern bool rt_camera_rune_active(void);  // (runtime/camera_stealth.c)
     bool camera = rt_camera_rune_active() && !framepace_menu_ui() && !framepace_map_ui();
+    // (GitHub #192: split only fills the start and loading screens; 16:9 movies, cutscenes, scope and Camera rune stay
+    // letterboxed on player 2's window just like player 1's.)
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005 &&
-                   (split || (!title_fit && !movie && !cutscene && !scope && !camera &&
-                              (shape < 1 || !framepace_loading_black())));
+                   !movie && !cutscene && !scope && !camera &&
+                   (split || (!title_fit && (shape < 1 || !framepace_loading_black())));
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines: the window's (Metal: divided by the upscaler's factor)
     // Video > Render scale: above 100% everything renders bigger than the window and is scaled down to it

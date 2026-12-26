@@ -8,7 +8,8 @@ typedef union SDL_Event SDL_Event;
 extern "C" {
 #endif
 
-enum { COOP_SPLIT_TOP, COOP_SPLIT_LEFT };
+// Split screen layout: 0 = P1 top / P2 bottom, 1 = P1 left / P2 right, 2 = P1 bottom / P2 top, 3 = P1 right / P2 left
+enum { COOP_SPLIT_TOP, COOP_SPLIT_LEFT, COOP_SPLIT_BOTTOM, COOP_SPLIT_RIGHT };
 
 bool coop_split_available(void);
 bool coop_split_request(bool add, int layout, int pad);  // guest pad 1..4

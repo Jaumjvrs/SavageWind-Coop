@@ -974,6 +974,13 @@ typedef struct {
     uint8_t pad[3];   // 0
 } CoopBeastWp;
 bool coop_beast_wp_ok(const CoopBeastWp *e);  // (the receiver's validation; tests)
+// (129, DRAGONSYNC, GitHub #182) A sky dragon active in the sender's game (0=Fire, 1=Ice, 2=Electric): wakes a parked
+// partner dragon at the same spot (runtime/coop/dragon.inc). Older 129 builds ignore unknown event 57.
+#define COOP_EV_DRAGON 57
+typedef struct {
+    uint32_t kind;  // 0..2
+    float pos[3];   // finite, y >= 0
+} CoopDragonEv;
 // (118, HOSTSAVE) "Host saves for everyone" (the host's option, CoopNamePacket.share_opts bit 7): the host's game made a
 // manual save / an autosave (the guests make the same kind of save and remember `id` for the slot it went to), or is
 // loading the save it knows as `id` (the guests load their save with that id; 0: none known, their newest).

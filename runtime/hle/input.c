@@ -1302,7 +1302,7 @@ void input_split_join_update(void) {
         if (!held || !host || join_seat[k].done || now - join_seat[k].since < JOIN_HOLD_NS) continue;
         join_seat[k].done = true;  // (once for each time they are held)
         int next = coop_split_next_player();
-        if (!coop_split_join(host, g_settings.split_layout == 1, k + 1)) continue;
+        if (!coop_split_join(host, g_settings.split_layout, k + 1)) continue;
         const char *name = SDL_GetGamepadName(join_seat[k].pad);
         LOG("[input] split screen: L + R held on controller %d (%s): player %d joins, player 1 keeps controller %d%s%s\n", k + 1,
             name ? name : "?", next, host, host < 0 ? " (the keyboard)" : "", guess ? ", or the first one pressed" : "");

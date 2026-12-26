@@ -1132,6 +1132,20 @@ static void cmd_coop(int argc, char **argv, ControlReply *r) {
         control_field_str(r, "state", "queued");
         return;
     }
+    if (argc == 3 && !strcmp(argv[1], "dragon") && !strcmp(argv[2], "status")) {  // coop dragon status (dev, DRAGONSYNC)
+        __atomic_store_n(&dragon_st.dev.pending, 1, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued (see log: [coop] dragon ...)");
+        return;
+    }
+    if (argc == 7 && !strcmp(argv[1], "dragon") && !strcmp(argv[2], "wake")) {  // coop dragon wake <0..2> <x> <y> <z> (dev)
+        dragon_st.dev.kind = atoi(argv[3]);
+        dragon_st.dev.pos[0] = (float)atof(argv[4]);
+        dragon_st.dev.pos[1] = (float)atof(argv[5]);
+        dragon_st.dev.pos[2] = (float)atof(argv[6]);
+        __atomic_store_n(&dragon_st.dev.pending, 2, __ATOMIC_RELEASE);
+        control_field_str(r, "state", "queued");
+        return;
+    }
     if (argc == 3 && !strcmp(argv[1], "chained")) {  // coop chained 0|1 (dev): CHAINED live, for A/B tests
         chained_dev = atoi(argv[2]);
         control_field_str(r, "state", chained_dev ? "on" : "off");

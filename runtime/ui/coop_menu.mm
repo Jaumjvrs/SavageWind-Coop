@@ -755,7 +755,7 @@ extern "C" int coop_menu_count(int id) {
     if (id == R_CONN) return 2;
     if (id == R_STEAM_HOST) return g_nsteam_hosts > 0 ? g_nsteam_hosts : 1;
     if (hud_field(id)) return id == R_HUD_SIZE ? HUD_SIZES_N : HUD_ELEMS_N;
-    if (split_layout(id)) return 2;
+    if (split_layout(id)) return 4;
     if (split_map(id)) return 3;
     if (split_share(id) || split_join(id)) return 2;
     if (split_pad(id)) return 4;
@@ -793,7 +793,7 @@ extern "C" int coop_menu_get(int id) {
     if (id == R_STEAM_HOST) return steam_host_index() >= 0 ? steam_host_index() : 0;
     if (int *f = hud_field(id))
         return id == R_HUD_SIZE ? hud_index(k_hud_sizes, HUD_SIZES_N, *f) : hud_index(k_hud_elems, HUD_ELEMS_N, *f);
-    if (split_layout(id)) return g_settings.split_layout == 1;
+    if (split_layout(id)) return g_settings.split_layout >= 0 && g_settings.split_layout <= 3 ? g_settings.split_layout : 0;
     if (split_share(id)) return g_settings.split_share_settings ? 1 : 0;
     if (split_join(id)) return g_settings.split_join ? 1 : 0;
     if (split_map(id)) return g_settings.split_map_zoom >= 0 && g_settings.split_map_zoom <= 2 ? g_settings.split_map_zoom : 1;
@@ -895,7 +895,7 @@ extern "C" void coop_menu_set(int id, int v) {
         if (v >= 0 && v < n) *f = id == R_HUD_SIZE ? k_hud_sizes[v] : k_hud_elems[v];
         return;
     }
-    if (split_layout(id) && v >= 0 && v < 2 && v != g_settings.split_layout) g_settings.split_layout = v, settings_save();
+    if (split_layout(id) && v >= 0 && v < 4 && v != g_settings.split_layout) g_settings.split_layout = v, settings_save();
     if (split_map(id) && v >= 0 && v <= 2 && v != g_settings.split_map_zoom) g_settings.split_map_zoom = v, settings_save();
     if (split_share(id) && (v != 0) != (g_settings.split_share_settings != 0)) g_settings.split_share_settings = v != 0, settings_save();
     if (split_join(id) && (v != 0) != (g_settings.split_join != 0)) g_settings.split_join = v != 0, settings_save();
@@ -1049,7 +1049,10 @@ extern "C" const char *coop_menu_label(int id, int v) {
         o = t;
         return o.c_str();
     }
-    if (split_layout(id)) return v == COOP_SPLIT_LEFT ? tr("Left / right") : tr("Top / bottom");
+    if (split_layout(id)) {
+        static const char *const names[4] = {"Top / bottom", "Left / right", "Bottom / top", "Right / left"};
+        return tr(names[v >= 0 && v < 4 ? v : 0]);
+    }
     if (split_map(id)) return tr(k_split_zoom[v >= 0 && v <= 2 ? v : 1]);
     if (split_pad(id)) { o = std::to_string(v + 1); return o.c_str(); }
     if (split_windows_row(id)) return tr(k_split_windows[v >= 0 && v <= 2 ? v : 0]);
@@ -1427,7 +1430,7 @@ extern "C" int coop_menu_press(int id) {
     if (split_action(id) || split_drop(id)) {
         if (!coop_menu_off(id, 0)) {
             bool add = split_action(id) && !(coop_split_max() == 1 && coop_split_count());
-            if (coop_split_request(add, g_settings.split_layout == 1, coop_menu_get(R_SPLIT_PAD) + 1))
+            if (coop_split_request(add, g_settings.split_layout, coop_menu_get(R_SPLIT_PAD) + 1))
                 fprintf(stderr, "[split] menu requested %s\n", add ? "add" : "remove");
         }
         return COOP_PRESS_REDRAW;
