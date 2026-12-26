@@ -54,6 +54,7 @@ struct Guest {
 };
 Guest g_guests[k_slots];  // ([0]: player 1 itself, unused)
 std::atomic<int> g_request, g_pid, g_pad{-2}, g_count;
+std::atomic<int> g_host_kept;  // the controller player 1 keeps when the first player joins (coop_split_join; 0: the menu's choice)
 std::atomic<int> g_panes;  // player 1: bit n while player n+1's game runs (bit 0 too then); also the container's
                            // GWLP_USERDATA, which the guests read to find their pane
 std::atomic<bool> g_failed;
@@ -806,6 +807,7 @@ bool start(SDL_Window *window, int layout, int pad) {
         const char *host_choice = getenv("SAVAGEWIND_PAD");
         host_pad = host_choice && !strcmp(host_choice, "none") ? -1 : host_choice ? atoi(host_choice) : 0;
         if (!host_choice && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) host_pad = g_settings.split_pad1;  // (#120)
+        if (int kept = g_host_kept.exchange(0)) host_pad = kept;  // (coop_split_join)
         if (host_pad < -1 || !host_pad || host_pad > 4) {  // (Auto: the one player 1 uses, unless it is the new player's)
             host_pad = input_pad_number();
             if (!host_pad || host_pad == pad) host_pad = pad == 1 ? -1 : 1;
@@ -929,16 +931,21 @@ bool coop_split_available() {
     return !is_guest() && !(legacy && *legacy);
 }
 
-bool coop_split_request(bool add, int layout, int pad) {
+static bool split_request(bool add, int layout, int pad, int host_pad) {
     if (!coop_split_available()) return false;
     if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
                 g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
-    if (!g_request.compare_exchange_strong(idle, add ? pad + 4 * layout : k_remove)) return false;
+    if (!g_request.compare_exchange_strong(idle, k_busy)) return false;
+    g_host_kept = host_pad >= -1 && host_pad <= 4 ? host_pad : 0;
+    g_request = add ? pad + 4 * layout : k_remove;
     g_failed = false;
     return true;
 }
+
+bool coop_split_request(bool add, int layout, int pad) { return split_request(add, layout, pad, 0); }
+bool coop_split_join(int host_pad, int layout, int pad) { return split_request(true, layout, pad, host_pad); }
 
 int coop_split_pid() { return g_pid; }
 int coop_split_count() { return g_count; }
@@ -953,6 +960,7 @@ int coop_split_last_player() {
 bool coop_split_pending() { return g_request != 0; }
 bool coop_split_failed() { return g_failed; }
 int coop_split_host_pad() { return g_pad; }
+void coop_split_host_pad_set(int pad) { if (g_count && pad >= 1 && pad <= 4) g_pad = pad; }
 
 // (2026-12-01, LOOKAPPLY) the players this game started (slot order): their controllers and the layout, so that a
 // restart of player 1's game (which ends theirs) can add them again
@@ -1225,6 +1233,7 @@ const char *split_audio_device() {
 bool split_audio_foreground() { return false; }
 bool coop_split_available() { return false; }
 bool coop_split_request(bool, int, int) { return false; }
+bool coop_split_join(int, int, int) { return false; }
 int coop_split_pid() { return 0; }
 int coop_split_count() { return 0; }
 int coop_split_max() { return 0; }
@@ -1233,6 +1242,7 @@ int coop_split_last_player() { return 0; }
 bool coop_split_pending() { return false; }
 bool coop_split_failed() { return false; }
 int coop_split_host_pad() { return -2; }
+void coop_split_host_pad_set(int) {}
 int coop_split_players(int *, int, int *) { return 0; }
 SplitHud *coop_split_hud() { return nullptr; }
 int coop_split_hud_slot() { return -1; }

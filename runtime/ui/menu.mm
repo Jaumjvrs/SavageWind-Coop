@@ -292,12 +292,23 @@ static void console_paste(void) {
 // A short notice at the top of the screen for two seconds (F5's frame rate cap)
 static char g_notice[512];
 static std::atomic<uint64_t> g_notice_until{0};
-static void menu_notice(const char *text, uint64_t ms = 2000) {
+static std::atomic<bool> g_notice_hint{false};  // the one up is a hint: it never takes the place of a notice
+static void menu_notice(const char *text, uint64_t ms = 2000, bool hint = false) {
+    if (hint && !g_notice_hint && SDL_GetTicks() < g_notice_until.load()) return;
+    g_notice_hint = hint;
     snprintf(g_notice, sizeof g_notice, "%s", text);
     g_notice_until.store(SDL_GetTicks() + ms);
 }
 extern "C" void rt_native_history_bad_checkpoint(void) {
     menu_notice(tr("The checkpoint could not be loaded."));
+}
+
+// Split screen joined from a controller (runtime/hle/input.c input_split_join_update): how the next player joins; 0: it failed
+extern "C" void menu_split_join_notice(int player) {
+    char t[128];
+    snprintf(t, sizeof t, tr("Player %d: hold L + R"), player);
+    if (player) menu_notice(t, 1000, true);
+    else menu_notice(tr("Could not start split screen. See the game log."), 6000);
 }
 
 #ifndef SW_METAL

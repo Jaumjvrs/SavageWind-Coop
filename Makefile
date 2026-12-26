@@ -792,6 +792,18 @@ test-steam-pads: $(B)/test_steam_pads
 
 .PHONY: test-steam-pads
 
+# Join with a controller (Co-op > Split screen): who gets which one, with virtual controllers
+$(B)/test_split_join: tests/test_split_join.c tests/fake_steam_pads.h tools/test_input_focus.c tools/test_pointer_disabled.h tools/test_split_disabled.h runtime/hle/input.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_split_join.c \
+	    $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \
+	    $(if $(filter macos,$(PLATFORM)),-L$(SDL)/lib,$(if $(DEPS),-L$(DEPS)/lib)) -lSDL3 -lm
+
+test-split-join: $(B)/test_split_join
+	$(B)/test_split_join
+
+.PHONY: test-split-join
+
 # The virtual gyro at a shrine apparatus (docs/VIRTUAL_GYRO.md): the gyro keys through input.c and the bindings, the
 # two Controls switches saved and loaded, the turns (motion.c), the apparatus heartbeat, the drag (no game files)
 TEST_LD := $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \

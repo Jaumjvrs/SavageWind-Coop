@@ -502,10 +502,12 @@ static bool gmem_none;
 static bool gmem_no_room, gmem_part;
 
 // How many games are to fit in what is left of the GPU's memory: this one and those split screen starts after it. 0: a
-// game alone, or player 1's: it shares all of its heap, as ever
+// game alone, or player 1's: it shares all of its heap, as ever. With Join with a controller player 2 may come at any
+// time: player 1 leaves as much as it takes
 static int heap_games(void) {
 #ifdef __linux__
     if (sw_text(SPLIT_CHILD)) return 1;
+    if (g_settings.split_join) return 2;
 #endif
     return 0;
 }

@@ -42,7 +42,10 @@ void motion_mouse(float x, float y) { (void)x; (void)y; }
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *p, int n) { (void)in_use; (void)p; (void)n; }
 void motion_pad_removed(SDL_Gamepad *p) { (void)p; }
 bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns) { (void)id; (void)ns; return false; }
-bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) { (void)a; (void)b; return false; }
+static SDL_JoystickID test_twins[2];
+bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) {
+    return a && b && ((a == test_twins[0] && b == test_twins[1]) || (a == test_twins[1] && b == test_twins[0]));
+}
 bool motion_pad_sensor_only(SDL_Gamepad *p) { (void)p; return false; }
 bool motion_ids_hidden(uint16_t vendor, uint16_t product) { (void)vendor; (void)product; return false; }
 SDL_JoystickID motion_sensor_pad(void) { return pad ? SDL_GetGamepadID(pad) : 0; }  // (the controller in use's)
@@ -50,7 +53,8 @@ void motion_sensor_event(const SDL_Event *e) { (void)e; sensor_events++; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
 void vibration_update(SDL_Gamepad *p, bool focused) { (void)p; vibrating = focused; }
 void vibration_pad_closed(SDL_Gamepad *p) { (void)p; }
-uint64_t renderer_present_count(void) { return 0; }
+static uint64_t test_presents;
+uint64_t renderer_present_count(void) { return test_presents; }
 static uint64_t test_now_ns;
 uint64_t plat_now_ns(void) { return test_now_ns; }
 void plat_accessibility_shortcuts(bool allow) { (void)allow; }
@@ -102,7 +106,8 @@ void motion_keyboard(int p, int r, int y, bool c) { (void)p; (void)r; (void)y; (
 void motion_mouse_yaw(float s) { (void)s; unexpected_helper(); }
 void motion_dualstick(float lx, float ly, float rx, float ry, double dt, bool reset) { (void)lx; (void)ly; (void)rx; (void)ry; (void)dt; (void)reset; unexpected_helper(); }
 void motion_poll(void) {}
-bool framepace_title_ui(void) { return false; }
+static bool title_ui;
+bool framepace_title_ui(void) { return title_ui; }
 static bool game_menu, quick_menu, game_map;
 bool framepace_menu_ui(void) { return game_menu; }
 bool framepace_quick_ui(void) { return quick_menu; }

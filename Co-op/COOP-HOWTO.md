@@ -102,6 +102,10 @@ first opens a room of your own instead). It does not work in a room joined over 
   an AMD laptop, #121) or **Two screens** (player 2 borderless on a second monitor; with one monitor it falls back to
   two windows). Changes apply the next time you add player 2.
 - **Player 1 controller:** **Auto** or controller 1-4, if the wrong pad drives player 1.
+- **Join with a controller** (off by default): hold **L and R** for a second on a controller nobody uses, and the next
+  player joins with it. Player 1 keeps the controller they pressed last, or the keyboard if they play with it; if nobody
+  had pressed anything yet, the first other controller pressed is theirs. The start screen says so while a controller is
+  free. On a handheld PC (Steam Deck, Legion Go...) this adds player 2 only.
 - Click a half or press **Ctrl+Tab** to move the keyboard and mouse there. **F11**: fullscreen. **Remove player 2**
   ends their game; closing the window ends both.
 - **Names (players 2-4):** type a name for each added player; it is remembered. Empty: "Player 2", or your name and a number in

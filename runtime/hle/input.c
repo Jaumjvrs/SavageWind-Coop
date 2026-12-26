@@ -15,6 +15,7 @@
 #include "../coop_switch.h"
 #include "../platform.h"
 #include "../control.h"
+#include "../coop_net.h"
 #include "../coop_split.h"
 #include "../game_sites.h"
 #include "../nvn/nvn.h"
@@ -283,6 +284,7 @@ static _Atomic bool user_touched_kbd;
 static _Atomic uint64_t pad_used_ns;  // when a controller's button or stick was last used
 #define PAD_MOTION_HOLD_NS 2000000000ull
 static uint64_t keys_used_ns;  // (main thread) the same for a key or a mouse button. Not the mouse moving: it does with a controller too
+static uint64_t pad_pressed_ns;  // ... for a button of the controller in use other than L and R (0: not since it is), for input_split_join_update
 static void keys_used(void) {
     last_device = DEVICE_KEYBOARD;
     user_touched_kbd = true;
@@ -1059,6 +1061,7 @@ static void pad_use(SDL_Gamepad *p) {
     if (p == pad || input_pad_sensor_only(p)) return;
     if (pad) vibration_update(pad, false);
     pad = p;
+    pad_pressed_ns = 0;
     if (pad) {
         LOG("[input] gamepad in use: %s\n", SDL_GetGamepadName(pad));
         if (!user_touched_kbd) last_device = DEVICE_PAD;
@@ -1149,6 +1152,167 @@ void input_split_pad_update(void) {
     for (int i = 0; i < count; i++) pad_open(ids[i]);
     SDL_free(ids);
     recompute_pad();
+}
+
+// Split screen joined from a controller (Co-op > Split screen > Join with a controller): L and R held for a second on a
+// controller nobody plays with add the next player, who gets it. Main thread, from the window loop. On a handheld PC
+// player 2 only: a third game doesn't fit in its memory.
+//
+// Player 1 keeps the controller they pressed last. At the start screen any may be the next player's: whoever comes has
+// often pressed a button first, or nobody has yet, and the one in use is only the first SDL found. Player 1 is left with
+// another one then, and the first other button pressed on a controller nobody else has makes that one theirs (join_guess).
+//
+// A controller can have two numbers: its own beside Steam's virtual pad for it, until SDL knows whose that is (up to 3
+// seconds after it comes), or beside DS4Windows'. What is held on one is held on the other then (join_double).
+#define JOIN_HOLD_NS 1000000000ull
+#define JOIN_PRESS_NS 30000000ull  // (Steam's virtual pad has a button a few ms after the controller itself)
+static struct {
+    SDL_JoystickID id;
+    SDL_Gamepad *pad;
+    uint64_t since, pressed;        // since when L + R are held, and any other button
+    bool steam, done, open, taken;  // Steam's virtual pad; this hold was answered; nobody's; somebody's for sure
+} join_seat[4];                     // controllers 1..4
+static SDL_JoystickID join_ids[4];  // those players joined with: one that comes later can sort before them and shift the numbers
+static bool join_guess;
+
+static bool join_button(int button) {  // (neither of them alone makes another controller player 1's)
+    return g_settings.split_join && (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+}
+static bool join_held(SDL_Gamepad *p) {
+    return SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) && SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+}
+static bool join_other_pressed(SDL_Gamepad *p) {
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
+        if (!join_button(b) && SDL_GetGamepadButton(p, (SDL_GamepadButton)b)) return true;
+    return false;
+}
+// One controller seen twice. (Two of Steam Input's virtual ones never are, whatever two players pressed at the same time)
+static bool join_twins(SDL_JoystickID a, SDL_JoystickID b) {
+    return motion_pads_twins(a, b) && (pad_steam_slot(a) < 0 || pad_steam_slot(b) < 0);
+}
+// The other number of controller k + 1 when that is the one that counts: somebody has it, or it is Steam's, which stays. 0:
+// none. (Two of Steam's are two controllers, whatever two players hold at the same time)
+static int join_double(int k, bool (*held)(SDL_Gamepad *)) {
+    for (int i = 0; i < 4; i++)
+        if (i != k && join_seat[i].pad && (join_seat[i].taken || join_seat[i].steam) && !(join_seat[i].steam && join_seat[k].steam) &&
+            held(join_seat[i].pad)) return i + 1;
+    return 0;
+}
+// What player 1 is left with when controller k + 1 joins: 1..4, -1: the keyboard; 0: it can't, it is player 1's.
+// *guess: which one is player 1's isn't known
+static int join_host(int k, bool *guess) {
+    SDL_JoystickID own = pad ? SDL_GetGamepadID(pad) : 0;
+    int mine = pad_wanted(), used = 0;  // (the one in use)
+    *guess = false;
+    for (int i = 0; i < 4; i++) if (own && join_seat[i].id == own) used = i + 1;
+    for (int i = 0; i < 4 && !used; i++) if (join_twins(join_seat[i].id, own)) used = i + 1;
+    if (used && join_double(used - 1, join_held)) used = join_double(used - 1, join_held);
+    bool title = framepace_title_ui(), keyboard = user_touched_kbd && !settings_handheld();  // (there a touch is a click)
+    bool pressed = pad_pressed_ns && pad_pressed_ns >= keys_used_ns;
+    if (!mine && !pad_pressed_ns && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) mine = g_settings.split_pad1;
+    if (mine) {
+        if (mine != k + 1) return mine;
+        if (!join_guess) return 0;
+    } else {
+        if (used == k + 1 || (join_twins(join_seat[k].id, own) && join_held(pad))) {
+            if (pressed && !title) return 0;
+        } else if (used && (pressed || !keyboard)) {
+            *guess = title || !pad_pressed_ns;
+            return used;
+        }
+        if (keyboard && !pressed) {
+            // (maybe not: only the mouse moved, as it does while the game starts, or a key came after a button of the one in
+            // use: player 1's Alt+Tab, or a friend had tried that one)
+            *guess = !keys_used_ns || (pad_pressed_ns && used != k + 1);
+            return -1;
+        }
+    }
+    for (int i = 0; i < 4; i++)  // (not one held too: the same controller, seen twice)
+        if (i != k && join_seat[i].open && !join_held(join_seat[i].pad) && !join_twins(join_seat[i].id, join_seat[k].id)) {
+            *guess = true;
+            return i + 1;
+        }
+    return 0;
+}
+void input_split_join_update(void) {
+    extern void menu_split_join_notice(int player);  // runtime/ui/menu.mm
+    extern bool coop_game_runs(void);                // runtime/coop.c
+    static uint64_t scan_at, hint_until, quiet_until;
+    static bool asked;
+    static int before;
+    uint64_t now = SDL_GetTicksNS();
+    bool pending = coop_split_pending();
+    if (asked && !pending) {
+        asked = false;
+        if (coop_split_failed()) menu_split_join_notice(0), quiet_until = now + 6000000000ull, before = 4;  // (this notice, not the hint)
+    }
+    char peer[64], code[64];
+    int players = coop_split_count(), used[4], nused = coop_split_players(used, 4, NULL);
+    if (!players && !pending) join_guess = false;
+    if (players < before) memset(join_ids, 0, sizeof join_ids);  // (somebody left, or didn't start)
+    before = players;
+    bool on = g_settings.split_join && padmap_on() && !pending && coop_split_available() && coop_game_runs() &&
+              players < (settings_handheld() ? 1 : coop_split_max()) &&
+              (!coop_net_on() || coop_net_split_peer(peer, sizeof peer, code, sizeof code));  // (not in a room joined over Steam)
+    bool watch = join_guess && players && !pending;
+    if ((!on && !watch) || now >= scan_at) {  // (twice a second: controllers that came or went)
+        SDL_JoystickID table[PADS_MAX + 1] = {0};
+        bool virt[PADS_MAX];
+        int n = 0;
+        SDL_JoystickID *ids = on || watch ? SDL_GetGamepads(&n) : NULL;
+        if (ids) pad_table(ids, n < PADS_MAX ? n : PADS_MAX, table, virt);
+        SDL_free(ids);
+        for (int k = 0; k < 4; k++) {
+            if (join_seat[k].id == table[k + 1]) continue;
+            if (join_seat[k].pad) SDL_CloseGamepad(join_seat[k].pad);
+            memset(&join_seat[k], 0, sizeof join_seat[k]);
+            join_seat[k].id = table[k + 1];
+            join_seat[k].pad = join_seat[k].id ? SDL_OpenGamepad(join_seat[k].id) : NULL;
+            join_seat[k].steam = join_seat[k].pad && pad_steam_slot(join_seat[k].id) >= 0;
+            if (join_seat[k].pad) hint_until = now + 6000000000ull;
+        }
+        scan_at = now + 500000000ull;
+    }
+    if (!on && !watch) return;
+    bool sure = players && !join_guess;
+    for (int k = 0; k < 4; k++) {
+        join_seat[k].taken = sure && (coop_split_host_pad() == k + 1 || (pad && SDL_GetGamepadID(pad) == join_seat[k].id));
+        for (int i = 0; i < nused; i++) join_seat[k].taken |= used[i] == k + 1;
+        for (int i = 0; i < 4; i++) join_seat[k].taken |= join_ids[i] && join_ids[i] == join_seat[k].id;
+        join_seat[k].open = join_seat[k].pad && !join_seat[k].taken && !motion_pad_sensor_only(join_seat[k].pad);
+    }
+    for (int k = 0; k < 4 && watch; k++) {
+        bool down = join_seat[k].open && join_other_pressed(join_seat[k].pad) && !join_double(k, join_other_pressed);
+        if (!down) join_seat[k].pressed = 0;
+        else if (!join_seat[k].pressed) join_seat[k].pressed = now;
+        if (!down || now - join_seat[k].pressed < JOIN_PRESS_NS) continue;
+        watch = join_guess = false;
+        if (coop_split_host_pad() == k + 1) break;
+        LOG("[input] split screen: a button pressed on controller %d, nobody's yet: it is player 1's\n", k + 1);
+        coop_split_host_pad_set(k + 1);
+    }
+    if (!on) return;
+    bool spare = false;
+    for (int k = 0; k < 4; k++) {
+        bool guess, held = join_seat[k].open && pad_focused() && join_held(join_seat[k].pad) && !join_double(k, join_held);
+        int host = join_seat[k].open ? join_host(k, &guess) : 0;
+        spare |= host != 0;
+        if (!held) join_seat[k].since = 0, join_seat[k].done = false;
+        else if (!join_seat[k].since) join_seat[k].since = now;
+        if (!held || !host || join_seat[k].done || now - join_seat[k].since < JOIN_HOLD_NS) continue;
+        join_seat[k].done = true;  // (once for each time they are held)
+        int next = coop_split_next_player();
+        if (!coop_split_join(host, g_settings.split_layout == 1, k + 1)) continue;
+        const char *name = SDL_GetGamepadName(join_seat[k].pad);
+        LOG("[input] split screen: L + R held on controller %d (%s): player %d joins, player 1 keeps controller %d%s%s\n", k + 1,
+            name ? name : "?", next, host, host < 0 ? " (the keyboard)" : "", guess ? ", or the first one pressed" : "");
+        if (players) coop_split_host_pad_set(host);  // (another one than so far when this one was only taken for player 1's)
+        join_ids[players & 3] = join_seat[k].id;
+        asked = true, join_guess |= guess;
+        return;
+    }
+    if (spare && now >= quiet_until && renderer_present_count() > 120 && (now < hint_until || framepace_title_ui()))
+        menu_split_join_notice(coop_split_next_player());
 }
 
 // Moving the mouse or pressing its buttons brings the pointer back (the controller hid it, #1481). Every event of the
@@ -1350,10 +1514,12 @@ void input_handle_event(const SDL_Event *e) {
             // seen twice - its twin - or on one Steam Input hides: only their sensors are taken)
             if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && motion_pad_pressed(e->gbutton.which, e->gbutton.timestamp))
                 motion_pads(pad, pads, npads);
-            if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && SDL_GetGamepadID(pad) != e->gdevice.which &&
-                !motion_pads_twins(SDL_GetGamepadID(pad), e->gdevice.which))
-                for (int i = 0; i < npads; i++)
-                    if (SDL_GetGamepadID(pads[i]) == e->gdevice.which) pad_use(pads[i]);
+            if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !join_button(e->gbutton.button)) {
+                if (SDL_GetGamepadID(pad) != e->gdevice.which && !motion_pads_twins(SDL_GetGamepadID(pad), e->gdevice.which))
+                    for (int i = 0; i < npads; i++)
+                        if (SDL_GetGamepadID(pads[i]) == e->gdevice.which) pad_use(pads[i]);
+                pad_pressed_ns = pad_used_ns;
+            }
         }
         recompute_pad();
         break;

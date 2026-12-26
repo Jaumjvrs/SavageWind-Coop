@@ -163,6 +163,10 @@ Then **Co-op > Split screen > Add player 2** (and 3, 4). Player 1's window becom
 their own game, controller (the **Player N controller** row) and data folder `Co-op/play/split-playerN` (a copy of player
 1's save, made the first time). **Remove a player** ends the last one added; closing the window ends everyone.
 
+- **Join with a controller** (Co-op > Split screen, off by default): hold **L and R** for a second on a controller nobody
+  uses and the next player joins with it, no menu needed (made for Steam's Gaming Mode). Player 1 keeps the controller
+  they pressed last (more in COOP-HOWTO.md). From the next start of the game after the option is turned on, player 1's
+  game also leaves the part of the GPU's memory that player 2's needs.
 - Keyboard and mouse belong to one pane at a time: click a pane, or press **Ctrl+Tab** to go to the next one.
 - **F11** (or Alt+Enter) in any pane: the whole window fullscreen.
 - Sound: Player 2 sound can be Off, Shared speakers or Own device (Co-op > Split screen), as on Windows; players 3 and

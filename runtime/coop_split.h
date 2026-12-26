@@ -12,6 +12,7 @@ enum { COOP_SPLIT_TOP, COOP_SPLIT_LEFT };
 
 bool coop_split_available(void);
 bool coop_split_request(bool add, int layout, int pad);  // guest pad 1..4
+bool coop_split_join(int host_pad, int layout, int pad);  // the same, and player 1 keeps controller host_pad (-1: keyboard)
 int coop_split_pid(void);  // 0 when off or still launching
 // (4-player split screen) players this game started (0..3), how many it may start, the number the next one gets,
 // the highest number playing (0: none; Remove ends that one)
@@ -22,6 +23,7 @@ int coop_split_last_player(void);
 bool coop_split_pending(void);
 bool coop_split_failed(void);
 int coop_split_host_pad(void);  // -2: usual input settings, -1: keyboard only, 1..4: controller
+void coop_split_host_pad_set(int pad);  // player 1 turned out to use controller 1..4 (Join with a controller)
 int coop_split_players(int *pads, int max, int *layout);  // (LOOKAPPLY) the started players' controllers, in slot order
 
 void coop_split_startup(void);

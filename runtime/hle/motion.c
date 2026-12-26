@@ -384,13 +384,21 @@ bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) {
     return i >= 0 && twins[i].hits >= 2;
 }
 
+// Two controllers for sure, whatever two players press at the same time: each of Steam Input's virtual gamepads has the
+// handle of its own controller.
+static bool two_steam_pads(SDL_JoystickID a, SDL_JoystickID b) {
+    SDL_Gamepad *p = SDL_GetGamepadFromID(a), *q = SDL_GetGamepadFromID(b);
+    uint64_t pa = p ? SDL_GetGamepadSteamHandle(p) : 0, qb = q ? SDL_GetGamepadSteamHandle(q) : 0;
+    return pa && qb && pa != qb;
+}
+
 bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns) {
     bool paired = false;
     int own = -1, oldest = 0;
     for (int i = 0; i < 8; i++) {
         if (presses[i].id == id) { own = i; continue; }
         if (presses[i].ns < presses[oldest].ns) oldest = i;
-        if (!presses[i].id || presses[i].ns + TWIN_NS < ns || ns + TWIN_NS < presses[i].ns) continue;
+        if (!presses[i].id || presses[i].ns + TWIN_NS < ns || ns + TWIN_NS < presses[i].ns || two_steam_pads(id, presses[i].id)) continue;
         int t = twin_slot(id, presses[i].id);
         if (t < 0) {
             t = 0;
