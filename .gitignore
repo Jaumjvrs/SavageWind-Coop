@@ -1,0 +1,63 @@
+# your own game files and what's made from them (building from source puts them here)
+input/
+extracted/
+extracted-*/
+generated/
+generated-*/
+# Nintendo fonts (users import their own; only the README ships)
+/fonts/*
+!/fonts/README.md
+# the player's own start screen picture (runtime/ui/splash.mm): theirs, never tracked or shipped
+/splash.jpg
+/splash.jpeg
+/splash.png
+# build output, caches, saves and settings
+build/
+# a Nix build's symlink (flake.nix); the lock file is tracked
+/result
+/result-*
+/profile/
+/cache/
+save/
+/save.lock
+/savagewind.ini
+/launch-flags.txt
+# the player's achievements: what each playthrough earned, and their own pictures and sound (docs/ACHIEVEMENTS.md)
+/achievements.txt
+/achievement-rewards.txt
+/achievements/
+/achievement.wav
+/sounds/
+# tools and Python environments (machine-specific)
+tools/venv/
+venv/
+__pycache__/
+.DS_Store
+# Savage Wind: never track console dumps, keys or decrypted/extracted game data
+*.keys
+*.xci
+*.nup
+*.xcz
+*.nsp
+*.nsz
+*.nca
+dump/
+keys/
+# Ghidra query paths for this machine (tools/ghidra/README.md)
+tools/ghidra/gq.local.json
+
+# Internal work-branch log, local only
+docs/RAMAS.md
+.clangd
+# the player's own colour LUTs (runtime/color_grade.h): in the data root, which is the checkout in a source build
+/luts/
+# the player's amiibo dumps and keys, and the figures' game data (runtime/amiibo.h): in the data root too
+/amiibo/
+/amiibo_data/
+/vk_pipelines.seed
+
+# Discord Rich Presence names: the game's own text (make writes it from extracted/)
+runtime/game_place_table.inc
+
+# (2026-12-01) a worker pasted its build here; never commit build outputs
+build-run/

@@ -1,0 +1,56 @@
+# Co-op protocol unit tests (no game files needed): packet checks, ordering, loss, events and the router (UPnP)
+# parsers. Savage Wind's own engine tests live in its repository (Revivedx/SavageWindRecomp).
+name: Co-op tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coop-net:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-clang
+      - run: clang -O1 -Iruntime tests/test_coop_net.c -lws2_32 -liphlpapi -o test_coop_net.exe
+      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin startstop utf8; do ./test_coop_net.exe $m || exit 1; done
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian.exe
+      - run: ./test_coop_guardian.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed.c -o test_coop_downed.exe && ./test_coop_downed.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_downed_die.c -o test_coop_downed_die.exe && ./test_coop_downed_die.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_multi.c -o test_coop_multi.exe && ./test_coop_multi.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_beast.c -o test_coop_beast.exe && ./test_coop_beast.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_yiga_reload.c -o test_coop_yiga_reload.exe && ./test_coop_yiga_reload.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_shrine_korok.c -o test_coop_shrine_korok.exe && ./test_coop_shrine_korok.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_enemy_event.c -o test_coop_enemy_event.exe && ./test_coop_enemy_event.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_reload.c -o test_coop_reload.exe && ./test_coop_reload.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_korok_dedup.c -o test_coop_korok_dedup.exe && ./test_coop_korok_dedup.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_objects.c -o test_coop_objects.exe && ./test_coop_objects.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_share_idempotency.c -o test_coop_share_idempotency.exe && ./test_coop_share_idempotency.exe
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_orbcatch.c -o test_coop_orbcatch.exe && ./test_coop_orbcatch.exe
+
+  # The same network tests under clang's checkers: "thread" finds two threads using the same data without a lock,
+  # "address,undefined" finds reads and writes outside a buffer. Any report fails the job.
+  checkers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [thread, "address,undefined"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: clang -O1 -g -fsanitize=${{ matrix.check }} -fno-sanitize=function -fno-sanitize-recover=undefined -Iruntime -D_GNU_SOURCE tests/test_coop_net.c -o test_coop_net -lpthread -lm -ldl
+      - run: for m in "" guest sim events upnp multi multi-guest multi-world multi-world-guest multi-target multi-target-guest multi-handover multi-farhost multi-objects multi-objects-guest multi-dish multi-dish-guest names rejoin startstop utf8; do echo "== $m"; setarch -R ./test_coop_net $m || exit 1; done

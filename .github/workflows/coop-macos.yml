@@ -1,0 +1,89 @@
+# macOS (Apple Silicon), GitHub #132. No game files needed. On a push to mac-* branches and by hand: the co-op
+# protocol unit tests, the launcher scripts under macOS's own bash 3.2, and the ready-made co-op app
+# (Co-op/package_macos.sh: "Savage Wind Co-op.app" in SavageWind-Coop-macos-arm64.zip), kept as a run artifact.
+# Nobody on the team has a Mac: this checks that it builds and its pieces start, not that the game plays.
+name: Co-op macOS
+
+on:
+  push:
+    branches: ['mac-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: clang -std=gnu11 -O0 -Wall -Iruntime tests/test_coop_net.c -o test_coop_net -lpthread -lm
+      - run: for m in "" guest sim events startstop; do ./test_coop_net $m || exit 1; done
+      - run: clang -O1 -Wall -Wno-unused-function -Iruntime tests/test_coop_guardian.c -o test_coop_guardian && ./test_coop_guardian
+      - run: for t in test_coop_downed test_coop_downed_die; do clang -O1 -Wall -Wno-unused-function -Iruntime tests/$t.c -o $t && ./$t || exit 1; done
+      - name: The black strip over the camera notch stays at the top
+        run: clang++ -fobjc-arc -framework AppKit tests/test_coop_mac_strip.mm runtime/ui/coop_mac.mm -o test_coop_mac_strip && SAVAGEWIND_COOP_NOTCH=32 ./test_coop_mac_strip
+
+  scripts:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Parse with macOS bash 3.2
+        run: /bin/bash --version | head -1; for f in Co-op/*.sh; do /bin/bash -n "$f" || exit 1; done
+      - name: Help texts run under bash 3.2
+        run: /bin/bash Co-op/play_coop.sh --help && /bin/bash Co-op/setup_coop.sh --help
+      - name: No bash-4 syntax left in the player scripts
+        run: |
+          ! grep -nE "declare -A|local -A|\\$\\{[A-Za-z_]+(,,|\\^\\^)|mapfile|readarray|\\[-1\\]" Co-op/play_coop.sh Co-op/setup_coop.sh
+      - name: play_coop.sh without game files says so (the script itself runs)
+        run: |
+          set +e
+          out=$(SAVAGEWIND_EXTRACTED=/nonexistent /bin/bash Co-op/play_coop.sh --menu 2>&1); rc=$?
+          echo "$out"; echo "exit $rc"
+          echo "$out" | grep -q "extracted/romfs"
+
+  package:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Tools
+        run: brew install ninja molten-vk
+      - name: Cache the libraries (make deps)
+        uses: actions/cache@v6
+        with:
+          path: build/deps
+          key: mac-deps-${{ hashFiles('tools/build_deps_macos.sh') }}
+      - name: Build the co-op app
+        run: PYTHON=python3.12 bash Co-op/package_macos.sh 2>&1 | tee package.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Warnings in the co-op files
+        if: always()
+        run: grep -E "runtime/coop" package.log | grep -E "warning|error" | sort | uniq -c | sort -rn | head -60 || true
+      - name: The app's contents
+        run: |
+          A="build/macos/Savage Wind Co-op.app"
+          ls -la "$A/Contents/MacOS" "$A/Contents/Resources/Co-op" | head -60
+          otool -L "$A/Contents/Resources/Co-op/savagewind" | head -40
+          codesign -dv "$A" 2>&1 | head -5
+          cat "$A/Contents/Resources/Co-op/gamelib.id"
+          strings "$A/Contents/Resources/Co-op/savagewind" | grep -c "\[coop\]"
+      - name: The setup program starts
+        run: '"build/macos/Savage Wind Co-op.app/Contents/Resources/Co-op/overlay-builder/coop-overlay" --help | head -5'
+      - name: The program loads its libraries and starts
+        run: |
+          set +e
+          cd "build/macos/Savage Wind Co-op.app/Contents/Resources/Co-op"
+          SAVAGEWIND_DATA_ROOT=$RUNNER_TEMP/swdata ./savagewind --help > run.txt 2>&1 &
+          pid=$!; sleep 15; kill $pid 2>/dev/null; wait $pid; echo "exit $?"
+          head -30 run.txt; ! grep -iE "Library not loaded|image not found|code signature" run.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SavageWind-Coop-macos-arm64
+          path: |
+            build/dist/SavageWind-Coop-macos-arm64.zip
+            build/dist/SavageWind-Coop-macos-arm64.zip.sha256
