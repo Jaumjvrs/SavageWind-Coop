@@ -297,5 +297,22 @@ int main(void) {
         assert(dy == 0 && st == 1);
     }
 
+    // A layer made for one window shape, for another: the matrix the game makes there (rt_persp), a text's place with it
+    {
+        const float shapes[] = {.45f, .9f, 1, 1.8f};
+        for (int i = 0; i < 4; i++)
+            for (int k = 0; k < 4; k++) {
+                float m[16] = {0};
+                m[0] = 2.74748f * 9 / 16 / fmaxf(shapes[i], 1), m[5] = 2.74748f * fminf(shapes[i], 1), m[14] = -1;
+                m[3] = 100 * m[0], m[7] = -50 * m[5], m[15] = 700;
+                assert(hud_layer_matrix(m));
+                hud_reshape_matrix(m, shapes[i], shapes[k]);
+                assert(NEAR(m[0], 2.74748f * 9 / 16 / fmaxf(shapes[k], 1)) && NEAR(m[5], 2.74748f * fminf(shapes[k], 1)));
+                assert(NEAR(m[3], 100 * m[0]) && NEAR(m[7], -50 * m[5]) && m[14] == -1 && m[15] == 700);
+            }
+        const float flat[16] = {[0] = .002f, [5] = .003f, [15] = 1};  // (a 2D layer: no perspective)
+        assert(!hud_layer_matrix(flat));
+    }
+
     puts("PASS: hud_scale");
 }

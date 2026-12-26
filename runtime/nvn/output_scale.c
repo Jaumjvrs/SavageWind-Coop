@@ -623,6 +623,37 @@ void output_scale(double dw, double dh, bool reshape_allowed, OutScale *o) {
 }
 
 float output_view_shape(void) { return g_view_shape; }
+
+// The window shapes the game has made its flat layers' projections for (rt_persp, rt_frustum; float bits, 0: none). It
+// makes some once and keeps them, as the start screen's: they stay as they were made when the window changes shape.
+static _Atomic uint32_t layer_shapes[8], layer_shapes_more;
+RT_ON_RESET(layer_shapes_reset) {
+    for (int i = 0; i < 8; i++) atomic_store(&layer_shapes[i], 0);
+}
+
+static void layer_shape_note(float shape) {
+    uint32_t bits;
+    memcpy(&bits, &shape, 4);
+    for (int i = 0; i < 8; i++) {
+        uint32_t none = 0;
+        if (atomic_load_explicit(&layer_shapes[i], memory_order_relaxed) == bits ||
+            atomic_compare_exchange_strong(&layer_shapes[i], &none, bits) || none == bits) return;
+    }
+    // (a window dragged by its edge goes through many: the first four stay, the others take turns)
+    atomic_store(&layer_shapes[4 + (atomic_fetch_add(&layer_shapes_more, 1) & 3)], bits);
+}
+
+float output_layer_shape(float ratio) {
+    float now = g_view_shape, shape;
+    for (int i = 0; i < 8; i++) {
+        uint32_t bits = atomic_load_explicit(&layer_shapes[i], memory_order_relaxed);
+        if (!bits) return 0;
+        memcpy(&shape, &bits, 4);
+        // (16:9 ones: hud_patch_at widens those itself; within 7 % of the window's: a text's own scale, up to 6 % as it fades)
+        if (fabsf(shape - 1) > 0.005f && fabsf(shape / now - 1) > 0.07f && fabsf(ratio * 9 / 16 / shape - 1) < 0.002f) return shape;
+    }
+    return 0;
+}
 float output_window_shape(void) { return g_window_shape; }
 float output_map_extra_y(void) { return g_map_extra_y; }
 
@@ -792,6 +823,7 @@ void rt_persp(uint64_t proj, uint32_t *tan_fovy, uint32_t *aspect) {
     }
     if (fabsf(a - 16.0f / 9.0f) >= 0.01f) return;
     float fov = g_fov, shape = g_view_shape;
+    if (!world) layer_shape_note(shape);
     if (fov != 1 && nf[1] > 10001) t = tanf(fminf(atanf(t) * fov, 1.4f));  // (under 160 degrees)
     a *= shape;
     if (shape < 1) t /= shape;  // (a taller window: the horizontal view kept, more above and below)
@@ -835,7 +867,9 @@ void rt_frustum(uint64_t proj, float *f) {
     memcpy(tb, (const void *)(uintptr_t)(proj + 0xa0), 8);
     f[0] = lr[0], f[1] = lr[1], f[2] = tb[0], f[3] = tb[1];
     float w = lr[1] - lr[0], h = tb[0] - tb[1], shape = g_view_shape;
-    if (shape == 1 || h == 0 || fabsf(fabsf(w / h) - 16.0f / 9.0f) >= 0.01f) return;
+    if (h == 0 || fabsf(fabsf(w / h) - 16.0f / 9.0f) >= 0.01f) return;
+    layer_shape_note(shape);
+    if (shape == 1) return;
     if (shape > 1) {
         float c = (lr[0] + lr[1]) / 2;
         f[0] = c + (lr[0] - c) * shape, f[1] = c + (lr[1] - c) * shape;

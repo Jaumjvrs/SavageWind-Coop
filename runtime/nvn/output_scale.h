@@ -79,6 +79,8 @@ bool output_world_proj(WorldProj *p);
 float output_view_shape(void);
 // The window's shape over 16:9 whether or not the view is widened to it (the loading screen keeps 16:9)
 float output_window_shape(void);
+// The other window shape the game made a layer's projection for (`ratio`: its y scale over its x scale), else 0
+float output_layer_shape(float ratio);
 bool output_tall_map(float shape);
 // Extra layout space above and below the visible world map, in native 1280x720 units.
 float output_map_extra_y(void);
