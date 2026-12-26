@@ -97,6 +97,7 @@ void motion_pad_removed(SDL_Gamepad *p) { (void)p; }
 bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns) { (void)id; (void)ns; return false; }
 bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) { (void)a; (void)b; return false; }
 bool motion_pad_sensor_only(SDL_Gamepad *p) { (void)p; return false; }
+bool motion_ids_hidden(uint16_t vendor, uint16_t product) { (void)vendor; (void)product; return false; }
 SDL_JoystickID motion_sensor_pad(void) { return 0; }
 void motion_device_sensor_event(const SDL_Event *e) { (void)e; }
 bool framepace_dialogue_ui(void) { return false; }

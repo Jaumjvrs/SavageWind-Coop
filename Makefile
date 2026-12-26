@@ -779,6 +779,19 @@ test-input-focus: $(B)/test_input_focus
 
 .PHONY: test-input-focus
 
+# Steam Input's virtual controllers (Linux): their numbers in split screen, one that comes back while playing
+$(B)/test_steam_pads: tests/test_steam_pads.c tests/fake_steam_pads.h tools/test_input_focus.c tools/test_pointer_disabled.h tools/test_split_disabled.h runtime/hle/input.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_steam_pads.c \
+	    $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \
+	    $(if $(filter macos,$(PLATFORM)),-L$(SDL)/lib,$(if $(DEPS),-L$(DEPS)/lib)) -lSDL3 -lm
+
+test-steam-pads: $(B)/test_steam_pads
+	$(B)/test_steam_pads
+	$(B)/test_steam_pads one
+
+.PHONY: test-steam-pads
+
 # The virtual gyro at a shrine apparatus (docs/VIRTUAL_GYRO.md): the gyro keys through input.c and the bindings, the
 # two Controls switches saved and loaded, the turns (motion.c), the apparatus heartbeat, the drag (no game files)
 TEST_LD := $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \

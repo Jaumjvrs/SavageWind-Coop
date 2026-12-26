@@ -123,7 +123,8 @@ static int pad_wanted(void) {  // 0: any (the first), -1: none, n: player n
 // pads the same way.
 // (2026-12-02, PADMAP; SAVAGEWIND_COOP_PADMAP=0 restores the old rule) Every game builds the same full table
 // "controller n -> pad" and takes its own row, so one pad can never be two players' controller:
-//   1. an XInput pad (SDL path "XInput#<u>") is controller u+1, as XInput numbers it in every process;
+//   1. an XInput pad (SDL path "XInput#<u>") is controller u+1, as XInput numbers it in every process; so is Steam
+//      Input's virtual pad u on Linux (pad_steam_slot);
 //   2. every other pad fills the free numbers in order of its device path (the same string in every process).
 // The old rule mixed two numberings: "the pad whose player index is n-1, else the n-th one connected". SDL hands
 // out player indices per process, so in the user's 3-player test (DualSense + Xbox 360) player 1 (controller 1:
@@ -135,6 +136,31 @@ static int pad_xinput_slot(SDL_JoystickID id) {
     int u = atoi(p + 7);
     return u >= 0 && u < 4 ? u : -1;
 }
+// Steam Input's virtual pads on Linux (Gaming Mode; 28de:11ff) are "Microsoft X-Box 360 pad <u>" to the kernel, u the
+// controller's place in Steam: SDL shows the real controller's name and ids instead, and their paths say nothing of it
+// (/dev/input/event10 sorts before event9, and a controller that comes back gets another one). -1: not one of them.
+#ifdef __linux__
+static bool pad_kernel_line(const char *event, const char *file, char *out, int size) {
+    char path[128];
+    snprintf(path, sizeof path, "/sys/class/input/%s/device/%s", event, file);
+    FILE *f = fopen(path, "re");
+    bool ok = f && fgets(out, size, f);
+    if (f) fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+static int pad_steam_slot(SDL_JoystickID id) {
+    const char *p = SDL_GetGamepadPathForID(id), *event = p ? strrchr(p, '/') : NULL;
+    char line[64];
+    int u = -1;
+    if (!event || strncmp(event, "/event", 6) || !pad_kernel_line(event + 1, "id/vendor", line, sizeof line) || strcmp(line, "28de") ||
+        !pad_kernel_line(event + 1, "id/product", line, sizeof line) || strcmp(line, "11ff") ||
+        !pad_kernel_line(event + 1, "name", line, sizeof line) || sscanf(line, "Microsoft X-Box 360 pad %d", &u) != 1) return -1;
+    return u >= 0 && u < 16 ? u : -1;
+}
+#else
+static int pad_steam_slot(SDL_JoystickID id) { (void)id; return -1; }
+#endif
 static void pad_key(SDL_JoystickID id, char *out, size_t size) {  // the stable sort key: path, else GUID + name
     const char *p = SDL_GetGamepadPathForID(id);
     if (p && *p) { snprintf(out, size, "%s", p); return; }
@@ -157,6 +183,52 @@ static bool padvirt_on(void) {
 static int plat_pad_virtual_xinput(void) { return 0; }
 static bool plat_pad_path_virtual(const char *sdl_path) { (void)sdl_path; return false; }
 #endif
+enum { PADS_MAX = 16 };
+// The full table: controller number (1..PADS_MAX) -> pad (0: none). virt[i]: ids[i] has no number, being another pad's double.
+static void pad_table(const SDL_JoystickID *ids, int m, SDL_JoystickID table[PADS_MAX + 1], bool virt[PADS_MAX]) {
+    bool placed[PADS_MAX] = {0};
+    memset(table, 0, (PADS_MAX + 1) * sizeof *table);
+    memset(virt, 0, PADS_MAX * sizeof *virt);
+    // (PADVIRT; SAVAGEWIND_COOP_PADVIRT=0 keeps them) A virtual pad that mirrors a real one is left out while
+    // a real one is connected: DSX / DS4Windows (ViGEm) show an "Xbox 360 Controller" beside the DualSense, and
+    // in the user's test player 1 read that one and player 2 the DualSense itself - one controller, two players.
+    if (padvirt_on()) {
+        int nx = 0, real = 0;
+        for (int i = 0; i < m; i++) nx += pad_xinput_slot(ids[i]) >= 0;
+        int vx = nx ? plat_pad_virtual_xinput() : 0;  // (XInput: only a count, so all of them or none)
+        for (int i = 0; i < m; i++) {
+            virt[i] = pad_xinput_slot(ids[i]) >= 0 ? vx >= nx : plat_pad_path_virtual(SDL_GetGamepadPathForID(ids[i]));
+            real += !virt[i];
+        }
+        if (!real) memset(virt, 0, (size_t)m * sizeof *virt);  // (only virtual ones: they are the controllers)
+        // (Steam Input the other way round: its virtual pad is the one to read, and the controller itself, seen beside
+        // it (pad_behind_steam), would be a second player's)
+        for (int i = 0; i < m; i++)
+            for (int k = 0; k < m && pad_steam_slot(ids[i]) < 0; k++)
+                if (pad_steam_slot(ids[k]) >= 0 && SDL_GetGamepadVendorForID(ids[k]) == SDL_GetGamepadVendorForID(ids[i]) &&
+                    SDL_GetGamepadProductForID(ids[k]) == SDL_GetGamepadProductForID(ids[i])) virt[i] = true;
+        for (int i = 0; i < m; i++) placed[i] = virt[i];
+    }
+    for (int i = 0; i < m; i++) {
+        if (placed[i]) continue;
+        int u = pad_xinput_slot(ids[i]);
+        if (u < 0) u = pad_steam_slot(ids[i]);
+        if (u >= 0 && !table[u + 1]) table[u + 1] = ids[i], placed[i] = true;
+    }
+    for (;;) {  // the rest by path, smallest first, into the free numbers
+        int best = -1;
+        char best_key[512] = "", key[512];
+        for (int i = 0; i < m; i++) {
+            if (placed[i]) continue;
+            pad_key(ids[i], key, sizeof key);
+            if (best < 0 || strcmp(key, best_key) < 0) best = i, snprintf(best_key, sizeof best_key, "%s", key);
+        }
+        if (best < 0) break;
+        placed[best] = true;
+        for (int c = 1; c <= PADS_MAX; c++)
+            if (!table[c]) { table[c] = ids[best]; break; }
+    }
+}
 static SDL_JoystickID pad_pick(void) {
     int want = pad_wanted();
     if (want < 0) return 0;
@@ -168,48 +240,15 @@ static SDL_JoystickID pad_pick(void) {
             if (SDL_GetGamepadPlayerIndexForID(ids[i]) == want - 1) found = ids[i];
         if (!found && want <= n) found = ids[want - 1];
     } else if (ids && n > 0) {
-        enum { MAXP = 16 };
-        SDL_JoystickID table[MAXP + 1] = {0};  // controller number -> pad
-        bool placed[MAXP] = {0};
-        int m = n < MAXP ? n : MAXP;
-        // (PADVIRT; SAVAGEWIND_COOP_PADVIRT=0 keeps them) A virtual pad that mirrors a real one is left out while
-        // a real one is connected: DSX / DS4Windows (ViGEm) show an "Xbox 360 Controller" beside the DualSense, and
-        // in the user's test player 1 read that one and player 2 the DualSense itself - one controller, two players.
-        bool virt[MAXP] = {0};
-        if (padvirt_on()) {
-            int nx = 0, real = 0;
-            for (int i = 0; i < m; i++) nx += pad_xinput_slot(ids[i]) >= 0;
-            int vx = nx ? plat_pad_virtual_xinput() : 0;  // (XInput: only a count, so all of them or none)
-            for (int i = 0; i < m; i++) {
-                virt[i] = pad_xinput_slot(ids[i]) >= 0 ? vx >= nx : plat_pad_path_virtual(SDL_GetGamepadPathForID(ids[i]));
-                real += !virt[i];
-            }
-            if (!real) memset(virt, 0, sizeof virt);  // (only virtual ones: they are the controllers)
-            for (int i = 0; i < m; i++) placed[i] = virt[i];
-        }
-        for (int i = 0; i < m; i++) {
-            if (placed[i]) continue;
-            int u = pad_xinput_slot(ids[i]);
-            if (u >= 0 && !table[u + 1]) table[u + 1] = ids[i], placed[i] = true;
-        }
-        for (;;) {  // the rest by path, smallest first, into the free numbers
-            int best = -1;
-            char best_key[512] = "", key[512];
-            for (int i = 0; i < m; i++) {
-                if (placed[i]) continue;
-                pad_key(ids[i], key, sizeof key);
-                if (best < 0 || strcmp(key, best_key) < 0) best = i, snprintf(best_key, sizeof best_key, "%s", key);
-            }
-            if (best < 0) break;
-            placed[best] = true;
-            for (int c = 1; c <= MAXP; c++)
-                if (!table[c]) { table[c] = ids[best]; break; }
-        }
-        if (want <= MAXP) found = table[want];
+        SDL_JoystickID table[PADS_MAX + 1];
+        bool virt[PADS_MAX];
+        int m = n < PADS_MAX ? n : PADS_MAX;
+        pad_table(ids, m, table, virt);
+        if (want <= PADS_MAX) found = table[want];
         static int logged_n = -1, logged_want = -1;
         if (logged_n != n || logged_want != want) {
             logged_n = n, logged_want = want;
-            for (int c = 1; c <= MAXP; c++) {
+            for (int c = 1; c <= PADS_MAX; c++) {
                 if (!table[c]) continue;
                 const char *nm = SDL_GetGamepadNameForID(table[c]), *pth = SDL_GetGamepadPathForID(table[c]);
                 LOG("[input] padmap: controller %d = %s (%s)%s\n", c, nm ? nm : "?", pth ? pth : "no path",
@@ -218,8 +257,9 @@ static SDL_JoystickID pad_pick(void) {
             for (int i = 0; i < m; i++)
                 if (virt[i]) {
                     const char *nm = SDL_GetGamepadNameForID(ids[i]);
-                    LOG("[input] padmap: %s left out: a virtual controller (ViGEm: DSX, DS4Windows...) beside a real "
-                        "one, probably the same controller\n", nm ? nm : "?");
+                    LOG("[input] padmap: %s left out: %s, probably the same controller\n", nm ? nm : "?",
+                        plat_pad_path_virtual(SDL_GetGamepadPathForID(ids[i])) || pad_xinput_slot(ids[i]) >= 0 ?
+                        "a virtual controller (ViGEm: DSX, DS4Windows...) beside a real one" : "Steam Input shows it as well");
                 }
             if (!found) LOG("[input] padmap: no controller %d connected (keyboard and mouse only)\n", want);
         }
@@ -242,6 +282,26 @@ static _Atomic int last_device;  // DEVICE_*: what the player used last
 static _Atomic bool user_touched_kbd;
 static _Atomic uint64_t pad_used_ns;  // when a controller's button or stick was last used
 #define PAD_MOTION_HOLD_NS 2000000000ull
+static uint64_t keys_used_ns;  // (main thread) the same for a key or a mouse button. Not the mouse moving: it does with a controller too
+static void keys_used(void) {
+    last_device = DEVICE_KEYBOARD;
+    user_touched_kbd = true;
+    keys_used_ns = plat_now_ns();
+}
+// The number (1..4) of the controller player 1 uses, for split screen. 0: the keyboard, none, or it has no such number
+int input_pad_number(void) {
+    int n = 0, number = 0;
+    bool keyboard = keys_used_ns > pad_used_ns && !settings_handheld();  // (there a touch is a click)
+    SDL_JoystickID table[PADS_MAX + 1], *ids = pad && !keyboard ? SDL_GetGamepads(&n) : NULL;
+    bool virt[PADS_MAX];
+    if (ids && padmap_on()) {
+        pad_table(ids, n < PADS_MAX ? n : PADS_MAX, table, virt);
+        for (int c = 4; c > 0; c--)
+            if (table[c] == SDL_GetGamepadID(pad)) number = c;
+    }
+    SDL_free(ids);
+    return number;
+}
 static _Atomic bool pad_hid_cursor;  // a controller was used since the mouse last moved: the pointer is hidden (#1481)
 static _Atomic bool tilt_held;  // the tilt binding: the mouse tilts the controller instead of turning the camera
 bool input_tilt_active(void) { return tilt_held; }
@@ -1007,16 +1067,48 @@ static void pad_use(SDL_Gamepad *p) {
     note_family();
     recompute_pad();
 }
-static void pads_motion_refresh(void) { motion_pads(pad, pads, npads); }
+// The first whose buttons are the game's, but Steam's virtual pad for the one in use before it. Split screen: this game's own
+// only (another player's of the same model may be open too, for its sensors: the kernel doesn't say which one Steam's virtual
+// pad stands for)
+static SDL_Gamepad *pad_next(void) {
+    SDL_JoystickID own = pad_wanted() ? pad_pick() : 0;
+    SDL_Gamepad *first = NULL;
+    for (int i = 0; i < npads; i++) {
+        if (input_pad_sensor_only(pads[i]) || (pad_wanted() && SDL_GetGamepadID(pads[i]) != own)) continue;
+        if (pad && SDL_GetGamepadSteamHandle(pads[i]) && SDL_GetGamepadVendor(pads[i]) == SDL_GetGamepadVendor(pad) &&
+            SDL_GetGamepadProduct(pads[i]) == SDL_GetGamepadProduct(pad)) return pads[i];
+        if (!first) first = pads[i];
+    }
+    return first;
+}
+// The motion source was changed, or Steam said which controller its virtual pad stands for (SDL knows up to 3 seconds after
+// the pad appears): the controller in use may be the one behind it, whose buttons don't count any more
+static void pads_motion_refresh(void) {
+    if (pad && input_pad_sensor_only(pad)) pad_use(pad_next());
+    motion_pads(pad, pads, npads);
+}
+// Split screen (SAVAGEWIND_PAD set, co-op mod): this game opens only its own controller (pad_pick), or none, so the other
+// game's controller never takes over here; and the one behind it, when it is Steam Input's virtual pad, for its motion
+// sensors. p: the controller open, or NULL (not yet)
+static bool pad_ours(SDL_JoystickID id, SDL_Gamepad *p) {
+    if (pad_wanted() == 0) return true;
+    SDL_JoystickID own = pad_pick();
+    if (id == own) return true;
+    uint16_t vendor = SDL_GetGamepadVendorForID(id), product = SDL_GetGamepadProductForID(id);
+    if (!own || vendor != SDL_GetGamepadVendorForID(own) || product != SDL_GetGamepadProductForID(own)) return false;
+    return p ? input_pad_sensor_only(p) : motion_ids_hidden(vendor, product);
+}
 static void pad_open(SDL_JoystickID id) {
-    // Split screen (SAVAGEWIND_PAD set, co-op mod): this game opens only its own controller (pad_pick), or none, so
-    // the other game's controller never takes over here.
-    if (pad_wanted() != 0 && id != pad_pick()) return;
+    if (!pad_ours(id, NULL)) return;
     for (int i = 0; i < npads; i++)
         if (SDL_GetGamepadID(pads[i]) == id) return;
     if (npads == (int)(sizeof pads / sizeof *pads)) return;
     SDL_Gamepad *p = SDL_OpenGamepad(id);
     if (!p) return;
+    if (!pad_ours(id, p)) {  // (Steam's virtual pad for another player's controller of the same model)
+        SDL_CloseGamepad(p);
+        return;
+    }
     pads[npads++] = p;
     if (!first_valve && SDL_GetGamepadVendor(p) == BIND_VALVE_VENDOR) first_valve = id;
     bool sensors_only = input_pad_sensor_only(p);
@@ -1029,7 +1121,9 @@ static void pad_open(SDL_JoystickID id) {
         vibration_update(pad, false);
         pad = NULL;
     }
-    if (!pad && !sensors_only) pad_use(p);
+    // (split screen, a controller connected while playing: it came by itself first, and is in use; now Steam's virtual pad for it)
+    bool instead = pad && pad_wanted() && pad_steam_slot(id) >= 0 && pad_steam_slot(SDL_GetGamepadID(pad)) < 0;
+    if ((!pad || instead) && !sensors_only) pad_use(p);
     else motion_pads(pad, pads, npads);
 }
 
@@ -1037,12 +1131,7 @@ static void pad_close(int i) {
     SDL_Gamepad *gone = pads[i];
     pads[i] = pads[--npads];
     motion_pad_removed(gone);
-    if (gone == pad) {
-        SDL_Gamepad *next = NULL;
-        for (int k = 0; k < npads && !next; k++)
-            if (!input_pad_sensor_only(pads[k])) next = pads[k];
-        pad_use(next);
-    }
+    if (gone == pad) pad_use(pad_next());
     motion_pads(pad, pads, npads);
     vibration_pad_closed(gone);
     SDL_CloseGamepad(gone);
@@ -1053,7 +1142,8 @@ void input_split_pad_update(void) {
     int split = coop_split_host_pad();
     if (previous == split) return;
     previous = split;
-    while (npads) pad_close(npads - 1);
+    for (int i = npads - 1; i >= 0; i--)
+        if (!pad_ours(SDL_GetGamepadID(pads[i]), pads[i])) pad_close(i);
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
     for (int i = 0; i < count; i++) pad_open(ids[i]);
@@ -1179,10 +1269,7 @@ void input_handle_event(const SDL_Event *e) {
         if (e->type == SDL_EVENT_KEY_DOWN && !g_settings.disable_keyboard &&
             e->key.scancode != SDL_SCANCODE_PRINTSCREEN &&
             e->key.scancode != SDL_SCANCODE_LGUI && e->key.scancode != SDL_SCANCODE_RGUI &&
-            !(e->key.mod & SDL_KMOD_GUI)) {
-            last_device = DEVICE_KEYBOARD;
-            user_touched_kbd = true;
-        }
+            !(e->key.mod & SDL_KMOD_GUI)) keys_used();
         recompute_keyboard();
         break;
     case SDL_EVENT_MOUSE_WHEEL:
@@ -1221,7 +1308,7 @@ void input_handle_event(const SDL_Event *e) {
         if (e->button.button < sizeof mouse_down && (mouse_held || (test_mouse && test_event(e)) ||
             (e->type == SDL_EVENT_MOUSE_BUTTON_UP && mouse_down[e->button.button]) ||
             (pc_cursor_active() && e->button.button != SDL_BUTTON_LEFT && e->button.button != SDL_BUTTON_RIGHT))) {
-            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) { last_device = DEVICE_KEYBOARD; user_touched_kbd = true; }
+            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) keys_used();
             mouse_down[e->button.button] = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
             recompute_keyboard();
         }
@@ -1238,7 +1325,14 @@ void input_handle_event(const SDL_Event *e) {
             pad_close(i);
             break;
         }
+        // (split screen: with this game's own gone, one open for its sensors only would be read in full. Not the one in use:
+        // its number may have changed)
+        for (int i = npads - 1; i >= 0; i--)
+            if (pads[i] != pad && !pad_ours(SDL_GetGamepadID(pads[i]), pads[i])) pad_close(i);
         recompute_pad();
+        break;
+    case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:  // (the order changed in Steam: a virtual pad stands for another controller now)
+        pads_motion_refresh();
         break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:  // (the controller whose sensors the motion takes: not always the one in use)
         if (pad_focused() && !host_test && e->gsensor.which == motion_sensor_pad()) motion_sensor_event(e);

@@ -5041,6 +5041,8 @@ int ui_run(void) {
             for (int n = 0; n < 4096 && SDL_PollEvent(&e); n++) ui_event(&e);
             coop_split_poll(window);
             menu_apply_window_requests(window);
+            extern void input_split_pad_update(void);  // apply a controller assignment changed by the Co-op menu
+            input_split_pad_update();
             extern void input_mouse_update(SDL_Window *w);  // runtime/hle/input.c: hold the cursor while the game has it
             input_mouse_update(window);
             uint64_t next = t0 + (uint64_t)poll_ms * 1000000, now = SDL_GetTicksNS();

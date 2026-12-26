@@ -260,7 +260,7 @@ const CoopMenuRow k_rows[] = {
     {R_SPLIT_WINDOWS, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Split-screen windows",
      "One window: everyone in player 1's window. Two windows: each player in their own window, side by side (try it if split screen stutters). Two screens: each player on their own monitor. Two windows and two screens are for two players."},
     {R_SPLIT_PAD1, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 1 controller",
-     "Which controller player 1 uses. Auto: the first one connected (on a Steam Deck, its own controls)."},
+     "Which controller player 1 uses. Auto: the one in use when player 2 joins, unless it is player 2's."},
     {R_SPLIT_PAD, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 controller", ""},
     {R_SPLIT_AUDIO, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 sound", ""},
     {R_SPLIT_DEVICE, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 sound device", ""},
@@ -274,7 +274,7 @@ const CoopMenuRow k_rows[] = {
     {R_SPLIT_WINDOWS_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Split-screen windows",
      "One window: everyone in player 1's window. Two windows: each player in their own window, side by side (try it if split screen stutters). Two screens: each player on their own monitor. Two windows and two screens are for two players."},
     {R_SPLIT_PAD1_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 1 controller",
-     "Which controller player 1 uses. Auto: the first one connected (on a Steam Deck, its own controls)."},
+     "Which controller player 1 uses. Auto: the one in use when player 2 joins, unless it is player 2's."},
     {R_SPLIT_PAD_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 controller", ""},
     {R_SPLIT_AUDIO_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 sound", ""},
     {R_SPLIT_DEVICE_L, COOP_PAGE_SPLIT, COOP_ROW_CHOICE, "Player 2 sound device", ""},
@@ -339,7 +339,7 @@ bool split_map(int id) { return id == R_SPLIT_MAP || id == R_SPLIT_MAP_L; }  // 
 bool split_share(int id) { return id == R_SPLIT_SHARE || id == R_SPLIT_SHARE_L; }  // (#100)
 const char *const k_split_zoom[3] = {"Near", "Normal", "Far"};
 bool split_pad(int id) { return id == R_SPLIT_PAD || id == R_SPLIT_PAD_L; }
-// (#120) player 1's own controller: g_settings.split_pad1, 0 Auto (the first one, as before), 1..4 controller n
+// (#120) player 1's own controller: g_settings.split_pad1, 0 Auto (the one in use), 1..4 controller n
 bool split_pad1(int id) { return id == R_SPLIT_PAD1 || id == R_SPLIT_PAD1_L; }
 // (#121/#123) g_settings.split_windows (runtime/coop_split.cpp split_windows)
 bool split_windows_row(int id) { return id == R_SPLIT_WINDOWS || id == R_SPLIT_WINDOWS_L; }

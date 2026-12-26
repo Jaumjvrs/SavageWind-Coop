@@ -349,16 +349,19 @@ void motion_before_sdl_init(void) {
         "(SAVAGEWIND_STEAM_SENSORS=0: leave them hidden)\n", nhidden, nhidden == 1 ? "" : "s");
 }
 
+bool motion_ids_hidden(uint16_t vendor, uint16_t product) {
+    for (int i = 0; i < nhidden; i++)
+        if (hidden[i].vendor == vendor && hidden[i].product == product) return true;
+    return false;
+}
+
 bool motion_pad_sensor_only(SDL_Gamepad *p) {
     if (!p || !nhidden) return false;
     // (Steam Input's own virtual pad is never one of the hidden controllers: its buttons are the game's. It can
     // carry the same vendor and product as the controller it stands for (#1406), and a revealed Triton's ids are
     // the ones Steam's virtual pad shows for it, so match the handle-less pad only)
     if (SDL_GetGamepadSteamHandle(p)) return false;
-    uint16_t vendor = SDL_GetGamepadVendor(p), product = SDL_GetGamepadProduct(p);
-    for (int i = 0; i < nhidden; i++)
-        if (hidden[i].vendor == vendor && hidden[i].product == product) return true;
-    return false;
+    return motion_ids_hidden(SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p));
 }
 
 // ---- one controller seen twice (main thread)

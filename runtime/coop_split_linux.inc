@@ -60,6 +60,7 @@ extern "C" {
 #include "split_player.h"
 #include "window_size.h"
 bool input_user_blocked(const SDL_Event *e);
+int input_pad_number(void);  // the controller player 1 uses, 1..4 (0: none, or the keyboard)
 }
 
 #if SW_SPLIT_X11
@@ -899,7 +900,10 @@ bool start(SDL_Window *window, int layout, int pad) {
         const char *host_choice = getenv("SAVAGEWIND_PAD");
         host_pad = host_choice && !strcmp(host_choice, "none") ? -1 : host_choice ? atoi(host_choice) : 0;
         if (!host_choice && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) host_pad = g_settings.split_pad1;  // (#120)
-        if (host_pad < -1 || !host_pad || host_pad > 4) host_pad = pad == 1 ? -1 : 1;
+        if (host_pad < -1 || !host_pad || host_pad > 4) {  // (Auto: the one player 1 uses, unless it is the new player's)
+            host_pad = input_pad_number();
+            if (!host_pad || host_pad == pad) host_pad = pad == 1 ? -1 : 1;
+        }
         if (host_pad == pad) {
             fprintf(stderr, "[split] controller %d is already assigned to player 1\n", pad);
             return false;
