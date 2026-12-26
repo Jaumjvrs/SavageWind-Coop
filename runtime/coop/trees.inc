@@ -191,6 +191,7 @@ static void fruit_tree_fell(Cpu *c, float x, float z, const char *tree);
 static void treedrop_note(float x, float z);  // (drops.inc: TREEDROP)
 static void treedrop_mute(float x, float z);
 static void fruit_reset(void);
+static void fruit_drop_actors(void);
 #define A_PROC_ENTER_CALC 0x7001515988ull  // (TREEWAKE below)
 static bool tree_wake_on(void);
 // (user's split test 2026-12-08, sims tf6g/tf7g: a partner's cut 20-30 m from our Link left our tree actor standing
@@ -1907,6 +1908,7 @@ static void trees_frame(Cpu *c) {
     if (!trees_on() || !local_in_world() || !player_info_ptr()) {
         tree_n = tree_hit_n = 0;
         trunks_drop_actors();
+        if (reload_guard()) fruit_drop_actors();  // (a load; not the end of a scene, where our world stays)
         if (trees_on()) tree_world_gone = true;
         return;
     }
@@ -2325,8 +2327,16 @@ static struct FruitLive {
     bool far;                      // (FRUITFAR: its want put at once, not when ours lies still)
     uint64_t live_ns;              // (FRUITZONE: last LIVE sent)
     uint8_t kept;                  // (times the game deleted it near us and it was put back: FRUIT_SELF_KEEPS)
+    uint64_t unit;                 // (the game's handle, as enemy_alive)
+    uint32_t unit_id;
 } fruit_live[FRUIT_LIVE];
 static struct FruitLive *fruit_live_add(uint64_t a, uint32_t h, const char *name, bool ours);
+// Its actor is still there: by the game's handle, as enemy_alive. A load frees it, and reading its name then (actor_hash)
+// could crash: about one death in four with fallen fruits around.
+static bool fruit_alive(const struct FruitLive *e) {
+    return in_guest(e->actor) && in_guest(e->unit) && LD32(e->unit + UNIT_ID) == e->unit_id &&
+           LD64(e->unit + UNIT_ACTOR) == e->actor && LD8(e->actor + PROC_STATE) != 3;
+}
 // (FRUITFAR) The partner's rest poses / pick-ups of fruits not loaded here.
 static struct FruitFar { uint32_t hash; uint8_t kind; bool self; uint8_t kept; float pos[3], rot[4]; uint64_t ns, gone_a, live_ns; } fruit_far[FRUIT_FAR];
 static struct FruitFar *fruit_far_find(uint32_t h) {
@@ -2408,6 +2418,7 @@ static struct FruitLive *fruit_live_add(uint64_t a, uint32_t h, const char *name
     e = &fruit_live[k];
     memset(e, 0, sizeof *e);
     e->actor = a, e->hash = h, e->ours = ours, e->add_ns = e->still_ns = now;
+    e->unit = LD64(a + PROC_UNIT), e->unit_id = LD32(a + PROC_ID);
     snprintf(e->name, sizeof e->name, "%s", name);
     e->last[0] = LDF32(a + ACTOR_MTX + 12), e->last[1] = LDF32(a + ACTOR_MTX + 28), e->last[2] = LDF32(a + ACTOR_MTX + 44);
     e->pouch = pouch_count_of(name);
@@ -2466,7 +2477,7 @@ static void fruit_find_one(Cpu *c, uint64_t a, const char *name, void *ctx) {
 static void fruit_rx_one(Cpu *c, const CoopFruit *e) {
     struct FruitLive *l = fruit_live_find(e->hash);
     uint64_t a = l ? l->actor : 0;
-    if (l && (!in_guest(a) || actor_hash(c, a) != e->hash || LD8(a + PROC_STATE) == 3)) a = 0;
+    if (l && !fruit_alive(l)) a = 0;
     char name[32] = "";
     if (!a) {
         struct FruitFind f = {e->hash, 0, ""};
@@ -2591,9 +2602,9 @@ static void fruit_live_tick(Cpu *c, uint64_t now) {
         struct FruitLive *e = &fruit_live[k];
         if (!e->actor) continue;
         uint64_t a = e->actor;
-        if (!in_guest(a) || actor_hash(c, a) != e->hash || LD8(a + PROC_STATE) == 3) {
+        if (!fruit_alive(e)) {
             int32_t n = pouch_count_of(e->name);
-            bool took = n > e->pouch && dist3(e->last, tree_me) < FRUIT_TAKE_M;
+            bool took = !reload_guard() && n > e->pouch && dist3(e->last, tree_me) < FRUIT_TAKE_M;  // (a load's pouch: the save's)
             if (took) {
                 // (one world only, SAVAGEWIND_COOP_ONEWORLD=1: whoever picks it up first has it; without it each
                 // player has a share - only this game's is gone)
@@ -2705,7 +2716,7 @@ static void fruit_move_frame(Cpu *c) {
     for (int k = 0; k < FRUIT_LIVE; k++) {
         struct FruitLive *e = &fruit_live[k];
         uint64_t a = e->actor;
-        if (!a || !in_guest(a) || LD8(a + PROC_STATE) != 1) continue;  // (gone: fruit_live_tick; asleep: not dropped)
+        if (!a || !fruit_alive(e) || LD8(a + PROC_STATE) != 1) continue;  // (gone: fruit_live_tick; asleep: not dropped)
         if (e->ours) {
             if (!send || e->rest_sent || now - e->add_ns > FRUIT_MOVE_NS) continue;
             uint64_t rb = fruit_body(e, now);
@@ -2795,6 +2806,12 @@ static void fruit_tick(Cpu *c, uint64_t now) {
             fruit_rx_one(c, &fruit_rx[k].e);
         }
     fruit_live_tick(c, now);
+}
+// A load freed our world's actors: those noted for the next scan are dropped without a read (the watched ones: fruit_alive).
+static void fruit_drop_actors(void) {
+    for (int k = 0; k < FRUIT_FAR; k++) fruit_far[k].gone_a = 0;
+    memset(fruit_pend, 0, sizeof fruit_pend);
+    fruit_hang_n = 0, fruit_hang_ns = 0;
 }
 static void fruit_moon(void) { memset(fruit_far, 0, sizeof fruit_far); }
 static void fruit_reset(void) {
