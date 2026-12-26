@@ -414,6 +414,7 @@ typedef struct {
     char coop_voice_mic[128]; // recording device name (UTF-8; "": default device)
     int coop_rest_mode;    // (107) host: campfire / inn rest: 0 Vote (all players, default), 1 Host only
     bool coop_share_prog; // (Issue #9) host: share hearts, stamina, shrines & towers globally (off by default)
+    bool coop_share_upgrades; // (#193) host: share heart containers & stamina upgrades (only with shared progression; on by default)
     bool coop_share_inv;  // (Issue #9) host: share inventory additions & consumptions globally (off by default)
     bool coop_share_rupees; // (108) host: share rupees too (only with shared inventory; off by default)
     bool coop_share_buffs;  // (#192) host: share food/elixir status effects (only with shared inventory; off by default)

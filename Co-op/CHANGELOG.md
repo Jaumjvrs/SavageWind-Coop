@@ -1,5 +1,21 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.3 (2026-12-26)
+
+For Savage Wind 0.7.2-beta.1. Separates heart container and stamina vessel upgrades into their own toggle under Shared progression.
+The co-op protocol stays 129: 0.7.8.3 plays with 0.7.1 to 0.7.8.2 (all players need 0.7.8.3 to turn heart/stamina sharing off). No rebuild
+of the co-op files.
+
+#### Added
+- **Share heart & stamina upgrades** (#193, requested by Levitate1248; **on by default** in Options > Co-op, requires Shared progression):
+  turn it off to keep shrines, towers, quests, and Spirit Orbs shared while letting each player choose their own heart containers and
+  stamina upgrades independently (`SAVAGEWIND_COOP_SHAREUPGRADES=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (live two-player probe verifying Guest stays at 6 hearts when Host has 12 hearts while
+  shrine clears and Spirit Orbs still sync, plus all unit tests).
+- Not live-tested in this release: spending Spirit Orbs at an in-game Goddess Statue with the toggle off.
+
 ## 0.7.8.2 (2026-12-26)
 
 For Savage Wind 0.7.2-beta.1. Adds an optional host setting to share timed food and elixir status effects when Shared inventory is on.

@@ -57,9 +57,9 @@ namespace {
 
 enum {
     R_SAVE, R_USE_SAVE, R_NEW_SAVE,
-    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_INV, R_SHARE_RUPEES, R_SHARE_BUFFS, R_STORY, R_LIVEWORLD, R_LWHITS, R_HOSTSAVE, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
+    R_MODE, R_NAME, R_NAMES, R_PARTY, R_TINT, R_LOOK, R_LOOK_APPLY, R_MARKS, R_EHP, R_REVIVE, R_RESPAWN, R_REVIVE_HUD, R_PARTNER_ARROW, R_NAME_SIZE, R_ARROW_SIZE, R_ARROW_OUTLINE, R_ARROW_DIST, R_ARROW_HEAD, R_TPBUDDY, R_OUTLINE, R_OUTLINE_W, R_REST, R_SHARE_PROG, R_SHARE_UPGRADES, R_SHARE_INV, R_SHARE_RUPEES, R_SHARE_BUFFS, R_STORY, R_LIVEWORLD, R_LWHITS, R_HOSTSAVE, R_EXTRA, R_PVP, R_HOST, R_PORT, R_UPNP, R_CODE, R_START,
     R_STATUS, R_ROUTER, R_LAN, R_CODE_L, R_PLAYER0, R_PLAYER_LAST = R_PLAYER0 + COOP_MAX_PLAYERS - 1,
-    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_SHARE_BUFFS_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
+    R_DISH_PICK, R_DISH_GIVE, R_NAMES_L, R_PARTY_L, R_TINT_L, R_LOOK_L, R_LOOK_APPLY_L, R_MARKS_L, R_EHP_L, R_REVIVE_L, R_RESPAWN_L, R_REVIVE_HUD_L, R_PARTNER_ARROW_L, R_NAME_SIZE_L, R_ARROW_SIZE_L, R_ARROW_OUTLINE_L, R_ARROW_DIST_L, R_ARROW_HEAD_L, R_TPBUDDY_L, R_OUTLINE_L, R_OUTLINE_W_L, R_REST_L, R_SHARE_PROG_L, R_SHARE_UPGRADES_L, R_SHARE_INV_L, R_SHARE_RUPEES_L, R_SHARE_BUFFS_L, R_STORY_L, R_LIVEWORLD_L, R_LWHITS_L, R_HOSTSAVE_L, R_EXTRA_L, R_PVP_L, R_REFRESH, R_LEAVE,
     R_VOICE, R_VOICE_MODE, R_VOICE_RANGE, R_VOICE_VOL, R_VOICE_AGC, R_VOICE_MIC,
     R_SPLIT_LAYOUT, R_SPLIT_WINDOWS, R_SPLIT_PAD1, R_SPLIT_PAD, R_SPLIT_AUDIO, R_SPLIT_DEVICE, R_SPLIT, R_SPLIT_DROP, R_SPLIT_MAP, R_SPLIT_JOIN, R_SPLIT_SHARE,
     R_SPLIT_LAYOUT_L, R_SPLIT_WINDOWS_L, R_SPLIT_PAD1_L, R_SPLIT_PAD_L, R_SPLIT_AUDIO_L, R_SPLIT_DEVICE_L, R_SPLIT_L, R_SPLIT_DROP_L, R_SPLIT_MAP_L, R_SPLIT_JOIN_L, R_SPLIT_SHARE_L,
@@ -200,7 +200,9 @@ const CoopMenuRow k_rows[] = {
     {R_REST, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Campfire / bed rest",
      "Host: Vote asks all players before advancing time; Host only lets only the host rest."},
     {R_SHARE_PROG, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared progression",
-     "Host: share heart containers, stamina upgrades, shrines, towers and quest steps with all players regardless of distance."},
+     "Host: share shrines, towers, quest steps, and (optionally) heart/stamina upgrades with all players regardless of distance."},
+    {R_SHARE_UPGRADES, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share heart & stamina upgrades",
+     "Host: share heart containers and stamina vessel upgrades with all players (needs Shared progression; off lets each player choose their own)."},
     {R_SHARE_INV, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared inventory",
      "Host: all players share the same inventory. Picking up or using items applies to everyone."},
     {R_SHARE_RUPEES, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share rupees",
@@ -228,7 +230,9 @@ const CoopMenuRow k_rows[] = {
     {R_REST_L, COOP_PAGE_OPTS, COOP_ROW_CHOICE, "Campfire / bed rest",
      "Host: Vote asks all players before advancing time; Host only lets only the host rest."},
     {R_SHARE_PROG_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared progression",
-     "Host: share heart containers, stamina upgrades, shrines, towers and quest steps with all players regardless of distance."},
+     "Host: share shrines, towers, quest steps, and (optionally) heart/stamina upgrades with all players regardless of distance."},
+    {R_SHARE_UPGRADES_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share heart & stamina upgrades",
+     "Host: share heart containers and stamina vessel upgrades with all players (needs Shared progression; off lets each player choose their own)."},
     {R_SHARE_INV_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Shared inventory",
      "Host: all players share the same inventory. Picking up or using items applies to everyone."},
     {R_SHARE_RUPEES_L, COOP_PAGE_OPTS, COOP_ROW_TOGGLE, "Share rupees",
@@ -481,6 +485,7 @@ bool outline_w_row(int id) { return id == R_OUTLINE_W || id == R_OUTLINE_W_L; }
 const char *const k_rest_mode[COOP_REST_MODES] = {"Vote (all players)", "Host only"};
 bool rest_row(int id) { return id == R_REST || id == R_REST_L; }
 bool share_prog_row(int id) { return id == R_SHARE_PROG || id == R_SHARE_PROG_L; }
+bool share_upgrades_row(int id) { return id == R_SHARE_UPGRADES || id == R_SHARE_UPGRADES_L; }
 bool share_inv_row(int id) { return id == R_SHARE_INV || id == R_SHARE_INV_L; }
 bool share_rupees_row(int id) { return id == R_SHARE_RUPEES || id == R_SHARE_RUPEES_L; }
 bool share_buffs_row(int id) { return id == R_SHARE_BUFFS || id == R_SHARE_BUFFS_L; }
@@ -784,7 +789,7 @@ extern "C" int coop_menu_count(int id) {
     if (name_size_row(id) || arrow_size_row(id) || outline_row(id)) return 3;
     if (outline_w_row(id)) return 4;
     if (rest_row(id)) return COOP_REST_MODES;
-    if (share_prog_row(id) || share_inv_row(id) || share_rupees_row(id) || share_buffs_row(id) || story_row(id) || pvp_row(id)) return 2;
+    if (share_prog_row(id) || share_upgrades_row(id) || share_inv_row(id) || share_rupees_row(id) || share_buffs_row(id) || story_row(id) || pvp_row(id)) return 2;
     if (look_row(id)) return look_count();
     if (id == R_VOICE || id == R_VOICE_MODE || id == R_VOICE_AGC) return 2;
     if (id == R_VOICE_RANGE) return COOP_VOICE_RANGE_COUNT;
@@ -864,6 +869,10 @@ extern "C" int coop_menu_get(int id) {
     }
     if (share_prog_row(id)) {
         int v = ehp_guest() && coop_net_share_prog() >= 0 ? coop_net_share_prog() : (g_settings.coop_share_prog ? 1 : 0);
+        return v ? 1 : 0;
+    }
+    if (share_upgrades_row(id)) {
+        int v = ehp_guest() && coop_net_share_upgrades() >= 0 ? coop_net_share_upgrades() : (g_settings.coop_share_upgrades ? 1 : 0);
         return v ? 1 : 0;
     }
     if (share_inv_row(id)) {
@@ -974,6 +983,7 @@ extern "C" void coop_menu_set(int id, int v) {
     if (outline_w_row(id) && v >= 0 && v <= 3) g_settings.coop_outline_width = v;
     if (rest_row(id) && v >= 0 && v < COOP_REST_MODES && !ehp_guest()) g_settings.coop_rest_mode = v, coop_net_set_rest_mode(v);
     if (share_prog_row(id) && !ehp_guest()) g_settings.coop_share_prog = v != 0, coop_net_set_share_prog(v != 0);
+    if (share_upgrades_row(id) && !ehp_guest()) g_settings.coop_share_upgrades = v != 0, coop_net_set_share_upgrades(v != 0);
     if (share_inv_row(id) && !ehp_guest()) g_settings.coop_share_inv = v != 0, coop_net_set_share_inv(v != 0);
     if (share_rupees_row(id) && !ehp_guest()) g_settings.coop_share_rupees = v != 0, coop_net_set_share_rupees(v != 0);
     if (share_buffs_row(id) && !ehp_guest()) g_settings.coop_share_buffs = v != 0, coop_net_set_share_buffs(v != 0);
@@ -1016,6 +1026,10 @@ extern "C" bool coop_menu_off(int id, int) {
     if (respawn_row(id)) return ehp_guest() || (id == R_RESPAWN && g_settings.coop_mode == COOP_MODE_JOIN);
     if (rest_row(id)) return ehp_guest() || (id == R_REST && g_settings.coop_mode == COOP_MODE_JOIN);
     if (share_prog_row(id)) return ehp_guest() || (id == R_SHARE_PROG && g_settings.coop_mode == COOP_MODE_JOIN);
+    if (share_upgrades_row(id)) {
+        int pr = ehp_guest() && coop_net_share_prog() >= 0 ? coop_net_share_prog() : (g_settings.coop_share_prog ? 1 : 0);
+        return ehp_guest() || (id == R_SHARE_UPGRADES && g_settings.coop_mode == COOP_MODE_JOIN) || !pr;
+    }
     if (share_inv_row(id)) return ehp_guest() || (id == R_SHARE_INV && g_settings.coop_mode == COOP_MODE_JOIN);
     if (story_row(id)) return ehp_guest() || (id == R_STORY && g_settings.coop_mode == COOP_MODE_JOIN);
     if (pvp_row(id)) return ehp_guest() || (id == R_PVP && g_settings.coop_mode == COOP_MODE_JOIN);
@@ -2010,6 +2024,7 @@ extern "C" void coop_menu_draw(float scale, bool in_game) {
         row2(R_RESPAWN, R_RESPAWN_L);
         row2(R_REST, R_REST_L);
         row2(R_SHARE_PROG, R_SHARE_PROG_L);
+        row2(R_SHARE_UPGRADES, R_SHARE_UPGRADES_L);
         row2(R_SHARE_INV, R_SHARE_INV_L);
         row2(R_SHARE_RUPEES, R_SHARE_RUPEES_L);
         row2(R_SHARE_BUFFS, R_SHARE_BUFFS_L);

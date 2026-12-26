@@ -44,6 +44,17 @@ static bool sinv_livepause_on(void) {
 static bool shared_prog_on(void) {
     return shared_prog_env_on() && coop_net_share_prog() == 1;
 }
+// (#193, SHAREUPGRADES) Host option "Share heart & stamina upgrades" (sub-toggle of Shared progression; on by default).
+// Backwards compatible: a guest with an older 0.7.1-0.7.8.2 host gets -1 and keeps upgrades shared.
+static bool shared_upgrades_on(void) {
+    static int on = -1;
+    return shared_prog_on() && sw_on_c(SHAREUPGRADES, &on) && coop_net_share_upgrades() != 0;
+}
+static void sharedinv_upgrades_opt_ev(const void *data, int len) {
+    if (len != 1 || coop_net_is_host()) return;
+    uint8_t on = *(const uint8_t *)data;
+    coop_net_set_host_share_upgrades(on ? 1 : 0);
+}
 static bool shared_inv_on(void) {
     return shared_inv_env_on() && coop_net_share_inv() == 1;
 }
@@ -914,7 +925,7 @@ static void sharedinv_ev(const uint8_t *data, int len, int origin) {
     if ((ev.kind == COOP_SINV_ITEM || ev.kind == COOP_SINV_ITEM_FLOOR || ev.kind == COOP_SINV_KOROK_COUNT) &&
         !shared_inv_on()) return;
     if ((ev.kind == COOP_SINV_RUPEE_DELTA || ev.kind == COOP_SINV_RUPEE_FLOOR) && !shared_rupees_on()) return;
-    if (ev.kind == COOP_SINV_PROG && !shared_prog_on()) return;
+    if (ev.kind == COOP_SINV_PROG && !shared_upgrades_on()) return;
     if (ev.kind == COOP_SINV_POUCH && !sinv_pouch_on()) return;
 
     // Coalesce queued item deltas / floors / korok counts
@@ -1204,7 +1215,7 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
             if (shared_rupees_on()) sinv_apply_rupee(c, ev);
         } else if (ev->kind == COOP_SINV_POUCH && sinv_pouch_on()) {
             sinv_apply_pouch(c, ev);
-        } else if (ev->kind == COOP_SINV_PROG && shared_prog_on()) {
+        } else if (ev->kind == COOP_SINV_PROG && shared_upgrades_on()) {
             int32_t cur_life = 0;
             float cur_stam_f = 0.0f;
             gdt_get_s32("MaxHartValue", &cur_life);
@@ -1531,21 +1542,23 @@ static void sinv_pace_out(uint64_t now) {
         } else return;
     }
     if (sinv.send_prog_stats && shared_prog_on() && budget > 0) {
-        int32_t life = 0;
-        float stam_f = 0.0f;
-        bool have_l = gdt_get_s32("MaxHartValue", &life) && life >= 12 && life <= 120 && (life % 4) == 0;
-        bool have_s = sinv_gdt_get_f32("StaminaMax", &stam_f);
-        int32_t stam = have_s ? ((int32_t)lroundf(stam_f / 200.0f) * 200) : 0;
-        if (have_l && stam >= 1000 && stam <= 3000) {
-            CoopSharedInv ev = {0};
-            ev.kind = COOP_SINV_PROG;
-            ev.orb_delta = 0;
-            ev.delta = life;
-            ev.val2 = stam;
-            if (coop_sharedinv_ok(&ev)) {
-                if (!coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) return;
-                LOG("[coop] sharedinv: sent progression floor max_hearts=%d max_stamina=%d\n", life, stam);
-                budget--;
+        if (shared_upgrades_on()) {
+            int32_t life = 0;
+            float stam_f = 0.0f;
+            bool have_l = gdt_get_s32("MaxHartValue", &life) && life >= 12 && life <= 120 && (life % 4) == 0;
+            bool have_s = sinv_gdt_get_f32("StaminaMax", &stam_f);
+            int32_t stam = have_s ? ((int32_t)lroundf(stam_f / 200.0f) * 200) : 0;
+            if (have_l && stam >= 1000 && stam <= 3000) {
+                CoopSharedInv ev = {0};
+                ev.kind = COOP_SINV_PROG;
+                ev.orb_delta = 0;
+                ev.delta = life;
+                ev.val2 = stam;
+                if (coop_sharedinv_ok(&ev)) {
+                    if (!coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev)) return;
+                    LOG("[coop] sharedinv: sent progression floor max_hearts=%d max_stamina=%d\n", life, stam);
+                    budget--;
+                }
             }
         }
         int32_t pz[3];
@@ -1717,7 +1730,7 @@ static bool sinv_reload_restore(Cpu *c) {
     // back here. The spirit orbs too (Shared inventory off): the ones paid for an upgrade do not return, and the ones
     // got since the save are not lost (their shrines stay cleared: RELOADSYNC). SAVAGEWIND_COOP_PROGRELOAD=0: off.
     static int progreload_c = -1;
-    if (shared_prog_on() && sinv.prog_was_on && sinv.prev_life && sinv.prev_stam &&
+    if (shared_upgrades_on() && sinv.prog_was_on && sinv.prev_life && sinv.prev_stam &&
         sw_on_c(PROGRELOAD, &progreload_c)) {
         int32_t life = 0;
         float stam = 0.0f;
@@ -1789,7 +1802,22 @@ static void sinv_orbcatch_frame(Cpu *c, uint64_t now) {
 }
 static void sharedinv_frame(Cpu *c) {
     coop_net_set_share_prog(g_settings.coop_share_prog);
+    coop_net_set_share_upgrades(g_settings.coop_share_upgrades);
     coop_net_set_share_inv(g_settings.coop_share_inv);
+    {  // (#193, SHAREUPGRADES) host replicates "Share heart & stamina upgrades" to guests
+        static uint64_t upg_opt_ns;
+        static int upg_opt_last = -1;
+        uint64_t t_now = plat_now_ns();
+        if (coop_net_on() && coop_net_is_host()) {
+            int cur = g_settings.coop_share_upgrades ? 1 : 0;
+            if (cur != upg_opt_last || t_now - upg_opt_ns >= 3000000000ull) {
+                uint8_t b = (uint8_t)cur;
+                if (coop_net_send_event(COOP_EV_UPGRADES_OPT, &b, 1)) upg_opt_last = cur, upg_opt_ns = t_now;
+            }
+        } else {
+            upg_opt_last = -1;
+        }
+    }
     coop_net_set_share_rupees(g_settings.coop_share_rupees);
     coop_net_set_shared_story(g_settings.coop_shared_story);  // (111) host options sent with the names
     coop_net_set_player_damage(g_settings.coop_player_damage);
@@ -1947,21 +1975,25 @@ static void sharedinv_frame(Cpu *c) {
                 bool orbs_early = sw_on_c(STATUEORBS, &statue_orbs);
                 if (sinv.orb_drop && now - sinv.orb_drop_ns > 60000000000ull) sinv.orb_drop = 0;
                 if (life != sinv.prev_life || stam != sinv.prev_stam) {
-                    int8_t orb_d = 0;
-                    int32_t lost = (orbs >= 0 && sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs) ? sinv.prev_orbs - orbs : 0;
-                    if (orbs_early) lost += sinv.orb_drop;
-                    sinv.orb_drop = 0;
-                    if (!inv_on && (life > sinv.prev_life || stam > sinv.prev_stam) && lost > 0)
-                        orb_d = (int8_t)(lost > 4 ? -4 : -lost);
-                    CoopSharedInv ev = {0};
-                    ev.kind = COOP_SINV_PROG;
-                    ev.orb_delta = orb_d;
-                    ev.delta = life;
-                    ev.val2 = stam;
-                    if (coop_sharedinv_ok(&ev)) {
-                        bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
-                        LOG("[coop] sharedinv: local progression max_hearts %d->%d max_stamina %d->%d orb_delta %d: %s\n",
-                            sinv.prev_life, life, sinv.prev_stam, stam, (int)orb_d, sent ? "sent" : "not sent");
+                    if (shared_upgrades_on()) {
+                        int8_t orb_d = 0;
+                        int32_t lost = (orbs >= 0 && sinv.prev_orbs >= 0 && orbs < sinv.prev_orbs) ? sinv.prev_orbs - orbs : 0;
+                        if (orbs_early) lost += sinv.orb_drop;
+                        sinv.orb_drop = 0;
+                        if (!inv_on && (life > sinv.prev_life || stam > sinv.prev_stam) && lost > 0)
+                            orb_d = (int8_t)(lost > 4 ? -4 : -lost);
+                        CoopSharedInv ev = {0};
+                        ev.kind = COOP_SINV_PROG;
+                        ev.orb_delta = orb_d;
+                        ev.delta = life;
+                        ev.val2 = stam;
+                        if (coop_sharedinv_ok(&ev)) {
+                            bool sent = coop_net_send_event(COOP_EV_SHAREDINV, &ev, sizeof ev);
+                            LOG("[coop] sharedinv: local progression max_hearts %d->%d max_stamina %d->%d orb_delta %d: %s\n",
+                                sinv.prev_life, life, sinv.prev_stam, stam, (int)orb_d, sent ? "sent" : "not sent");
+                        }
+                    } else {
+                        sinv.orb_drop = 0;
                     }
                     sinv.prev_life = life;
                     sinv.prev_stam = stam;

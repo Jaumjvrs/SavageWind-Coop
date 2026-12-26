@@ -336,6 +336,10 @@ int coop_net_share_rupees(void);
 void coop_net_set_share_buffs(bool on);
 void coop_net_set_host_share_buffs(int on);
 int coop_net_share_buffs(void);
+// (#193, SHAREUPGRADES) Host option "Share heart & stamina upgrades" (only with shared progression; on by default).
+void coop_net_set_share_upgrades(bool on);
+void coop_net_set_host_share_upgrades(int on);
+int coop_net_share_upgrades(void);
 // (108) The session id of player pid as we know it (the host knows every guest's; a guest the host's and 0 for another
 // guest); our own id for ourselves; 0 when there is no world link. Changes when that player restarts or reconnects.
 uint64_t coop_net_player_session(int pid);
@@ -995,6 +999,9 @@ typedef struct {
     int32_t level;
     float duration;
 } CoopFoodBuffEv;
+// (129, SHAREUPGRADES, GitHub #193) Host toggle for sharing heart containers & stamina upgrades (1 byte: 0|1).
+// Older 129 builds ignore unknown event 59 and keep upgrades shared when Shared progression is on.
+#define COOP_EV_UPGRADES_OPT 59
 // (118, HOSTSAVE) "Host saves for everyone" (the host's option, CoopNamePacket.share_opts bit 7): the host's game made a
 // manual save / an autosave (the guests make the same kind of save and remember `id` for the slot it went to), or is
 // loading the save it knows as `id` (the guests load their save with that id; 0: none known, their newest).

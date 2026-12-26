@@ -71,6 +71,7 @@ Settings g_settings = {
     .coop_voice_agc = true,
     .coop_rest_mode = 0,
     .coop_share_prog = false,
+    .coop_share_upgrades = true,
     .coop_share_inv = false,
     .coop_share_rupees = false,
     .coop_share_buffs = false,
@@ -1057,6 +1058,7 @@ void settings_load(void) {
             snprintf(g_settings.coop_voice_mic, sizeof g_settings.coop_voice_mic, "%s", val);
         else if (!strcmp(key, "coop_rest_mode")) g_settings.coop_rest_mode = atoi(val) == 1 ? 1 : 0;
         else if (!strcmp(key, "coop_share_prog")) g_settings.coop_share_prog = atoi(val) != 0;
+        else if (!strcmp(key, "coop_share_upgrades")) g_settings.coop_share_upgrades = atoi(val) != 0;
         else if (!strcmp(key, "coop_share_inv")) g_settings.coop_share_inv = atoi(val) != 0;
         else if (!strcmp(key, "coop_share_rupees")) g_settings.coop_share_rupees = atoi(val) != 0;
         else if (!strcmp(key, "coop_share_buffs")) g_settings.coop_share_buffs = atoi(val) != 0;
@@ -1517,6 +1519,7 @@ bool settings_save_to(const char *path) {
     if (g_settings.coop_voice_mic[0]) fprintf(f, "coop_voice_mic = %s\n", g_settings.coop_voice_mic);
     fprintf(f, "coop_rest_mode = %d\n", g_settings.coop_rest_mode);
     fprintf(f, "coop_share_prog = %d\n", g_settings.coop_share_prog ? 1 : 0);
+    fprintf(f, "coop_share_upgrades = %d\n", g_settings.coop_share_upgrades ? 1 : 0);
     fprintf(f, "coop_share_inv = %d\n", g_settings.coop_share_inv ? 1 : 0);
     fprintf(f, "coop_share_rupees = %d\n", g_settings.coop_share_rupees ? 1 : 0);
     fprintf(f, "coop_share_buffs = %d\n", g_settings.coop_share_buffs ? 1 : 0);
