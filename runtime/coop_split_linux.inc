@@ -378,6 +378,21 @@ void copy_cardinal(Window from, Window to, Atom prop) {
     if (x_cardinal(from, prop, &v)) x_set_cardinal(to, prop, v);
 }
 
+// (SPLITSHOWN) gamescope (SteamOS Gaming Mode) keeps drawing the window it showed last until the next one has a picture.
+// A window moved into another one is freed there at once, that one too: gamescope 3.17.2 then reads freed memory, and
+// sometimes the whole session ends. So the container comes on screen first, still empty; the game's window moves in after.
+void show_container_first() {
+    X.XMapRaised(g_dpy, g_container);
+    X.XSync(g_dpy, False);
+    Window focus = 0;
+    int revert;
+    for (int i = 0; i < 100 && focus != g_container; i++) {
+        SDL_Delay(5);
+        X.XGetInputFocus(g_dpy, &focus, &revert);
+    }
+    SDL_Delay(200);  // (the focus comes before the container's first picture)
+}
+
 // Player 1: the container, and its own SDL window moved into it
 bool make_container(SDL_Window *window) {
     Window game = xwin(window);
@@ -418,6 +433,7 @@ bool make_container(SDL_Window *window) {
         copy_cardinal(game, g_container, A_STEAM_GAME_US);
     }
     X.XSelectInput(g_dpy, g_container, StructureNotifyMask | SubstructureNotifyMask | FocusChangeMask);
+    if (getenv("GAMESCOPE_WAYLAND_DISPLAY") && sw_on(SPLITSHOWN)) show_container_first();
     // out of the window manager's hands first (ICCCM withdraw: it gives the window back to the root)
     X.XWithdrawWindow(g_dpy, game, DefaultScreen(g_dpy));
     X.XSync(g_dpy, False);

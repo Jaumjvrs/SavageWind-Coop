@@ -130,7 +130,9 @@ Linux shares the same co-op runtime and protocol (107) as Windows, including:
   **Room code** in the lobby (host & guest).
 - **Split screen polish:** instant guest boot splash in an up-front-sized pane, automatic Vulkan shader cache seeding
   from Player 1's `cache/` on first boot (`SAVAGEWIND_COOP_SPLITCACHE=0` off switch), and SteamOS/Gamescope
-  `STEAM_GAME` / `_STEAM_GAME` property forwarding on the split container window.
+  `STEAM_GAME` / `_STEAM_GAME` property forwarding on the split container window. In Gaming Mode the container comes on
+  screen before the game's window moves into it: gamescope 3.17.2 could crash otherwise (`SAVAGEWIND_COOP_SPLITSHOWN=0`
+  off switch).
 - **Upscalers:** Savage Wind's built-in **FSR 3.1** works on Linux Vulkan; NVIDIA DLSS and Intel XeSS DLLs are
   Windows-only in upstream Savage Wind 0.7.0.
 
