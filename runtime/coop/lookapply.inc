@@ -9,13 +9,14 @@
 //   - player 1 of a split screen: the restart ends the other players' games (coop_split_reboot), so they are added
 //     again, with the same controllers and layout, once player 1 is back in the world.
 // SAVAGEWIND_COOP_LOOKAPPLY=0 hides the button (coop_menu.mm).
-static int lookapply_pads[4], lookapply_n, lookapply_at, lookapply_layout, lookapply_fail;
+static int lookapply_pads[4], lookapply_n, lookapply_at, lookapply_layout, lookapply_fail, lookapply_host;
 static bool lookapply_wait_boot;  // (set until the restart has happened: nothing starts again before it)
 
 void coop_lookapply_restart(void) {
     extern void input_auto_continue_once(void);   // (runtime/hle/input.c)
     extern void rt_request_reboot(int kind);       // (runtime/main.c; 1: the game again)
     lookapply_n = coop_split_players(lookapply_pads, 4, &lookapply_layout);
+    lookapply_host = coop_split_host_pad();
     lookapply_at = lookapply_fail = 0;
     lookapply_wait_boot = true;
     bool net = coop_net_resume_arm();
@@ -35,7 +36,8 @@ static void lookapply_frame(void) {  // (game thread, each frame)
     coop_net_resume_poll();
     if (lookapply_at >= lookapply_n) return;
     if (coop_net_resume_pending() || !local_in_world() || coop_split_pending()) return;
-    if (coop_split_request(true, lookapply_layout, lookapply_pads[lookapply_at])) {
+    if (coop_split_count() >= lookapply_n) { lookapply_at = lookapply_n; return; }  // (back by themselves: Join with a controller)
+    if (coop_split_join(lookapply_host, lookapply_layout, lookapply_pads[lookapply_at])) {
         LOG("[coop] look apply: adding split-screen player %d again (controller %d)\n", lookapply_at + 2,
             lookapply_pads[lookapply_at]);
         lookapply_at++;

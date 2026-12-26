@@ -645,9 +645,8 @@ static bool amdgpu_find(char *dev, size_t cap, const char *sysfs, int major, int
     return false;
 }
 
-// AMD GPUs: amdgpu's sysfs (busy percent, VRAM, hwmon temperature); false: no matching amdgpu device.
-static bool amdgpu_sample(PerfStats *s) {
-    char dev[512], hint[96];
+// The rendering GPU's device folder; resolved at each call so a selection made after the overlay starts also takes effect.
+static bool amdgpu_dev(char *dev, size_t cap) {
     int major = -1, minor = -1;
 #ifdef __linux__
     pthread_mutex_lock(&g_lock);
@@ -655,8 +654,30 @@ static bool amdgpu_sample(PerfStats *s) {
     minor = g_gpu_drm_minor;
     pthread_mutex_unlock(&g_lock);
 #endif
-    // Resolve each sample so selection made after the overlay starts also takes effect.
-    if (!amdgpu_find(dev, sizeof dev, "/sys", major, minor)) return false;
+    return amdgpu_find(dev, cap, "/sys", major, minor);
+}
+
+#ifdef __linux__
+bool perfmon_gpu_memory(PerfGpuMemory *m) {
+    char dev[512], p[640];
+    if (!amdgpu_dev(dev, sizeof dev)) return false;
+    static const char *const names[4] = {"gtt_total", "gtt_used", "vram_total", "vram_used"};
+    int64_t mb[4];
+    for (int i = 0; i < 4; i++) {
+        snprintf(p, sizeof p, "%s/mem_info_%s", dev, names[i]);
+        float v = read_float_file(p);
+        if (v < 0) return false;
+        mb[i] = (int64_t)(v / 1048576.0f);
+    }
+    *m = (PerfGpuMemory){mb[0], mb[1], mb[2], mb[3]};
+    return true;
+}
+#endif
+
+// AMD GPUs: amdgpu's sysfs (busy percent, VRAM, hwmon temperature); false: no matching amdgpu device.
+static bool amdgpu_sample(PerfStats *s) {
+    char dev[512], hint[96];
+    if (!amdgpu_dev(dev, sizeof dev)) return false;
     gpu_hint(hint);
     snprintf(s->gpu_name, sizeof s->gpu_name, "%s", hint[0] ? hint : "AMD GPU");
     char p[640];

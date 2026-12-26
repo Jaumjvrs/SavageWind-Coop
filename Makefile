@@ -779,6 +779,31 @@ test-input-focus: $(B)/test_input_focus
 
 .PHONY: test-input-focus
 
+# Steam Input's virtual controllers (Linux): their numbers in split screen, one that comes back while playing
+$(B)/test_steam_pads: tests/test_steam_pads.c tests/fake_steam_pads.h tools/test_input_focus.c tools/test_pointer_disabled.h tools/test_split_disabled.h runtime/hle/input.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_steam_pads.c \
+	    $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \
+	    $(if $(filter macos,$(PLATFORM)),-L$(SDL)/lib,$(if $(DEPS),-L$(DEPS)/lib)) -lSDL3 -lm
+
+test-steam-pads: $(B)/test_steam_pads
+	$(B)/test_steam_pads
+	$(B)/test_steam_pads one
+
+.PHONY: test-steam-pads
+
+# Join with a controller (Co-op > Split screen): who gets which one, with virtual controllers
+$(B)/test_split_join: tests/test_split_join.c tests/fake_steam_pads.h tools/test_input_focus.c tools/test_pointer_disabled.h tools/test_split_disabled.h runtime/hle/input.c $(RT_HDRS)
+	@mkdir -p $(B)
+	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tests/test_split_join.c \
+	    $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \
+	    $(if $(filter macos,$(PLATFORM)),-L$(SDL)/lib,$(if $(DEPS),-L$(DEPS)/lib)) -lSDL3 -lm
+
+test-split-join: $(B)/test_split_join
+	$(B)/test_split_join
+
+.PHONY: test-split-join
+
 # The virtual gyro at a shrine apparatus (docs/VIRTUAL_GYRO.md): the gyro keys through input.c and the bindings, the
 # two Controls switches saved and loaded, the turns (motion.c), the apparatus heartbeat, the drag (no game files)
 TEST_LD := $(if $(filter macos,$(PLATFORM)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections) \
@@ -801,7 +826,7 @@ $(B)/test_motion_keyboard: tools/test_motion_keyboard.c runtime/hle/motion.c run
 $(B)/test_motion_sensors: tools/test_motion_sensors.c runtime/hle/motion.c runtime/dsu.c $(RT_HDRS)
 	@mkdir -p $(B)
 	$(CC) -O1 -ffunction-sections -fdata-sections $(OSFLAGS) $(DEPINC) -Iruntime -o $@ tools/test_motion_sensors.c \
-	    runtime/dsu.c $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
+	    runtime/dsu.c $(if $(filter linux,$(PLATFORM)),runtime/deck_imu.c) $(TEST_LD) -lSDL3 -lm $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
 $(B)/test_gyro_activation: tools/test_gyro_activation.c runtime/pc_gyro_scene.c $(RT_HDRS)
 	@mkdir -p $(B)
@@ -1091,6 +1116,26 @@ test-gpu-adapters: $(B)/test_gpu_adapters
 
 .PHONY: test-gpu-adapters
 
+# Split screen: players 2-4's settings file made from player 1's, their own keys kept
+$(B)/test_split_settings: tests/test_split_settings.cpp runtime/coop_split_settings.h
+	@mkdir -p $(B)
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-split-settings: $(B)/test_split_settings
+	$(B)/test_split_settings
+
+.PHONY: test-split-settings
+
+# Split screen: player 1's shader cache for the other players (Linux)
+$(B)/test_split_cache: tests/test_split_cache.cpp runtime/coop_split_cache.h
+	@mkdir -p $(B)
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-split-cache: $(B)/test_split_cache
+	$(B)/test_split_cache
+
+.PHONY: test-split-cache
+
 # AMD's driver: the shaders setup leaves to the game, a depth-compare sample in a loop (#1766)
 $(B)/test_loop_shadow: tests/test_loop_shadow.c runtime/nvn/maxwell/loop_shadow.h
 	@mkdir -p $(B)
@@ -1100,6 +1145,16 @@ test-loop-shadow: $(B)/test_loop_shadow
 	$(B)/test_loop_shadow
 
 .PHONY: test-loop-shadow
+
+# Linux, amdgpu: the part of the game's heap a game gives the GPU beside another game's (split screen on a handheld)
+$(B)/test_heap_share: tests/test_heap_share.c runtime/nvn/vulkan/heap_share.h runtime/perfmon.h
+	@mkdir -p $(B)
+	$(CC) -O1 -Wall -Wextra -Werror -Iruntime -o $@ $<
+
+test-heap-share: $(B)/test_heap_share
+	$(B)/test_heap_share
+
+.PHONY: test-heap-share
 
 # The translations and the SPIR-V in one file each (runtime/nvn/vulkan/cache_pack.c): reopened, damaged, cut short (#1502)
 $(B)/test_cache_pack: tests/test_cache_pack.c runtime/nvn/vulkan/cache_pack.c runtime/nvn/vulkan/cache_pack.h

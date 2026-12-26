@@ -80,17 +80,30 @@ static int cmp(const void *a, const void *b) {
     return ax < ay ? -1 : ax > ay ? 1 : x->w - y->w;
 }
 
-int winsize_list(WinSize *out, bool fullscreen) {
+// Steam's Gaming Mode on a handheld: gamescope's game display can be another shape than the screen (1920x1080 on a
+// Deck's 1280x800: bars), and fullscreen takes that size. A plain window of the size set fills the screen instead.
+bool winsize_gaming_mode(void) {
+    const char *cd = getenv("XDG_CURRENT_DESKTOP");
+    int hw, hh;
+    return settings_handheld_size(&hw, &hh) && (getenv("GAMESCOPE_WAYLAND_DISPLAY") || (cd && !strcmp(cd, "gamescope")));
+}
+
+#define GAMING_MODE_MOST ((WinSize){2560, 1600})  // the biggest offered there
+
+// The sizes of the list no bigger than `most` (0 x 0: the desktop)
+static int sizes_up_to(WinSize *out, bool fullscreen, WinSize most) {
     pthread_mutex_lock(&g_m);
     WinSize desk = g_desk, modes[64];
     int nm = g_nmodes;
     for (int i = 0; i < nm; i++) modes[i] = g_modes[i];
     pthread_mutex_unlock(&g_m);
+    if (most.w < desk.w) most.w = desk.w;
+    if (most.h < desk.h) most.h = desk.h;
     int n = 0;
     bool have_desk = false;
     for (int i = 0; i < NSIZES && n < WINSIZE_MAX - 1; i++) {
         WinSize s = k_sizes[i];
-        bool ok = s.w <= desk.w && s.h <= desk.h;
+        bool ok = s.w <= most.w && s.h <= most.h;
         for (int m = 0; !ok && fullscreen && m < nm; m++) ok = same(s, modes[m]);
         if (!ok) continue;
         have_desk |= same(s, desk);
@@ -115,6 +128,12 @@ int winsize_list(WinSize *out, bool fullscreen) {
     return n;
 }
 
+int winsize_list(WinSize *out, bool fullscreen) {
+    // (Gaming Mode: Steam gives games 1280x800 unless told otherwise, on a TV too. The window may be bigger than that:
+    // gamescope scales it to the screen)
+    return sizes_up_to(out, fullscreen, winsize_gaming_mode() ? GAMING_MODE_MOST : (WinSize){0, 0});
+}
+
 float winsize_refresh_rate(void) {
     pthread_mutex_lock(&g_m);
     float hz = g_hz;
@@ -129,9 +148,9 @@ WinSize winsize_desktop(void) {
     return d;
 }
 
-static WinSize resolve(WinSize want, bool fullscreen) {
+static WinSize resolve(WinSize want, bool fullscreen, bool set) {
     WinSize list[WINSIZE_MAX];
-    int n = winsize_list(list, fullscreen);
+    int n = set ? winsize_list(list, fullscreen) : sizes_up_to(list, fullscreen, (WinSize){0, 0});
     if (want.w <= 0 || want.h <= 0) {
         if (fullscreen) return winsize_desktop();
         want = (WinSize){1280, 720};
@@ -153,18 +172,34 @@ static WinSize resolve(WinSize want, bool fullscreen) {
 
 WinSize winsize_effective(bool fullscreen) {
     if (g_settings.window_w <= 0 || g_settings.window_h <= 0) return winsize_default(fullscreen);
-    return resolve((WinSize){g_settings.window_w, g_settings.window_h}, fullscreen);
+    return resolve((WinSize){g_settings.window_w, g_settings.window_h}, fullscreen, true);
+}
+
+WinSize winsize_gaming_mode_size(void) {
+    WinSize desk = winsize_desktop(), most = GAMING_MODE_MOST;
+    if (g_settings.window_w <= 0 || g_settings.window_h <= 0) return desk;
+    if (most.w < desk.w) most.w = desk.w;
+    if (most.h < desk.h) most.h = desk.h;
+    WinSize s = winsize_effective(false);
+    double k = (double)most.w / s.w < (double)most.h / s.h ? (double)most.w / s.w : (double)most.h / s.h;
+    if (k >= 1) return s;
+    return (WinSize){(int)(s.w * k + 0.5) & ~1, (int)(s.h * k + 0.5) & ~1};  // (picked in Desktop Mode on a 4K TV: the same shape)
 }
 
 WinSize winsize_default(bool fullscreen) {
     WinSize s = {0, 0};
     if (!settings_handheld_size(&s.w, &s.h)) s.w = s.h = 0;  // (a handheld: its screen's own size)
-    return resolve(s, fullscreen);
+    return resolve(s, fullscreen, false);
+}
+
+WinSize winsize_native(void) {
+    WinSize s, d = winsize_desktop();  // (one that isn't within the handheld's screen: a TV's)
+    return winsize_gaming_mode() && settings_handheld_size(&s.w, &s.h) && d.w <= s.w && d.h <= s.h ? s : d;
 }
 
 void winsize_name(WinSize s, const char *native, char *buf, int n) {
     const char *a = winsize_aspect(s.w, s.h);
-    WinSize d = winsize_desktop();
+    WinSize d = winsize_native();
     if (!native || !same(s, d)) native = NULL;
     if (a && native) snprintf(buf, (size_t)n, "%d x %d  (%s, %s)", s.w, s.h, a, native);
     else if (a || native) snprintf(buf, (size_t)n, "%d x %d  (%s)", s.w, s.h, a ? a : native);
@@ -466,11 +501,7 @@ void winsize_apply(void *win) {
     first = false;
     read_displays();
     bool fs = g_settings.fullscreen && !test;
-    // Steam's Gaming Mode on a handheld: gamescope's game display can be another shape than the screen (1920x1080 on a
-    // Deck's 1280x800: bars), and fullscreen takes that size. A plain window of the size set fills the screen instead.
-    const char *cd = getenv("XDG_CURRENT_DESKTOP");
-    int hw, hh;
-    if (fs && settings_handheld_size(&hw, &hh) && (getenv("GAMESCOPE_WAYLAND_DISPLAY") || (cd && !strcmp(cd, "gamescope")))) {
+    if (fs && winsize_gaming_mode()) {
         fs = false;
         static bool logged;
         if (!logged) LOG("[window] gamescope: a window, not fullscreen\n"), logged = true;

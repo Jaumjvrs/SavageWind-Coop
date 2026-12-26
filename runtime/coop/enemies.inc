@@ -387,7 +387,16 @@ static bool animal_name(const char *n) {
         if (!strncmp(n + 7, kinds[i], strlen(kinds[i])) && n[7 + strlen(kinds[i])] == '_') return true;
     return false;
 }
+// (DRAGONSKIP, 2026-12-26, GitHub #182: "Fire dragon missing for player 2") The three Dragons (Enemy_Dragon_Fire/Ice/
+// Electric, and their _Far LOD actors) are invincible scripted rail flyers driven by the in-game clock, not combat
+// enemies. Attaching them to enemy sync turned their AI off (ENEMY_SKIP_AI) and bounced ownership at 1,400 m, breaking
+// their rail/LOD transition. Leave them to each game's own AI on the shared host clock. SAVAGEWIND_COOP_DRAGONSKIP=0: off.
+static bool dragonskip_on(void) {
+    static int on = -1;
+    return sw_on_c(DRAGONSKIP, &on);
+}
 static bool enemy_name(const char *name) {
+    if (dragonskip_on() && !strncmp(name, "Enemy_Dragon_", 13)) return false;
     return !strncmp(name, "Enemy_", 6) || (animals_on() && animal_name(name));
 }
 

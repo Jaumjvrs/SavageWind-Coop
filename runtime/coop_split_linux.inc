@@ -60,6 +60,7 @@ extern "C" {
 #include "split_player.h"
 #include "window_size.h"
 bool input_user_blocked(const SDL_Event *e);
+int input_pad_number(void);  // the controller player 1 uses, 1..4 (0: none, or the keyboard)
 }
 
 #if SW_SPLIT_X11
@@ -187,6 +188,7 @@ struct Guest {
 };
 Guest g_guests[k_slots];  // ([0]: player 1 itself, unused)
 std::atomic<int> g_request, g_pid, g_pad{-2}, g_count;
+std::atomic<int> g_host_kept;  // the controller player 1 keeps when the first player joins (coop_split_join; 0: the menu's choice)
 std::atomic<int> g_panes;  // player 1: bit n while player n+1's game runs (bit 0 too then); the container's
                            // _SAVAGEWIND_SPLIT_PANES
 std::atomic<bool> g_failed, g_minimized, g_has_focus, g_foreground;
@@ -335,7 +337,26 @@ bool wm_running() {
     return check != 0;
 }
 
+// Steam's Gaming Mode on a handheld: the container is a plain window of the size set in Video > Window size, as the
+// one-player window there (winsize_gaming_mode): gamescope scales it to the screen. At the size Steam gives games
+// (1280x800 unless told otherwise; this window's with none set), each of two players has 640x800, on a 4K TV too.
+bool gaming_mode_size(WinSize *s) {
+    if (getenv("SAVAGEWIND_WINDOW") || !winsize_gaming_mode()) return false;
+    *s = winsize_gaming_mode_size();
+    return s->w > 1 && s->h > 1;
+}
+
 void apply_fullscreen() {
+    WinSize set;
+    if (g_container && gaming_mode_size(&set)) {
+        XGuard guard;
+        XWindowAttributes a;
+        if (X.XGetWindowAttributes(g_dpy, g_container, &a) && (a.width != set.w || a.height != set.h)) {
+            X.XMoveResizeWindow(g_dpy, g_container, 0, 0, (unsigned)set.w, (unsigned)set.h);
+            fprintf(stderr, "[split] window %dx%d\n", set.w, set.h);
+        }
+        return;
+    }
     bool fullscreen = g_settings.fullscreen && !getenv("SAVAGEWIND_WINDOW");
     if (g_fullscreen == fullscreen || !g_container) return;
     g_fullscreen = fullscreen;
@@ -378,6 +399,31 @@ void copy_cardinal(Window from, Window to, Atom prop) {
     if (x_cardinal(from, prop, &v)) x_set_cardinal(to, prop, v);
 }
 
+// Gaming Mode, no size set: another display, as on a dock, changes the size Steam gives the game, and gamescope resizes
+// fullscreen windows only. (A size picked comes through coop_split_apply, where the stepping stops)
+void follow_display() {
+    static WinSize was;
+    WinSize set, now = winsize_desktop();
+    if (!g_container || !gaming_mode_size(&set) || (now.w == was.w && now.h == was.h)) return;
+    was = now;
+    apply_fullscreen();
+}
+
+// (SPLITSHOWN) gamescope (SteamOS Gaming Mode) keeps drawing the window it showed last until the next one has a picture.
+// A window moved into another one is freed there at once, that one too: gamescope 3.17.2 then reads freed memory, and
+// sometimes the whole session ends. So the container comes on screen first, still empty; the game's window moves in after.
+void show_container_first() {
+    X.XMapRaised(g_dpy, g_container);
+    X.XSync(g_dpy, False);
+    Window focus = 0;
+    int revert;
+    for (int i = 0; i < 100 && focus != g_container; i++) {
+        SDL_Delay(5);
+        X.XGetInputFocus(g_dpy, &focus, &revert);
+    }
+    SDL_Delay(200);  // (the focus comes before the container's first picture)
+}
+
 // Player 1: the container, and its own SDL window moved into it
 bool make_container(SDL_Window *window) {
     Window game = xwin(window);
@@ -393,6 +439,8 @@ bool make_container(SDL_Window *window) {
     int h = full_bounds ? work.h : work.h * 4 / 5;
     int x = full_bounds ? work.x : work.x + (work.w - w) / 2;
     int y = full_bounds ? work.y : work.y + (work.h - h) / 2;
+    if (WinSize set; gaming_mode_size(&set)) x = y = 0, w = set.w, h = set.h;
+    fprintf(stderr, "[split] window %dx%d\n", w, h);
     XGuard guard;
     unsigned long black = BlackPixel(g_dpy, DefaultScreen(g_dpy));
     g_container = X.XCreateSimpleWindow(g_dpy, g_root, x, y, (unsigned)w, (unsigned)h, 0, black, black);
@@ -418,6 +466,7 @@ bool make_container(SDL_Window *window) {
         copy_cardinal(game, g_container, A_STEAM_GAME_US);
     }
     X.XSelectInput(g_dpy, g_container, StructureNotifyMask | SubstructureNotifyMask | FocusChangeMask);
+    if (getenv("GAMESCOPE_WAYLAND_DISPLAY") && sw_on(SPLITSHOWN)) show_container_first();
     // out of the window manager's hands first (ICCCM withdraw: it gives the window back to the root)
     X.XWithdrawWindow(g_dpy, game, DefaultScreen(g_dpy));
     X.XSync(g_dpy, False);
@@ -447,6 +496,7 @@ bool make_container(SDL_Window *window) {
 // (macOS: no container; every player's game places its own window)
 void publish_panes() {}
 void apply_fullscreen() {}
+void follow_display() {}
 bool make_container(SDL_Window *) { return false; }
 #endif
 
@@ -631,6 +681,41 @@ void copy_once(const fs::path &src, const fs::path &dst, bool directory) {
     }
 }
 
+// "Same settings for all players" (coop_split_settings.h), as on Windows: dst is made again from player 1's file
+bool split_read_lines(const fs::path &p, std::vector<std::string> &out) {
+    FILE *f = fopen(p.c_str(), "rbe");
+    if (!f) return false;
+    std::string line;
+    for (int c; (c = getc(f)) != EOF;) {
+        if (c == '\n') out.push_back(line), line.clear();
+        else if (c != '\r') line += (char)c;
+    }
+    if (!line.empty()) out.push_back(line);
+    bool ok = !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+void split_share_settings(const fs::path &src, const fs::path &dst) {
+    if (!g_settings.split_share_settings || !sw_on(SPLITSETTINGS)) return;
+    std::vector<std::string> p1, own;
+    if (!split_read_lines(src, p1) || p1.empty()) return;
+    if (!split_read_lines(dst, own)) return;  // (never without this player's own keys)
+    int shared = 0, kept = 0;
+    std::string out = split_merge_settings(p1, own, "\n", &shared, &kept);
+    fs::path tmp = dst;
+    tmp += ".share-tmp";
+    FILE *f = fopen(tmp.c_str(), "wbe");
+    if (!f) return;
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    ok = fclose(f) == 0 && ok;
+    if (ok && !rename(tmp.c_str(), dst.c_str()))
+        fprintf(stderr, "[coop] split: %d settings from player 1 for %s, %d of its own kept (SPLITSETTINGS)\n", shared,
+                dst.parent_path().filename().c_str(), kept);
+    else
+        unlink(tmp.c_str());
+}
+
 void copy_fonts(const fs::path &root, const fs::path &data) {
     for (const auto &entry : fs::directory_iterator(root))
         if (!strcasecmp(entry.path().extension().c_str(), ".ttf"))
@@ -650,23 +735,13 @@ fs::path prepare_data(int slot) {
         throw std::runtime_error("Player " + std::to_string(slot + 1) + "'s data folder is already in use or cannot be opened");
     copy_once(fs::absolute(fs::path(sp_session_save_dir())), data / "save", true);
     copy_once(fs::absolute(fs::path(settings_file())), data / "savagewind.ini", false);
+    split_share_settings(fs::absolute(fs::path(settings_file())), data / "savagewind.ini");
     copy_once(root / "colour-luts", data / "colour-luts", false);
     copy_fonts(root, data);
-    if (!fs::exists(fs::symlink_status(data / "cache")) && sw_on(SPLITCACHE)) {
-        fs::path src_cache = root / "cache";
-        std::error_code ec;
-        if (fs::is_directory(src_cache, ec) && !fs::is_symlink(src_cache, ec)) {
-            fs::create_directory(data / "cache", ec);
-            if (!ec) {
-                for (const auto &entry : fs::directory_iterator(src_cache, ec)) {
-                    std::error_code e2;
-                    auto st = entry.symlink_status(e2);
-                    if (!e2 && fs::is_regular_file(st))
-                        fs::copy_file(entry.path(), data / "cache" / entry.path().filename(),
-                                      fs::copy_options::skip_existing, e2);
-                }
-            }
-        }
+    if (sw_on(SPLITCACHE) && split_cache_poor(root / "cache", data / "cache")) {
+        int n = split_cache_copy(root / "cache", data / "cache");
+        fprintf(stderr, n < 0 ? "[split] player %d's shader cache could not be copied\n"
+                              : "[split] player %d's shader cache copied from player 1's (%d files)\n", slot + 1, n);
     }
     return data;
 }
@@ -899,7 +974,11 @@ bool start(SDL_Window *window, int layout, int pad) {
         const char *host_choice = getenv("SAVAGEWIND_PAD");
         host_pad = host_choice && !strcmp(host_choice, "none") ? -1 : host_choice ? atoi(host_choice) : 0;
         if (!host_choice && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) host_pad = g_settings.split_pad1;  // (#120)
-        if (host_pad < -1 || !host_pad || host_pad > 4) host_pad = pad == 1 ? -1 : 1;
+        if (int kept = g_host_kept.exchange(0)) host_pad = kept;  // (coop_split_join)
+        if (host_pad < -1 || !host_pad || host_pad > 4) {  // (Auto: the one player 1 uses, unless it is the new player's)
+            host_pad = input_pad_number();
+            if (!host_pad || host_pad == pad) host_pad = pad == 1 ? -1 : 1;
+        }
         if (host_pad == pad) {
             fprintf(stderr, "[split] controller %d is already assigned to player 1\n", pad);
             return false;
@@ -1017,16 +1096,21 @@ bool coop_split_available() {
     return !is_guest() && !(legacy && *legacy) && x11_split();
 }
 
-bool coop_split_request(bool add, int layout, int pad) {
+static bool split_request(bool add, int layout, int pad, int host_pad) {
     if (!coop_split_available()) return false;
     if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
                 g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
-    if (!g_request.compare_exchange_strong(idle, add ? pad + 4 * layout : k_remove)) return false;
+    if (!g_request.compare_exchange_strong(idle, k_busy)) return false;
+    g_host_kept = host_pad >= -1 && host_pad <= 4 ? host_pad : 0;
+    g_request = add ? pad + 4 * layout : k_remove;
     g_failed = false;
     return true;
 }
+
+bool coop_split_request(bool add, int layout, int pad) { return split_request(add, layout, pad, 0); }
+bool coop_split_join(int host_pad, int layout, int pad) { return split_request(true, layout, pad, host_pad); }
 
 int coop_split_pid() { return g_pid; }
 int coop_split_count() { return g_count; }
@@ -1041,6 +1125,7 @@ int coop_split_last_player() {
 bool coop_split_pending() { return g_request != 0; }
 bool coop_split_failed() { return g_failed; }
 int coop_split_host_pad() { return g_pad; }
+void coop_split_host_pad_set(int pad) { if (g_count && pad >= 1 && pad <= 4) g_pad = pad; }
 
 // (2026-12-01, LOOKAPPLY) the players this game started (slot order): their controllers and the layout, so that a
 // restart of player 1's game (which ends theirs) can add them again
@@ -1235,6 +1320,7 @@ void coop_split_poll(SDL_Window *window) {
     if (g_container) {
         container_events();
         focus_state();
+        follow_display();
     }
     for (int i = 1; i < k_slots; i++) {
         Guest &g = g_guests[i];

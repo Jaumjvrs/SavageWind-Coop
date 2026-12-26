@@ -1627,11 +1627,36 @@ static void *ss_watchdog(void *arg) {
     }
     return NULL;
 }
+static void *ss_reader(void *arg) {
+    (void)arg;
+    while (!ss_done) {
+        (void)coop_net_is_host();
+        (void)coop_net_room_code();
+        (void)coop_net_local_join_port();
+        (void)coop_net_split_room();
+        (void)coop_net_env_driven();
+        (void)coop_net_error();
+        (void)coop_net_resume_pending();
+    }
+    return NULL;
+}
 static int startstop_main(void) {
-    pthread_t w, t;
+    // Port range checks (point 10): reject 0, negative, non-numeric, and >65535
+    const char *bad_peers[] = {"127.0.0.1:0", "127.0.0.1:-1", "127.0.0.1:abc", "127.0.0.1:70000", "127.0.0.1:"};
+    for (size_t i = 0; i < sizeof bad_peers / sizeof *bad_peers; i++) {
+        CoopNetConfig bc = {.mode = COOP_MODE_JOIN};
+        snprintf(bc.peer, sizeof bc.peer, "%s", bad_peers[i]);
+        if (coop_net_start(&bc)) { coop_net_stop(); printf("FAIL startstop: accepted bad peer %s\n", bad_peers[i]); return 1; }
+    }
+    CoopNetConfig bp = {.mode = COOP_MODE_HOST, .port = 70000};
+    if (coop_net_start(&bp)) { coop_net_stop(); printf("FAIL startstop: accepted bad port 70000\n"); return 1; }
+    bp.port = -1;
+    if (coop_net_start(&bp)) { coop_net_stop(); printf("FAIL startstop: accepted bad port -1\n"); return 1; }
+    pthread_t w, t, rd;
     CoopNetConfig c = {.mode = COOP_MODE_HOST, .loopback = true};
     int bad = 0;
     pthread_create(&w, NULL, ss_watchdog, NULL);
+    pthread_create(&rd, NULL, ss_reader, NULL);
     for (ss_round = 0; ss_round < 100; ss_round++) {
         if (!coop_net_on() && !coop_net_start(&c)) { printf("FAIL startstop: no first start: %s\n", coop_net_error()); return 1; }
         pthread_create(&t, NULL, ss_stopper, NULL);
@@ -1647,6 +1672,7 @@ static int startstop_main(void) {
         if (coop_net_on() || sock != COOP_BAD_SOCKET) { printf("FAIL startstop: round %d: not off after a stop\n", ss_round); return 1; }
     }
     ss_done = true;
+    pthread_join(rd, NULL);
     pthread_join(w, NULL);
     printf("%s startstop: %d of %d starts during a stop had no working room\n", bad ? "FAIL" : "PASS", bad, ss_round);
     return bad != 0;

@@ -6944,12 +6944,35 @@ static bool hud_mirror_patch(const float *g, uint64_t size, float *m) {
     return true;
 }
 
-static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
-    static float m[0x10000 / 4];
-    if (!rt_mirror() || !hud_mirror_patch((const float *)(uintptr_t)addr, size, m)) return hud_patch_at(addr, size, out);
-    if (size > sizeof m) size = sizeof m;
-    if (!hud_patch_at((uint64_t)(uintptr_t)m, size, out)) *out = ubo_span(vk_transient_copy(m, size, 256), size);
+// A layer whose projection the game made for another window shape and kept: the start screen's, made once as it first comes
+// up, in a window resized since (split screen on a 16:10 screen: player 1's window becomes half as wide when player 2
+// joins, and its start screen was squeezed into it). The same layer made for the window as it is now.
+static bool hud_reshape(const float *g, uint64_t size, float *m) {
+    extern bool ui_scope_frame_up(void);
+    static int off = -1;
+    if (off < 0) off = getenv("SAVAGEWIND_NO_HUD_FIX") != NULL;
+    if (off) return false;
+    TexBackend *tb = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
+    if (size < 64 || !tb || tb->rs_group != RS_OUT || !hud_layer_matrix(g)) return false;
+    float made = output_layer_shape(fabsf(g[5]) / g[0]);
+    if (!made) return false;
+    // (the loading screen and the scope, whose view stays 16:9 in a window that isn't: hud_patch_at puts their layers back)
+    if (output_view_shape() == 1 && (framepace_loading_ui() || ui_scope_frame_up()) && fabsf(made - output_window_shape()) < 0.005f)
+        return false;
+    memcpy(m, g, size > 0x10000 ? 0x10000 : size);
+    hud_reshape_matrix(m, made, output_view_shape());
     return true;
+}
+
+static bool hud_patch(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *out) {
+    static float m[0x10000 / 4], made[0x10000 / 4];
+    bool changed = hud_reshape((const float *)(uintptr_t)addr, size, made);
+    if (changed) addr = (uint64_t)(uintptr_t)made;
+    if (rt_mirror() && hud_mirror_patch((const float *)(uintptr_t)addr, size, m)) addr = (uint64_t)(uintptr_t)m, changed = true;
+    if (changed && size > sizeof m) size = sizeof m;
+    if (hud_patch_at(addr, size, out)) return true;
+    if (changed) *out = ubo_span(vk_transient_copy((const void *)(uintptr_t)addr, size, 256), size);
+    return changed;
 }
 
 // Video > Game's FXAA off. BOTW's FXAA (3.11, console) is its scene -> final image composite shader (scene_composite):

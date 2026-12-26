@@ -48,6 +48,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../coop_split.h"
+#include "../coop_switch.h"
 #include "../hle.h"
 #include "../motion.h"
 #include "../platform.h"
@@ -70,6 +72,8 @@
 #define VALVE_VENDOR 0x28de
 #define NINTENDO_VENDOR 0x057e  // (Pro Controller, Joy-Con: SDL's Switch driver starts them itself)
 #define DECK_PRODUCT 0x1205              // (the Steam Deck's own controls; deck_imu owns their sensors)
+#define HANDHELD_PRODUCT 0x12fe          // (... another handheld's on SteamOS or Bazzite, as the Legion Go's: deck_imu too)
+#define STEAM_PAD_PRODUCT 0x11ff         // (Steam Input's virtual pad, when SDL can't tell what it stands for)
 // The 2026 Steam Controller, "Triton" (SDL's usb_ids.h): 0x1302 wired, 0x1303 Bluetooth, 0x1304 the Puck receiver,
 // 0x1305 the Nereid receiver. SDL's Triton driver is the only way to read its IMU, so it is the one Valve device
 // revealed from Steam's hide list (motion_before_sdl_init).
@@ -225,6 +229,7 @@ static struct {
     int source;              // SRC_*
     unsigned epoch, dsu_generation;
     bool steam_pad;          // the controller in use is Steam Input's (Valve's vendor ID) and has no sensors
+    int steam_own;           // ... and stands for the console's own controls: 1, another controller: 0, not known: -1
     char in_use[96];         // the controller in use (the status, when it has no sensors)
     bool dsu_on;             // the DSU client started (SAVAGEWIND_DSU, the endpoint)
     DsuClient dsu;
@@ -349,16 +354,19 @@ void motion_before_sdl_init(void) {
         "(SAVAGEWIND_STEAM_SENSORS=0: leave them hidden)\n", nhidden, nhidden == 1 ? "" : "s");
 }
 
+bool motion_ids_hidden(uint16_t vendor, uint16_t product) {
+    for (int i = 0; i < nhidden; i++)
+        if (hidden[i].vendor == vendor && hidden[i].product == product) return true;
+    return false;
+}
+
 bool motion_pad_sensor_only(SDL_Gamepad *p) {
     if (!p || !nhidden) return false;
     // (Steam Input's own virtual pad is never one of the hidden controllers: its buttons are the game's. It can
     // carry the same vendor and product as the controller it stands for (#1406), and a revealed Triton's ids are
     // the ones Steam's virtual pad shows for it, so match the handle-less pad only)
     if (SDL_GetGamepadSteamHandle(p)) return false;
-    uint16_t vendor = SDL_GetGamepadVendor(p), product = SDL_GetGamepadProduct(p);
-    for (int i = 0; i < nhidden; i++)
-        if (hidden[i].vendor == vendor && hidden[i].product == product) return true;
-    return false;
+    return motion_ids_hidden(SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p));
 }
 
 // ---- one controller seen twice (main thread)
@@ -381,13 +389,21 @@ bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b) {
     return i >= 0 && twins[i].hits >= 2;
 }
 
+// Two controllers for sure, whatever two players press at the same time: each of Steam Input's virtual gamepads has the
+// handle of its own controller.
+static bool two_steam_pads(SDL_JoystickID a, SDL_JoystickID b) {
+    SDL_Gamepad *p = SDL_GetGamepadFromID(a), *q = SDL_GetGamepadFromID(b);
+    uint64_t pa = p ? SDL_GetGamepadSteamHandle(p) : 0, qb = q ? SDL_GetGamepadSteamHandle(q) : 0;
+    return pa && qb && pa != qb;
+}
+
 bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns) {
     bool paired = false;
     int own = -1, oldest = 0;
     for (int i = 0; i < 8; i++) {
         if (presses[i].id == id) { own = i; continue; }
         if (presses[i].ns < presses[oldest].ns) oldest = i;
-        if (!presses[i].id || presses[i].ns + TWIN_NS < ns || ns + TWIN_NS < presses[i].ns) continue;
+        if (!presses[i].id || presses[i].ns + TWIN_NS < ns || ns + TWIN_NS < presses[i].ns || two_steam_pads(id, presses[i].id)) continue;
         int t = twin_slot(id, presses[i].id);
         if (t < 0) {
             t = 0;
@@ -434,6 +450,13 @@ static SDL_Gamepad *steam_sensor_match(SDL_Gamepad *in_use, SDL_Gamepad *const *
     return match;
 }
 
+// Whether Steam's virtual pad on Linux, which has the ids of the controller it stands for, stands for the console's own
+// controls: those whose sensors deck_imu reads. (Not every one of Valve's: a Steam Controller is another player's)
+static int console_controls(uint16_t vendor, uint16_t product) {
+    if (vendor == VALVE_VENDOR && product == STEAM_PAD_PRODUCT) return -1;
+    return vendor == VALVE_VENDOR && (product == DECK_PRODUCT || product == HANDHELD_PRODUCT);
+}
+
 // The controllers changed (one connected, gone or now in use, or two found to be twins): which one's sensors to take
 void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     int mode = g_settings.motion_source;
@@ -462,6 +485,7 @@ void motion_pads(SDL_Gamepad *in_use, SDL_Gamepad *const *pads, int n) {
     static SDL_Gamepad *logged = (SDL_Gamepad *)1;  // (the controller in use the last "no motion sensors" line named)
     pthread_mutex_lock(&g_lock);
     backend.steam_pad = in_use && !pad_sensors(in_use) && steam_virtual(in_use);
+    backend.steam_own = backend.steam_pad ? console_controls(SDL_GetGamepadVendor(in_use), SDL_GetGamepadProduct(in_use)) : 0;
     snprintf(backend.in_use, sizeof backend.in_use, "%s", in_use && SDL_GetGamepadName(in_use) ? SDL_GetGamepadName(in_use) : "");
     if (want == backend.pad) {
         if (want) backend.pad_why = why;
@@ -1024,13 +1048,25 @@ static void poll_pad_sensors(uint64_t now) {
     }
 }
 
+// Split screen: the console's own sensors are for the player who holds it, or tilting it would move the others' aim too.
+// With Steam Input on Linux, that is the player on the console's own controls; else, or not known, player 1 (a Windows
+// handheld's controls have its maker's ids, as any controller). Called under g_lock.
+static bool console_sensors_mine(bool guest) {
+    if (!guest && !coop_split_count()) return true;
+#ifdef __linux__
+    if (backend.steam_pad && backend.steam_own >= 0) return backend.steam_own;
+#endif
+    return !guest;
+}
+
 void motion_poll(void) {
-    static bool initialized, dsu_force;
+    static bool initialized, dsu_force, split_guest;
 #ifdef __linux__
     static bool deck_on;
 #endif
     if (!initialized) {
         initialized = true;
+        split_guest = sw_text(SPLIT_CHILD) != NULL;
 #ifdef __linux__
         // SAVAGEWIND_DECK_IMU=0: not the Steam Deck's own sensors
         deck_on = !getenv("SAVAGEWIND_DECK_IMU") || atoi(getenv("SAVAGEWIND_DECK_IMU"));
@@ -1065,19 +1101,26 @@ void motion_poll(void) {
     bool deck_fresh = false;
 #ifdef __linux__
     // With Steam Input's gamepad (no sensors), the Deck's own sensors, unless DSU is asked for (SAVAGEWIND_DSU=on)
-    bool deck = deck_on && !native && !force && backend.steam_pad && setting == MOTION_SOURCE_AUTO;
+    bool deck = deck_on && !native && !force && backend.steam_pad && setting == MOTION_SOURCE_AUTO && console_sensors_mine(split_guest);
     if (deck) deck_imu_poll(&backend.deck, now, deck_sample, NULL);
     else if (backend.deck.fd >= 0) deck_imu_close(&backend.deck);
     if (backend.source == SRC_DECK && (!backend.deck.fresh || !deck)) select_motion(SRC_NONE);
     deck_fresh = deck && backend.deck.fresh;
 #endif
+    bool others_console = false;
+#ifdef __linux__
+    // (nor from a DSU server, for the player of another controller: on a handheld it is the console's own it sends, as
+    // SteamDeckGyroDSU does. Motion source: DSU server takes it all the same)
+    others_console = setting == MOTION_SOURCE_AUTO && backend.steam_pad && settings_handheld() && !console_sensors_mine(split_guest);
+#endif
     bool dsu = backend.dsu_on && (setting == MOTION_SOURCE_AUTO || setting == MOTION_SOURCE_DSU) &&
-               (force || backend.unrated || (!native && !deck_fresh));
+               (force || (!others_console && (backend.unrated || (!native && !deck_fresh))));
     if (dsu) dsu_poll(&backend.dsu, now, dsu_sample, NULL);
     else if (backend.dsu_on && backend.dsu.fd >= 0) dsu_close(&backend.dsu);
     if (backend.source == SRC_DSU && (!backend.dsu.fresh || !dsu)) select_motion(SRC_NONE);
     // A PC handheld's own sensors, when nothing else gives motion
-    bool dev = setting == MOTION_SOURCE_AUTO && !native && !deck_fresh && !(dsu && backend.dsu.fresh) && settings_handheld();
+    bool dev = setting == MOTION_SOURCE_AUTO && !native && !deck_fresh && !(dsu && backend.dsu.fresh) && settings_handheld() &&
+               console_sensors_mine(split_guest);
     if (dev) device_open();
     bool dev_fresh = dev && backend.dev_acc && backend.dev_acc_time && backend.dev_gyro_time &&
                      now - backend.dev_acc_time < DSU_TIMEOUT_NS && now - backend.dev_gyro_time < DSU_TIMEOUT_NS;

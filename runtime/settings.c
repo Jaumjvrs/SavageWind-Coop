@@ -1076,6 +1076,7 @@ void settings_load(void) {
         else if (!strcmp(key, "split_windows")) g_settings.split_windows = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 0;
         else if (!strcmp(key, "split_map_zoom")) g_settings.split_map_zoom = atoi(val) >= 0 && atoi(val) <= 2 ? atoi(val) : 1;
         else if (!strcmp(key, "split_share_settings")) g_settings.split_share_settings = atoi(val) != 0;
+        else if (!strcmp(key, "split_join")) g_settings.split_join = atoi(val) != 0;
         else if (!strcmp(key, "split_audio_device"))
             snprintf(g_settings.split_audio_device, sizeof g_settings.split_audio_device, "%s", val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
@@ -1522,7 +1523,7 @@ bool settings_save_to(const char *path) {
     fprintf(f, "split_layout = %d\nsplit_pad = %d\nsplit_pad1 = %d\nsplit_windows = %d\n", g_settings.split_layout,
             g_settings.split_pad, g_settings.split_pad1, g_settings.split_windows);
     fprintf(f, "split_map_zoom = %d\n", g_settings.split_map_zoom);
-    fprintf(f, "split_share_settings = %d\n", g_settings.split_share_settings);
+    fprintf(f, "split_share_settings = %d\nsplit_join = %d\n", g_settings.split_share_settings, g_settings.split_join);
     if (g_settings.split_audio_device[0]) fprintf(f, "split_audio_device = %s\n", g_settings.split_audio_device);
     for (int i = 0; i < 2; i++) {
         fprintf(f, "split_audio%d = %d\n", i + 3, g_settings.split_audio34[i]);

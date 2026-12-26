@@ -312,6 +312,40 @@ int main(void) {
     camera_up = false;
     output_scale(5120, 1440, true, &o);
     assert(o.shape > 1.5);
+    // A layer's projection made while the window was 16:10 is known as such once the window is another shape (split
+    // screen: half of it); one made for the window as it is, for 16:9, or with a text's own scale is left alone
+    {
+        static unsigned char projection[0x100];
+        const float range[2] = {1, 1000}, tangent = .36397f, wide = 16.0f / 9;
+        memcpy(projection + 0x98, range, sizeof range);
+        const int windows[][2] = {{1280, 800}, {640, 800}, {1920, 1080}};
+        for (int i = 0; i < 3; i++) {
+            uint32_t t, a;
+            memcpy(&t, &tangent, 4), memcpy(&a, &wide, 4);
+            output_scale(windows[i][0], windows[i][1], true, &o);
+            rt_persp((uint64_t)(uintptr_t)projection, &t, &a);
+        }
+        output_scale(640, 800, true, &o);
+        near(o.shape, .45);
+        assert(fabsf(output_layer_shape(wide * .9f) - .9f) < 1e-6f);
+        assert(!output_layer_shape(wide * .45f) && !output_layer_shape(wide) && !output_layer_shape(wide * .87f));
+        output_scale(1280, 800, true, &o);
+        assert(!output_layer_shape(wide * .9f) && fabsf(output_layer_shape(wide * .45f) - .45f) < 1e-6f);
+        output_scale(1920, 1080, true, &o);
+        assert(fabsf(output_layer_shape(wide * .9f) - .9f) < 1e-6f);
+        // ... a window dragged through many shapes does not make it forget the first ones, or the last; a text 5 % off the
+        // window's shape is not a layer of a window that was 5 % wider
+        for (int w = 1000; w < 1040; w++) {
+            uint32_t t, a;
+            memcpy(&t, &tangent, 4), memcpy(&a, &wide, 4);
+            output_scale(w, 800, true, &o);
+            rt_persp((uint64_t)(uintptr_t)projection, &t, &a);
+        }
+        output_scale(640, 800, true, &o);
+        assert(output_layer_shape(wide * .9f) > 0 && output_layer_shape(wide * (1039.0f / 800 * 9 / 16)) > 0);
+        output_scale(1090, 800, true, &o);
+        assert(!output_layer_shape(wide * (1039.0f / 800 * 9 / 16)));
+    }
 
     puts("PASS: taller map viewport, 16:9 fallback, disabled fill, title, loading, movies, cutscenes 16:9, ultrawide, "
          "dynamic floor and render scale with DLSS, scope at 16:9");

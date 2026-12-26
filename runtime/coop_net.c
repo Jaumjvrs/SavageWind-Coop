@@ -12,6 +12,7 @@
 // A thread sends the local snapshot (written by the game thread, coop_net_set_local) 20 times a second and keeps the
 // newest valid packet from the peer (coop_net_get_remote). Packets carry a sequence number; older ones are dropped.
 // Nothing here touches guest memory.
+#include <stdarg.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -767,6 +768,7 @@ static int coop_sendto(CoopSocket s, const void *buf, int len, const struct sock
         if (mtu_want_chunk(to, len)) return coop_sendto_chunked(s, buf, len, to);
         int r = coop_sendto_raw(s, buf, len, to);
         if (r < 0) {
+#include <stdarg.h>
 #ifdef _WIN32
             bool msgsize = WSAGetLastError() == WSAEMSGSIZE;
 #else
@@ -1498,7 +1500,12 @@ void coop_net_set_enemies(const CoopEnemyDamage *e, int n) {
     pthread_mutex_unlock(&lock);
 }
 
-bool coop_net_is_host(void) { return running && host_mode; }
+bool coop_net_is_host(void) {
+    pthread_mutex_lock(&lock);
+    bool h = running && host_mode;
+    pthread_mutex_unlock(&lock);
+    return h;
+}
 
 // ---- shared physics objects
 // (59) One table per link: a guest: [0] = what the host sends (its own objects and every other player's, merged: one
@@ -4270,15 +4277,32 @@ static char room_code[sizeof ((CoopNetConfig *)0)->code];
 static int local_join_port;
 static bool split_room;
 const char *coop_net_room_code(void) {
-    if (!running) return "";
-    if (!host_mode) {
-        const char *v = sw_text(GUESTCODE);
-        if (v && !strcmp(v, "0")) return "";
+    static _Thread_local char buf[sizeof room_code];
+    buf[0] = 0;
+    pthread_mutex_lock(&lock);
+    if (running) {
+        bool ok = host_mode;
+        if (!ok) {
+            const char *v = sw_text(GUESTCODE);
+            ok = !(v && !strcmp(v, "0"));
+        }
+        if (ok) snprintf(buf, sizeof buf, "%s", room_code);
     }
-    return room_code;
+    pthread_mutex_unlock(&lock);
+    return buf;
 }
-int coop_net_local_join_port(void) { return running && host_mode ? local_join_port : 0; }
-bool coop_net_split_room(void) { return running && split_room; }
+int coop_net_local_join_port(void) {
+    pthread_mutex_lock(&lock);
+    int p = running && host_mode ? local_join_port : 0;
+    pthread_mutex_unlock(&lock);
+    return p;
+}
+bool coop_net_split_room(void) {
+    pthread_mutex_lock(&lock);
+    bool s = running && split_room;
+    pthread_mutex_unlock(&lock);
+    return s;
+}
 // (SPLITJOIN, GitHub #170 by DrHammer79) Two PCs, two players each: a PC that joined a room adds players that join it too.
 // Not over Steam: both games would be the same Steam account.
 bool coop_net_split_peer(char *peer_out, size_t peer_cap, char *code_out, size_t code_cap) {
@@ -4316,6 +4340,7 @@ void coop_net_split_name(int player, char out[COOP_NAME_LEN]) {
 }
 
 static bool random_bytes(void *out, size_t n) {
+#include <stdarg.h>
 #ifdef _WIN32
     unsigned char *p = out;
     while (n) {
@@ -4336,8 +4361,28 @@ static bool random_bytes(void *out, size_t n) {
 #endif
 }
 static char start_error[160];
-bool coop_net_env_driven(void) { return running && env_driven; }
-const char *coop_net_error(void) { return start_error; }
+static pthread_mutex_t start_error_lock = PTHREAD_MUTEX_INITIALIZER;
+static void set_start_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    pthread_mutex_lock(&start_error_lock);
+    vsnprintf(start_error, sizeof start_error, fmt, ap);
+    pthread_mutex_unlock(&start_error_lock);
+    va_end(ap);
+}
+bool coop_net_env_driven(void) {
+    pthread_mutex_lock(&lock);
+    bool e = running && env_driven;
+    pthread_mutex_unlock(&lock);
+    return e;
+}
+const char *coop_net_error(void) {
+    static _Thread_local char buf[sizeof start_error];
+    pthread_mutex_lock(&start_error_lock);
+    snprintf(buf, sizeof buf, "%s", start_error);
+    pthread_mutex_unlock(&start_error_lock);
+    return buf;
+}
 bool coop_menu_on(void) {
     static _Atomic int on = -1;
     if (on < 0) on = sw_on(MENU);
@@ -4350,57 +4395,136 @@ void coop_net_init(void) {
     if (coop_net_start(&c)) env_driven = true;
 }
 
-// An IPv4 address, or a host name that resolves to one (a guest's peer)
-static bool resolve_v4(const char *host, struct in_addr *out) {
-    if (inet_pton(AF_INET, host, out) == 1) return true;
+static bool parse_port_str(const char *s, bool allow_zero, int *out) {
+    if (!s || !*s) return false;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (!end || *end != 0) return false;
+    if (v < (allow_zero ? 0 : 1) || v > 65535) return false;
+    *out = (int)v;
+    return true;
+}
+
+typedef struct {
+    char host[128];
+    struct in_addr addr;
+    bool done, ok, abandoned;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+} ResolveReq;
+
+static void *resolve_v4_worker(void *arg) {
+    ResolveReq *r = (ResolveReq *)arg;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(host, NULL, &hints, &res) || !res) return false;
-    *out = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
-    freeaddrinfo(res);
-    return true;
+    bool ok = !getaddrinfo(r->host, NULL, &hints, &res) && res;
+    struct in_addr a = {0};
+    if (ok) a = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    if (res) freeaddrinfo(res);
+    pthread_mutex_lock(&r->mu);
+    r->addr = a;
+    r->ok = ok;
+    r->done = true;
+    bool free_here = r->abandoned;
+    pthread_cond_signal(&r->cv);
+    pthread_mutex_unlock(&r->mu);
+    if (free_here) {
+        pthread_cond_destroy(&r->cv);
+        pthread_mutex_destroy(&r->mu);
+        free(r);
+    }
+    return NULL;
+}
+
+// An IPv4 address, or a host name that resolves to one (a guest's peer).
+// Hostname lookup runs on a helper thread bounded to 2 s so a dead DNS server cannot freeze the UI/game thread.
+static bool resolve_v4(const char *host, struct in_addr *out) {
+    if (inet_pton(AF_INET, host, out) == 1) return true;
+    ResolveReq *r = (ResolveReq *)calloc(1, sizeof *r);
+    if (!r) return false;
+    snprintf(r->host, sizeof r->host, "%s", host);
+    pthread_mutex_init(&r->mu, NULL);
+    pthread_cond_init(&r->cv, NULL);
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, resolve_v4_worker, r)) {
+        pthread_cond_destroy(&r->cv);
+        pthread_mutex_destroy(&r->mu);
+        free(r);
+        return false;
+    }
+    pthread_detach(tid);
+    uint64_t deadline = plat_now_ns() + 2000000000ull;
+    bool ok = false;
+    pthread_mutex_lock(&r->mu);
+    while (!r->done && plat_now_ns() < deadline) {
+        pthread_mutex_unlock(&r->mu);
+#ifdef _WIN32
+        Sleep(10);
+#else
+        usleep(10000);
+#endif
+        pthread_mutex_lock(&r->mu);
+    }
+    if (r->done) {
+        ok = r->ok;
+        if (ok) *out = r->addr;
+        pthread_mutex_unlock(&r->mu);
+        pthread_cond_destroy(&r->cv);
+        pthread_mutex_destroy(&r->mu);
+        free(r);
+    } else {
+        r->abandoned = true;  // worker frees r when getaddrinfo returns
+        pthread_mutex_unlock(&r->mu);
+    }
+    return ok;
 }
 
 static bool net_start(const CoopNetConfig *cfg) {
-    start_error[0] = 0;
-    if (running) { snprintf(start_error, sizeof start_error, "already started"); return false; }
+    set_start_error("");
+    if (running) { set_start_error("already started"); return false; }
     if (!cfg || (cfg->mode != COOP_MODE_HOST && cfg->mode != COOP_MODE_JOIN)) {
-        snprintf(start_error, sizeof start_error, "solo: nothing to start");
+        set_start_error("solo: nothing to start");
         return false;
     }
     const char *peer_s = cfg->mode == COOP_MODE_JOIN ? cfg->peer : "";
-    if (cfg->mode == COOP_MODE_JOIN && !*peer_s) { snprintf(start_error, sizeof start_error, "no host address"); return false; }
+    if (cfg->mode == COOP_MODE_JOIN && !*peer_s) { set_start_error("no host address"); return false; }
     // Unique boot identity, not an authentication secret. Use only a trusted LAN/VPN.
+#include <stdarg.h>
 #ifdef _WIN32
     local_session = plat_now_ns() ^ ((uint64_t)GetCurrentProcessId() << 32);
 #else
     local_session = plat_now_ns() ^ ((uint64_t)getpid() << 32);
 #endif
     if (!local_session) local_session = 1;
+#include <stdarg.h>
 #ifdef _WIN32
     static bool wsa_up;
     WSADATA wsa;
     if (!wsa_up && WSAStartup(MAKEWORD(2, 2), &wsa)) {
         LOG("[coop] Winsock initialization failed\n");
-        snprintf(start_error, sizeof start_error, "network unavailable");
+        set_start_error("network unavailable");
         return false;
     }
     wsa_up = true;
 #endif
     int port = cfg->port;
+    if (port < 0 || port > 65535) {
+        set_start_error("invalid UDP port (%d)", port);
+        return false;
+    }
     have_peer = false;
     // (coop-steam) Steam: started once per process (the library from a Steam game the player has, coop_steam.h)
     bool use_steam = cfg->steam || !strncmp(peer_s, "steam:", 6);
     if (use_steam && coop_steam_env() == 0) {
-        snprintf(start_error, sizeof start_error, "Steam connection is off (SAVAGEWIND_COOP_STEAM=0)");
+        set_start_error("Steam connection is off (SAVAGEWIND_COOP_STEAM=0)");
         return false;
     }
     if (use_steam) {
         char why[120];
         if (!coop_steam_init(why, sizeof why)) {
-            snprintf(start_error, sizeof start_error, "Steam unavailable: %s", why);
+            set_start_error("Steam unavailable: %s", why);
             return false;
         }
         coop_steam_session_begin();
@@ -4409,7 +4533,7 @@ static bool net_start(const CoopNetConfig *cfg) {
     if (use_steam && *peer_s) {
         if (!coop_steam_parse_peer(peer_s, &steam_host)) {
             LOG("[coop] the Steam host is not a valid steam:<SteamID64>\n");
-            snprintf(start_error, sizeof start_error, "not a Steam host (steam:<id>)");
+            set_start_error("not a Steam host (steam:<id>)");
             return false;
         }
         memset(&peer, 0, sizeof peer);
@@ -4421,14 +4545,21 @@ static bool net_start(const CoopNetConfig *cfg) {
         char host[128];
         snprintf(host, sizeof host, "%s", peer_s);
         char *colon = strrchr(host, ':');
-        int pport = colon ? atoi(colon + 1) : 47000;
-        if (colon) *colon = 0;
+        int pport = 47000;
+        if (colon) {
+            if (!parse_port_str(colon + 1, false, &pport)) {
+                LOG("[coop] invalid peer port in SAVAGEWIND_COOP_PEER\n");
+                set_start_error("invalid port (must be 1..65535)");
+                return false;
+            }
+            *colon = 0;
+        }
         memset(&peer, 0, sizeof peer);
         peer.sin_family = AF_INET;
         peer.sin_port = htons((uint16_t)pport);
         if (!resolve_v4(host, &peer.sin_addr)) {
             LOG("[coop] SAVAGEWIND_COOP_PEER is not an IPv4 address\n");
-            snprintf(start_error, sizeof start_error, "\"%.100s\" is not an address", host);
+            set_start_error("\"%.100s\" is not an address", host);
             return false;
         }
         have_peer = true;
@@ -4437,7 +4568,7 @@ static bool net_start(const CoopNetConfig *cfg) {
     enemy_generation = host_mode ? local.bloodmoon : 0;
     guest_challenge = 0;
     if (host_mode && !random_bytes(challenge_key, sizeof challenge_key)) {
-        snprintf(start_error, sizeof start_error, "network challenge generation failed");
+        set_start_error("network challenge generation failed");
         return false;
     }
     my_id = -1, partner_pid = -1;
@@ -4449,29 +4580,33 @@ static bool net_start(const CoopNetConfig *cfg) {
     a.sin_port = htons((uint16_t)port);
     const char *bind_ip = cfg->loopback ? "127.0.0.1" : sw_text(BIND);
     if (host_mode && bind_ip && *bind_ip && inet_pton(AF_INET, bind_ip, &a.sin_addr) != 1) {
-        snprintf(start_error, sizeof start_error, "invalid IPv4 bind address");
+        set_start_error("invalid IPv4 bind address");
         return false;
     }
     const char *open_room = sw_text(OPEN);
     const char *code = cfg->code + strspn(cfg->code, " \t");
     size_t code_len = strlen(code);
     while (code_len && strchr(" \t\r\n", code[code_len - 1])) code_len--;
-    snprintf(room_code, sizeof room_code, "%.*s", (int)code_len, code);
-    if (host_mode && !room_code[0] && (ntohl(a.sin_addr.s_addr) >> 24) != 127 && (!open_room || strcmp(open_room, "1"))) {
+    char new_code[sizeof room_code];
+    snprintf(new_code, sizeof new_code, "%.*s", (int)code_len, code);
+    if (host_mode && !new_code[0] && (ntohl(a.sin_addr.s_addr) >> 24) != 127 && (!open_room || strcmp(open_room, "1"))) {
         static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
         unsigned char bytes[8];
         if (!random_bytes(bytes, sizeof bytes)) {
-            snprintf(start_error, sizeof start_error, "room code generation failed");
+            set_start_error("room code generation failed");
             return false;
         }
-        for (size_t i = 0; i < sizeof bytes; i++) room_code[i] = alphabet[bytes[i] & 31];
-        room_code[sizeof bytes] = 0;
+        for (size_t i = 0; i < sizeof bytes; i++) new_code[i] = alphabet[bytes[i] & 31];
+        new_code[sizeof bytes] = 0;
     }
-    code_key_init(room_code);
+    pthread_mutex_lock(&lock);
+    snprintf(room_code, sizeof room_code, "%s", new_code);
+    pthread_mutex_unlock(&lock);
+    code_key_init(new_code);
     sim_init();
     coop_net_set_name(cfg->name);
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (sock == COOP_BAD_SOCKET) { LOG("[coop] no UDP socket\n"); snprintf(start_error, sizeof start_error, "no UDP socket"); return false; }
+    if (sock == COOP_BAD_SOCKET) { LOG("[coop] no UDP socket\n"); set_start_error("no UDP socket"); return false; }
     bool bound = !bind(sock, (struct sockaddr *)&a, sizeof a);
     if (!bound && use_steam && port) {  // (Steam: the UDP side is only for LAN / split screen; any port does)
         LOG("[coop] UDP port %d is in use: Steam goes on, the UDP side takes any free port\n", port);
@@ -4480,16 +4615,16 @@ static bool net_start(const CoopNetConfig *cfg) {
     }
     if (!bound) {
         LOG("[coop] cannot listen on UDP port %d\n", port);
-        snprintf(start_error, sizeof start_error, "UDP port %d is in use", port);
+        set_start_error("UDP port %d is in use", port);
         coop_close(sock);
         sock = COOP_BAD_SOCKET;
         return false;
     }
     socklen_t addr_len = sizeof a;
     if (!getsockname(sock, (struct sockaddr *)&a, &addr_len)) port = ntohs(a.sin_port);
-    local_join_port = host_mode && (a.sin_addr.s_addr == htonl(INADDR_ANY) ||
+    int new_join_port = host_mode && (a.sin_addr.s_addr == htonl(INADDR_ANY) ||
                       a.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) ? port : 0;
-    split_room = cfg->loopback;
+    bool new_split = cfg->loopback;
     __atomic_store_n(&stop_req, false, __ATOMIC_RELEASE);
     sent_weather = sent_moon_day = 0;
     pthread_mutex_lock(&voice_tx_lock);
@@ -4497,7 +4632,7 @@ static bool net_start(const CoopNetConfig *cfg) {
     pthread_mutex_unlock(&voice_tx_lock);
     if (pthread_create(&net_tid, NULL, net_thread, NULL)) {
         LOG("[coop] no network thread\n");
-        snprintf(start_error, sizeof start_error, "no network thread");
+        set_start_error("no network thread");
         pthread_mutex_lock(&voice_tx_lock);
         coop_close(sock);
         sock = COOP_BAD_SOCKET;
@@ -4506,6 +4641,8 @@ static bool net_start(const CoopNetConfig *cfg) {
         return false;
     }
     pthread_mutex_lock(&lock);
+    local_join_port = new_join_port;
+    split_room = new_split;
     running = true;
     pthread_mutex_unlock(&lock);
     last_cfg = *cfg;
@@ -4607,7 +4744,8 @@ void coop_net_stop(void) {
 // same mode, address, port, room code and name, so the others see the player come back (a guest on the same port is
 // "the same player, restarted"; a host on the same port is "a new host session", which guests follow).
 static CoopNetConfig resume_cfg;
-static bool resume_armed, resume_env;
+static _Atomic bool resume_armed;
+static bool resume_env;
 static int resume_tries;
 static uint64_t resume_next_ns;
 // coop_net_stop retires the sessions it knew (the host's, or the guests'), and a retired session is ignored for the
@@ -4651,7 +4789,7 @@ void coop_net_resume_poll(void) {  // (game thread, every frame) start the armed
     }
     if (++resume_tries >= 10) {  // (the port stays taken: give up, the co-op menu can start it)
         resume_armed = false;
-        LOG("[coop] look apply: could not start co-op again: %s\n", start_error);
+        LOG("[coop] look apply: could not start co-op again: %s\n", coop_net_error());
         return;
     }
     if (resume_cfg.mode == COOP_MODE_JOIN && resume_tries >= 3) resume_cfg.port = 0;  // (a guest: any port then)

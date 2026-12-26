@@ -1,5 +1,33 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8 (2026-12-26)
+
+For Savage Wind 0.7.2-beta.1. Nine pull requests by mickaelfree (fruit crash fix, start-screen HUD fix, Linux and handheld split-screen
+improvements, and Join with a controller), plus the Fire Dragon fix and networking/split-screen stability fixes. The co-op protocol stays
+129: 0.7.8 plays with 0.7.1 to 0.7.7. No rebuild of the co-op files.
+
+#### Added
+- **Join with a controller** (#191, by mickaelfree; **off by default** in Options > Co-op > Split screen): hold **L + R** for a second on
+  an unused controller to add the next split-screen player without opening the menu.
+
+#### Fixed
+- **Crash when reading fallen fruit after a load** (#183, by mickaelfree).
+- **Start-screen logo, menu and text stretched after resizing the window** (such as entering split screen) (#188, by mickaelfree; off
+  switch: `SAVAGEWIND_NO_HUD_FIX=1`).
+- **Fire dragon (Dinraal) missing for player 2** (#182, reported by mrmraz24): the three sky dragons are no longer handed over or frozen by
+  combat enemy sync, so each game runs them naturally on the shared clock (`SAVAGEWIND_COOP_DRAGONSKIP=0` to turn off).
+- **Linux & handheld split-screen improvements** (#184-#187, #189, #190, by mickaelfree): shared settings keeping each player's own
+  controls/audio, full shader cache copy, Steam Input virtual controller ordering, AMD GPU heap sharing on 16 GB handhelds, Steam Gaming
+  Mode window sizing and container startup fix (`SAVAGEWIND_COOP_SPLITSHOWN=0`), and handheld gyro routing to the player holding it.
+- **Networking & split-screen hardening:** fixed cross-thread lock/atomic reads when starting/stopping co-op, rejected invalid port numbers
+  (`0`, negative, text, `>65535`), prevented slow/bad hostnames from freezing the menu for more than 2 seconds, and fixed a typo in the
+  Windows split-screen HUD shared-memory name.
+
+#### Known
+- Tested on Windows with two games on one PC (`test_all.sh fast`, `test_split.sh`, and all unit tests).
+- Not live-tested in this release: Linux/handheld Gaming Mode hardware (#184-#187, #189, #190), live L+R controller join (#191, unit-tested
+  only), start-screen HUD reshape by eye (#188), and live Dinraal visibility on a post-Impa save (#182, unit-tested + log-diagnosed only).
+
 ## 0.7.7 (2026-12-26)
 
 For Savage Wind 0.7.2-beta.1. Seven fixes, all from player reports. The co-op protocol stays 129: 0.7.7 plays with 0.7.1 to 0.7.6.1,

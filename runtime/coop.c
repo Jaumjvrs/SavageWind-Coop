@@ -706,6 +706,12 @@ extern uint64_t input_buttons_now(void);  // (runtime/hle/input.c)
 #include "coop/beastwp.inc"  // (129, BEASTWP, #159) Dark Beast Ganon's weak points, the same in both games
 #include "coop/hostsave.inc"  // (118, HOSTSAVE) "Host saves for everyone": the guests save / load along with the host
 
+// The game draws its frames since it was started, or restarted, and its co-op session is back: a player may be added
+// (runtime/hle/input.c, Join with a controller)
+static _Atomic bool game_runs;
+RT_ON_RESET(coop_game_runs_reset) { game_runs = false; }
+bool coop_game_runs(void) { return game_runs && !coop_net_resume_pending(); }
+
 // Start of every game frame, on the game's main thread (runtime/hle/framepace.c rt_vfr_update).
 void rt_coop_game_frame(void) {
     rp = &rp_partner, multi_mine = false;  // (a restart can end the last frame in the middle of an extra player)
@@ -718,6 +724,7 @@ void rt_coop_game_frame(void) {
     coop_steam_idle();  // (Steam started only for the co-op menu's host list: shut down when unused)
     bt_trace_frame();  // (dev, SAVAGEWIND_COOP_BTTRACE=1)
     lookapply_frame();  // (LOOKAPPLY) after a restart to apply the look: co-op and split-screen players come back
+    game_runs = true;
     puppet_frame();
     Cpu *gc = kernel_current_cpu();
     bool active = gc && coop_net_on() && code_matches();
@@ -725,6 +732,12 @@ void rt_coop_game_frame(void) {
     if (active) lookvoice_pause_frame();  // (LVPAUSE, #116: the partner's look voice stops while a menu is open here)
     if (!active) __atomic_store_n(&lightning_mode, LIGHTNING_NATIVE, __ATOMIC_RELEASE);
     if (!active) hostsave_idle(gc);  // (118, HOSTSAVE: a SaveProhibition we set is cleared when co-op stops)
+    {   // (co-op stopped and the game goes on: another save may be loaded before co-op starts again)
+        static bool net_was;
+        bool net = coop_net_on();
+        if (net_was && !net) fruit_reset();
+        net_was = net;
+    }
     if (!active && gc && code_matches()) shrine_count_frame(gc);  // (#72: repair stuck co-op saves on solo load too)
     {
         float lpos[3] = {0}, cam_r[3] = {1, 0, 0};

@@ -540,11 +540,24 @@ static void test_b2_send_pos_guard_and_frame_wiring(void) {
     printf("PASS test_b2_send_pos_guard_and_frame_wiring\n");
 }
 
+static void test_dragonskip(void) {
+    // Default (DRAGONSKIP on): the three scripted sky dragons and their _Far LOD actors are excluded
+    assert(!enemy_name("Enemy_Dragon_Fire"));
+    assert(!enemy_name("Enemy_Dragon_Fire_Far"));
+    assert(!enemy_name("Enemy_Dragon_Ice"));
+    assert(!enemy_name("Enemy_Dragon_Electric_Far"));
+    // Regular enemies stay included
+    assert(enemy_name("Enemy_Bokoblin_Junior"));
+    assert(enemy_name("Enemy_Guardian_A"));
+    printf("PASS test_dragonskip (#182)\n");
+}
+
 int main(void) {
     test_b1_local_event_releases_ai_and_restores_as();
     test_b2_host_busy_yields_and_avoids_false_handfail();
     test_b3_busy_guest_is_not_blocked();
     test_b2_send_pos_guard_and_frame_wiring();
+    test_dragonskip();
     printf("PASS all enemy event/pause tests\n");
     return 0;
 }

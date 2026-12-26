@@ -2,6 +2,8 @@
 #include "coop_split.h"
 #include "coop_switch.h"
 #include "coop_split_hud.h"
+#include "coop_split_settings.h"
+#include "coop_split_cache.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +34,7 @@ extern "C" {
 #include "window_size.h"
 #include "ui/menu.h"
 bool input_user_blocked(const SDL_Event *e);
+int input_pad_number(void);  // the controller player 1 uses, 1..4 (0: none, or the keyboard)
 void input_handle_event(const SDL_Event *e);
 }
 
@@ -53,6 +56,7 @@ struct Guest {
 };
 Guest g_guests[k_slots];  // ([0]: player 1 itself, unused)
 std::atomic<int> g_request, g_pid, g_pad{-2}, g_count;
+std::atomic<int> g_host_kept;  // the controller player 1 keeps when the first player joins (coop_split_join; 0: the menu's choice)
 std::atomic<int> g_panes;  // player 1: bit n while player n+1's game runs (bit 0 too then); also the container's
                            // GWLP_USERDATA, which the guests read to find their pane
 std::atomic<bool> g_failed;
@@ -419,32 +423,6 @@ void copy_once(const fs::path &src, const fs::path &dst, bool directory) {
     }
 }
 
-// (SPLITSETTINGS, 2026-12-09, GitHub #100 "each option has to be changed on both players") Player 2-4's settings file
-// was copied from player 1's only the first time. With "Same settings for all players" (split_share_settings, on by
-// default) it is player 1's again at each start, but each player keeps their own keys: name, look, colour, voice chat,
-// connection, save folder, controls, sound and the split rows (player 1's). SAVAGEWIND_COOP_SPLITSETTINGS=0: off.
-bool split_own_key(const std::string &k) {
-    static const char *const exact[] = {
-        "coop_name", "coop_look", "coop_tint", "coop_code", "coop_mode", "coop_host", "coop_port", "coop_connection",
-        "coop_steam_host", "coop_upnp", "save_dir", "volume", "music_volume", "audio_output", "mute_unfocused",
-        "button_layout", "button_icons", "dpad_move", "freecam_sticks", "quick_drop", "quick_replace", "quick_sort",
-        "mouse_bow", "pc_cursor", "pc_gyro", "gyro_scene", "handheld_setup", "menu_tip_seen", "menu_remember_pos",
-        "toggle_sprint", "toggle_zl", "toggle_zr", "free_sprint", "guard_crouch", "guard_scope", "camera_keep_stealth"};
-    static const char *const prefix[] = {"coop_voice", "mouse_", "motion_", "stick_camera_", "rumble", "left_stick_",
-                                         "right_stick_", "split_"};
-    for (const char *e : exact)
-        if (k == e) return true;
-    for (const char *p : prefix)
-        if (!k.compare(0, strlen(p), p)) return true;
-    return false;
-}
-std::string split_ini_key(const std::string &line) {
-    size_t eq = line.find('=');
-    if (eq == std::string::npos) return "";
-    size_t a = line.find_first_not_of(" \t"), b = line.find_last_not_of(" \t", eq ? eq - 1 : 0);
-    if (a == std::string::npos || b == std::string::npos || b < a || a >= eq) return "";
-    return line.substr(a, b - a + 1);
-}
 bool split_read_lines(const fs::path &p, std::vector<std::string> &out) {
     FILE *f = _wfopen(p.c_str(), L"rb");
     if (!f) return false;
@@ -469,26 +447,8 @@ void split_share_settings(const fs::path &src, const fs::path &dst) {
     std::vector<std::string> p1, own;
     if (!split_read_lines(src, p1) || p1.empty()) return;
     split_read_lines(dst, own);
-    std::vector<std::pair<std::string, std::string>> keep;  // (this player's own keys and lines)
-    for (const auto &l : own) {
-        std::string k = split_ini_key(l);
-        if (!k.empty() && split_own_key(k)) keep.emplace_back(k, l);
-    }
-    std::string out;
-    std::vector<bool> used(keep.size());
-    int shared = 0;
-    for (const auto &l : p1) {
-        std::string k = split_ini_key(l);
-        if (!k.empty() && split_own_key(k)) {
-            for (size_t i = 0; i < keep.size(); i++)
-                if (!used[i] && keep[i].first == k) { out += keep[i].second + "\r\n", used[i] = true; break; }
-            continue;  // (player 1's own value: not copied)
-        }
-        if (!k.empty()) shared++;
-        out += l + "\r\n";
-    }
-    for (size_t i = 0; i < keep.size(); i++)
-        if (!used[i]) out += keep[i].second + "\r\n";
+    int shared = 0, kept = 0;
+    std::string out = split_merge_settings(p1, own, "\r\n", &shared, &kept);
     fs::path tmp = dst;
     tmp += L".share-tmp";
     FILE *f = _wfopen(tmp.c_str(), L"wb");
@@ -496,8 +456,8 @@ void split_share_settings(const fs::path &src, const fs::path &dst) {
     bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
     ok = fclose(f) == 0 && ok;
     if (ok && MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING))
-        fprintf(stderr, "[coop] split: %d settings from player 1 for %ls, %zu of its own kept (SPLITSETTINGS)\n", shared,
-                dst.parent_path().filename().c_str(), keep.size());
+        fprintf(stderr, "[coop] split: %d settings from player 1 for %ls, %d of its own kept (SPLITSETTINGS)\n", shared,
+                dst.parent_path().filename().c_str(), kept);
     else
         _wremove(tmp.c_str());
 }
@@ -805,7 +765,11 @@ bool start(SDL_Window *window, int layout, int pad) {
         const char *host_choice = getenv("SAVAGEWIND_PAD");
         host_pad = host_choice && !strcmp(host_choice, "none") ? -1 : host_choice ? atoi(host_choice) : 0;
         if (!host_choice && g_settings.split_pad1 >= 1 && g_settings.split_pad1 <= 4) host_pad = g_settings.split_pad1;  // (#120)
-        if (host_pad < -1 || !host_pad || host_pad > 4) host_pad = pad == 1 ? -1 : 1;
+        if (int kept = g_host_kept.exchange(0)) host_pad = kept;  // (coop_split_join)
+        if (host_pad < -1 || !host_pad || host_pad > 4) {  // (Auto: the one player 1 uses, unless it is the new player's)
+            host_pad = input_pad_number();
+            if (!host_pad || host_pad == pad) host_pad = pad == 1 ? -1 : 1;
+        }
         if (host_pad == pad) {
             fprintf(stderr, "[split] controller %d is already assigned to player 1\n", pad);
             return false;
@@ -925,16 +889,21 @@ bool coop_split_available() {
     return !is_guest() && !(legacy && *legacy);
 }
 
-bool coop_split_request(bool add, int layout, int pad) {
+static bool split_request(bool add, int layout, int pad, int host_pad) {
     if (!coop_split_available()) return false;
     if (add && (layout < COOP_SPLIT_TOP || layout > COOP_SPLIT_LEFT || pad < 1 || pad > 4 ||
                 g_count >= max_guests() || (coop_net_on() && !can_add()))) return false;
     if (!add && !g_count) return false;
     int idle = 0;
-    if (!g_request.compare_exchange_strong(idle, add ? pad + 4 * layout : k_remove)) return false;
+    if (!g_request.compare_exchange_strong(idle, k_busy)) return false;
+    g_host_kept = host_pad >= -1 && host_pad <= 4 ? host_pad : 0;
+    g_request = add ? pad + 4 * layout : k_remove;
     g_failed = false;
     return true;
 }
+
+bool coop_split_request(bool add, int layout, int pad) { return split_request(add, layout, pad, 0); }
+bool coop_split_join(int host_pad, int layout, int pad) { return split_request(true, layout, pad, host_pad); }
 
 int coop_split_pid() { return g_pid; }
 int coop_split_count() { return g_count; }
@@ -949,6 +918,7 @@ int coop_split_last_player() {
 bool coop_split_pending() { return g_request != 0; }
 bool coop_split_failed() { return g_failed; }
 int coop_split_host_pad() { return g_pad; }
+void coop_split_host_pad_set(int pad) { if (g_count && pad >= 1 && pad <= 4) g_pad = pad; }
 
 // (2026-12-01, LOOKAPPLY) the players this game started (slot order): their controllers and the layout, so that a
 // restart of player 1's game (which ends theirs) can add them again
@@ -973,7 +943,7 @@ SplitHud *coop_split_hud() {
     if (tried && now - tried < 1000) return nullptr;
     tried = now;
     DWORD host = guest ? strtoul(sw_text(SPLIT_CHILD), nullptr, 10) : GetCurrentProcessId();
-    std::wstring name = L"Local\SavageWindSplitHud-" + std::to_wstring(host);
+    std::wstring name = L"Local\\SavageWindSplitHud-" + std::to_wstring(host);
     HANDLE map = guest ? OpenFileMappingW(FILE_MAP_ALL_ACCESS, false, name.c_str())
                        : CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SplitHud), name.c_str());
     if (!map) return nullptr;
@@ -1221,6 +1191,7 @@ const char *split_audio_device() {
 bool split_audio_foreground() { return false; }
 bool coop_split_available() { return false; }
 bool coop_split_request(bool, int, int) { return false; }
+bool coop_split_join(int, int, int) { return false; }
 int coop_split_pid() { return 0; }
 int coop_split_count() { return 0; }
 int coop_split_max() { return 0; }
@@ -1229,6 +1200,7 @@ int coop_split_last_player() { return 0; }
 bool coop_split_pending() { return false; }
 bool coop_split_failed() { return false; }
 int coop_split_host_pad() { return -2; }
+void coop_split_host_pad_set(int) {}
 int coop_split_players(int *, int, int *) { return 0; }
 SplitHud *coop_split_hud() { return nullptr; }
 int coop_split_hud_slot() { return -1; }

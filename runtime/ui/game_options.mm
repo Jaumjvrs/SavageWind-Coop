@@ -554,7 +554,7 @@ void build_items(void) {
     };
     ws.desc_fn = [](const Item &) {
         static char buf[256];
-        WinSize d = winsize_desktop();
+        WinSize d = winsize_native();
         snprintf(buf, sizeof buf, tr("Window or fullscreen size. A: choose it from a list. Your display: %d x %d."), d.w,
                  d.h);
         return (const char *)buf;

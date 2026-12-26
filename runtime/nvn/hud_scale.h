@@ -126,6 +126,16 @@ static inline void hud_combined_layout_xy(const float *m, float shape, float *lx
     *ly = m[7] / m11;
 }
 
+// A layer's perspective matrix (or a text's, its place in it), made for a window of shape `made`, for one of `shape`: a
+// wider window has x narrower, a taller one y (output_scale.c rt_persp)
+static inline bool hud_layer_matrix(const float *m) {
+    return m[0] > 0 && m[5] != 0 && m[14] == -1 && !m[1] && !m[2] && !m[4] && !m[6] && !m[8] && !m[9] && !m[12] && !m[13];
+}
+static inline void hud_reshape_matrix(float *m, float made, float shape) {
+    float x = fmaxf(made, 1) / fmaxf(shape, 1), y = fminf(shape, 1) / fminf(made, 1);
+    for (int k = 0; k < 4; k++) m[k] *= x, m[4 + k] *= y;
+}
+
 // A matrix with the view already in it (4 x 4 rows, row 3 its w: text, the clock)
 static inline void hud_scale_matrix(float *m, float s, float ax, float ay) {
     for (int k = 0; k < 4; k++) {

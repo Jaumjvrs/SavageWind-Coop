@@ -206,6 +206,9 @@ Code contributed through pull requests (thank you!):
   and for names and sound of each split-screen player (#172, #173).
 - [@Jesswjj](https://github.com/Jesswjj): carried orbs, ice, snow and skeleton heads, Live world in menus, safer voice
   and spawning, chained shrine objects, stuck saves, moving ball sockets (PRs #158, #161-#164, #168, #169).
+- [@mickaelfree](https://github.com/mickaelfree): fallen fruit crash fix after loads, start-screen HUD aspect ratio
+  after resize, Linux and handheld split-screen settings/shader cache/Steam Input pads/AMD heap sharing/Gaming Mode
+  window sizing and gyro routing, and Join with a controller (PRs #183-#191).
 
 Built on [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) by Revivedx and contributors. MIT license (see
 [LICENSE](LICENSE)). *The Legend of Zelda: Breath of the Wild* is © Nintendo. This project is not affiliated with or

@@ -24,6 +24,7 @@
 #include "../../benchopt.h"
 #include "../../kernel.h"
 #include "../../control.h"
+#include "../../coop_switch.h"
 #include "../../prof.h"
 #include "../../platform.h"
 #include "shaders.h"
@@ -496,8 +497,23 @@ bool gmem_mapped;     // the heap is GPU memory mapped at its addresses (backend
 // No guest heap for shaders (no host memory import, or it failed, #1375): their global memory reads return zero and
 // their stores go nowhere, so nothing in guest memory waits for the GPU's stores (gw_note)
 static bool gmem_none;
+// (backend_heap_set) split screen on Linux: no room for this game's heap beside the other players', or only for a part of it.
+// What the shaders need of the rest is copied (gsnap_mode)
+static bool gmem_no_room, gmem_part;
+
+// How many games are to fit in what is left of the GPU's memory: this one and those split screen starts after it. 0: a
+// game alone, or player 1's: it shares all of its heap, as ever. With Join with a controller player 2 may come at any
+// time: player 1 leaves as much as it takes
+static int heap_games(void) {
+#ifdef __linux__
+    if (sw_text(SPLIT_CHILD)) return 1;
+    if (g_settings.split_join) return 2;
+#endif
+    return 0;
+}
 
 #ifdef __linux__
+#include "heap_share.h"
 #include <errno.h>
 #include <fcntl.h>
 #if defined(__has_include) && __has_include(<linux/dma-heap.h>)
@@ -537,6 +553,21 @@ static int heap_mode(void) {
     if (e && *e) LOG("[vk] SAVAGEWIND_VK_HEAP=%s: not import / export / dmaheap, the default instead\n", e);
     if (getenv("SAVAGEWIND_VK_HEAP_IMPORT")) return HEAP_IMPORT;
     return g_vk.radv || g_vk.turnip ? HEAP_EXPORT : HEAP_IMPORT;
+}
+
+// The MB of a heap of `size` MB to share with the GPU, 0: none (heap_share.h). SAVAGEWIND_VK_HEAP_SHARED_MB=<n>: its first
+// n MB whatever is free, 0 all of it
+static uint64_t heap_share(uint64_t size, PerfGpuMemory *m) {
+    *m = (PerfGpuMemory){0};
+    const char *e = getenv("SAVAGEWIND_VK_HEAP_SHARED_MB");
+    if (e && *e) {
+        uint64_t mb = strtoull(e, NULL, 10) & ~1ull;
+        return mb && mb < size ? mb : size;
+    }
+    int games = heap_games();
+    // (all of it with the copies turned off by hand, gsnap_mode, and with More memory for HD textures, where the shaders read
+    // by address nothing past the shared part, the copies included: what lies there would be lost)
+    return games && !maxwell_gmem_bda && gsnap_mode() == 2 && perfmon_gpu_memory(m) ? heap_share_mb(size, m, games) : size;
 }
 
 static void heap_unmap(uint64_t size) {  // the heap's addresses back to plain memory (nothing has used them yet)
@@ -698,6 +729,16 @@ void backend_heap_set(uint64_t size) {
     if (mode == HEAP_IMPORT) return;
     if (!g_vk.dmabuf) { LOG("[vk] guest heap: the driver has no dma-buf support, imported instead\n"); return; }
     size = (size + 0x1FFFFF) & ~0x1FFFFFull;  // (2 MB pages)
+    if (mode == HEAP_EXPORT) {
+        PerfGpuMemory m;
+        uint64_t whole = size >> 20, mb = heap_share(whole, &m);
+        gmem_no_room = !mb, gmem_part = mb && mb < whole;
+        if (mb < whole)
+            LOG("[vk] guest heap: %llu of its %llu MB shared with the GPU, the rest is copied (of the %lld MB of RAM the GPU may "
+                "use, %lld were taken)\n", (unsigned long long)mb, (unsigned long long)whole, (long long)m.gtt_total, (long long)m.gtt_used);
+        if (!mb) return;
+        size = mb << 20;
+    }
     if (mode == HEAP_EXPORT) heap_export(size);
     else heap_dmaheap(size);
 }
@@ -725,7 +766,7 @@ void backend_heap_committed(void) {
 // Lake, Alchemist, Battlemage). Only on them, for now, does a missing guest heap take the path without it (gmem_none,
 // #1375: an Arc 140T on Mesa's xe driver, whose heap import failed); SAVAGEWIND_VK_NO_GMEM=1 takes it anywhere (tests).
 static bool gpu_intel_arc(void) {
-    if (getenv("SAVAGEWIND_VK_NO_GMEM")) return true;
+    if (getenv("SAVAGEWIND_VK_NO_GMEM") || gmem_no_room) return true;
     const char *n = g_vk.props.deviceName;
     return g_vk.props.vendorID == 0x8086 && (strstr(n, "Arc") || strstr(n, "(MTL") || strstr(n, "(ARL") ||
                                              strstr(n, "(LNL") || strstr(n, "(DG2") || strstr(n, "(BMG"));
@@ -735,7 +776,7 @@ VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || !g_vk.host_import;
     uint64_t want = gmem_want();
-    if (!off && !gmem_mapped) {
+    if (!off && !gmem_no_room && !gmem_mapped) {
 #ifdef _WIN32
         if (plat_guest_sparse_heap_enabled()) {
             if (gmem_sparse) {
@@ -781,7 +822,7 @@ VkDescriptorBufferInfo gmem_info(void) {
             off = 1;
             if (!gmem_buf) gmem_none = gpu_intel_arc();
         }
-    } else if (off && !gmem_mapped && !gmem_buf) {
+    } else if ((off || gmem_no_room) && !gmem_mapped && !gmem_buf) {
         gmem_none = gpu_intel_arc();
     }
     if (maxwell_gmem_bda) {  // (GMemInfo: the heap's device address and the size mapped there; zeros without one)
@@ -2096,6 +2137,7 @@ void vk_mem_reset(void) {
     gmem_sparse_retry = 0;
     gmem_size = gmem_tried = 0;
     gmem_mapped = false;  // (still mapped until main.c resets guest memory: the dma-buf lives on until then)
+    gmem_none = false;    // (the next boot may have room for the heap: backend_heap_set)
     gmem_sparse = false;
 }
 
@@ -2131,8 +2173,8 @@ int gsnap_mode(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = getenv("SAVAGEWIND_VK_GSNAP");
-        // (no guest heap for shaders: the copies are all they read of it, with the overlap off too)
-        bool no_gmem = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL;
+        // (no guest heap for shaders, or maybe not all of it: the copies are all they read of the rest, with the overlap off too)
+        bool no_gmem = getenv("SAVAGEWIND_VK_NO_GMEM") != NULL || heap_games();
         m = !gpu_overlap() && !no_gmem ? 0 : !e || !strcmp(e, "all") ? 2 : atoi(e) ? 1 : 0;
         LOG("[vk] global memory the HUD reads: %s\n",
             m == 2 ? "copied at translation (every pass, vertex data the HUD's)" : m ? "copied at translation (final image)" : "in place");
@@ -2328,7 +2370,8 @@ VkDescriptorBufferInfo gsnap_info(int stage) {
         return ebi;
     }
     uint64_t t_in = dbg ? SDL_GetTicksNS() : 0;
-    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
+    // (only a part of the heap shared: past it too, where the HUD's texts are, 2610 MB into it)
+    uint64_t lo = HEAP_BASE, hi = HEAP_BASE + (gmem_size && !gmem_part ? gmem_size : (kernel_heap_size() + 0xFFFF) & ~0xFFFFull);
     Range r[GSNAP_N];
     int n = 0;
     n_draw++;

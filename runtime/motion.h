@@ -26,6 +26,7 @@ bool motion_pad_pressed(SDL_JoystickID id, uint64_t ns);
 bool motion_pads_twins(SDL_JoystickID a, SDL_JoystickID b);
 // A controller Steam Input hides from the game, opened for its sensors only: never the one in use
 bool motion_pad_sensor_only(SDL_Gamepad *pad);
+bool motion_ids_hidden(uint16_t vendor, uint16_t product);  // (the ids of one of them: a controller not open yet)
 // The same, or a controller Steam Input shows through its virtual gamepad while SDL sees it too (runtime/hle/input.c)
 bool input_pad_sensor_only(SDL_Gamepad *pad);
 bool input_pad_id_sensor_only(SDL_JoystickID id);

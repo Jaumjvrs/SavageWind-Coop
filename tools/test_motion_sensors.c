@@ -14,6 +14,8 @@ uint64_t plat_now_ns(void) { return clock_ns; }
 static bool in_apparatus;
 bool pc_gyro_keyboard_active(void) { return in_apparatus; }
 bool settings_handheld(void) { return false; }
+static int split_players;
+int coop_split_count(void) { return split_players; }
 bool input_pad_focused(void) { return true; }
 bool input_pad_sensor_only(SDL_Gamepad *p) { return motion_pad_sensor_only(p); }
 
@@ -507,8 +509,33 @@ static void sticks_and_sensors(void) {
            "sticks with the controller lying still PASS\n");
 }
 
+// Split screen on a handheld: its own sensors go to the player who holds it
+static void split_console(void) {
+    struct { bool guest; int added; bool steam; int own; bool want; } t[] = {
+        {false, 0, true, true, true}, {false, 0, true, false, true}, {false, 0, false, false, true},  // one player: as before
+#ifdef __linux__
+        {false, 1, true, true, true}, {true, 0, true, false, false},   // player 1 on the console's controls, player 2 on a pad
+        {false, 1, true, false, false}, {true, 0, true, true, true},   // the other way round
+#else
+        {false, 1, true, false, true}, {true, 0, true, false, false},  // (no telling which it is: player 1's)
+#endif
+        {false, 1, true, -1, true}, {true, 0, true, -1, false},           // Steam's own ids: player 1's
+        {false, 1, false, false, true}, {true, 0, false, false, false}};  // without Steam Input: player 1's
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        split_players = t[i].added, backend.steam_pad = t[i].steam, backend.steam_own = t[i].own;
+        assert(console_sensors_mine(t[i].guest) == t[i].want);
+    }
+    split_players = 0, backend.steam_pad = false, backend.steam_own = 0;
+    // a Steam Deck's controls, a Legion Go's; a Steam Controller of 2015, an Xbox controller; Steam's virtual pad's own ids
+    assert(console_controls(0x28de, 0x1205) == 1 && console_controls(0x28de, 0x12fe) == 1);
+    assert(!console_controls(0x28de, 0x1102) && !console_controls(0x28de, 0x1142) && !console_controls(0x045e, 0x12fe));
+    assert(console_controls(0x28de, 0x11ff) == -1);
+    printf("split screen: the console's own sensors for the player who holds it PASS\n");
+}
+
 int main(void) {
     world_axes();
+    split_console();
     repeated_reports();
     clock_speed();
     apparatus_pose();
