@@ -1,5 +1,19 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.7.1 (2026-12-27)
+
+For Savage Wind 0.7.2-beta.1. Small hotfix closing the save-reload infinite Spirit Orb upgrade loophole.
+The co-op protocol stays 129: 0.7.8.7.1 plays with 0.7.1 to 0.7.8.7. No rebuild of the co-op files.
+
+#### Fixed
+- **Infinite heart/stamina upgrades by reloading an older save before spending Spirit Orbs** (#198, reported by Hatic733): when
+  reloading an older save causes Shared progression to restore higher hearts or stamina from the partner, 4 Spirit Orbs per restored
+  upgrade are now deducted locally from the reloading player's pouch (and HUD counter) so those same orbs cannot be spent a second time
+  (`SAVAGEWIND_COOP_LOADORBS=0` to turn off).
+
+#### Known
+- Verified with `test-launch-flags` and `test_coop_share_idempotency` on Windows (not live-tested in a manual save-reload game session).
+
 ## 0.7.8.7 (2026-12-27)
 
 For Savage Wind 0.7.2-beta.1. Three fixes from player reports: Stone Talus weak points on P2, proximity-based weather sync, and quest/Paraglider

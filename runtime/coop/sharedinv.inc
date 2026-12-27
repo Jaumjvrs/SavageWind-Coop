@@ -384,7 +384,7 @@ static struct {
     int prog_flag_n, prog_flag_pos;
     bool send_prog_stats, want_inv_snap, want_prog_snap, want_prog_snap_req;
     uint8_t send_sync_req;
-    uint64_t last_inv_snap_ns, last_prog_snap_ns, pace_ns;
+    uint64_t last_inv_snap_ns, last_prog_snap_ns, pace_ns, load_orb_until_ns;
 
     // Dev command queue (game thread)
     volatile int dev_op;  // 1=add, 2=sub, 3=hearts, 4=stamina, 5=korok, 6=safetest
@@ -1240,6 +1240,30 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
                 LOG("[coop] sharedinv: applied max stamina %d -> %d%s\n", cur_stam, want_stam, ok ? "" : " (failed)");
             }
             if (!ev->orb_delta) orbcatch_upgrade(want_life - cur_life, want_stam - cur_stam, plat_now_ns());
+            // (#198, LOADORBS) If a player reloads an older save from before spending Spirit Orbs, LOADSNAP restores
+            // the partner's higher hearts/stamina (orb_delta == 0); deduct 4 orbs per restored upgrade locally (without
+            // sending a -4 delta to partners) so those same orbs cannot be spent again for infinite upgrades.
+            // SAVAGEWIND_COOP_LOADORBS=0: off.
+            static int loadorbs_c = -1;
+            int32_t up_h = want_life > cur_life ? (want_life - cur_life) / 4 : 0;
+            int32_t up_s = want_stam > cur_stam ? (want_stam - cur_stam) / 200 : 0;
+            int32_t up_tot = up_h + up_s;
+            if (!ev->orb_delta && up_tot > 0 && sinv.load_orb_until_ns && now < sinv.load_orb_until_ns &&
+                sw_on_c(LOADORBS, &loadorbs_c)) {
+                int32_t had_orbs = pouch_count_of("Obj_DungeonClearSeal");
+                if (had_orbs > 0) {
+                    int32_t want_sub = up_tot * 4;
+                    if (want_sub > had_orbs) want_sub = had_orbs;
+                    sinv_pouch_remove(c, "Obj_DungeonClearSeal", want_sub);
+                    int32_t now_orbs = pouch_count_of("Obj_DungeonClearSeal");
+                    sinv_sync_other_baselines("Obj_DungeonClearSeal", now_orbs);
+                    int32_t sn = 0;
+                    if (now_orbs >= 0 && gdt_get_s32("DungeonClearSealNum", &sn) && sn != now_orbs)
+                        gdt_set_s32(c, "DungeonClearSealNum", now_orbs);
+                    LOG("[coop] sharedinv: post-load upgrade catch-up (+%d hearts, +%d stam): deducted %d spirit orbs "
+                        "locally (pouch %d -> %d) (LOADORBS)\n", up_h, up_s, want_sub, had_orbs, now_orbs);
+                }
+            }
             if (ev->orb_delta < 0 && !shared_inv_on()) {
                 int32_t had_orbs = pouch_count_of("Obj_DungeonClearSeal");
                 sinv_pouch_remove(c, "Obj_DungeonClearSeal", -ev->orb_delta);
@@ -1932,6 +1956,7 @@ static void sharedinv_frame(Cpu *c) {
         if (shared_prog_on() && coop_net_on() && sw_on_c(LOADSNAP, &loadsnap_c)) {
             sinv.want_prog_snap = true;
             sinv.want_prog_snap_req = true;  // (#198) also ask partner to send their progression snapshot back
+            sinv.load_orb_until_ns = now + 15000000000ull;  // (#198, LOADORBS)
             LOG("[coop] sharedinv: save load finished: queuing progression reconciliation + peer request (LOADSNAP)\n");
         }
     }
