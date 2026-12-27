@@ -1048,6 +1048,7 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
                            (!strncmp(w.flag, "Clear_Dungeon", 13) || !strncmp(w.flag, "CompleteTreasure_Dungeon", 24) ||
                             !strncmp(w.flag, "MapTower_", 9) ||
                             !strncmp(w.flag, "Clear_Remains", 13) || rune_flag(w.flag) ||
+                            !strcmp(w.flag, "IsGet_PlayerStole2") || !strcmp(w.flag, "IsGet_PlayerStole2_Vagrant") ||
                             (!w.hashid && far_quest_flag(w.flag)));  // (FARQUEST, world.inc)
         bool enemy_chest = w.hashid && strstr(w.flag, "TBox_Field_Enemy") != NULL;
         // (2026-12-05, GitHub #38: a partner did not get a Korok found together) Korok puzzles are spread out (balloons,

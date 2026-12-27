@@ -378,6 +378,13 @@ static bool obj_name(const char *n) {
         return on;
     }
     if (gearstasis_on() && obj_is_stasis_gear(n)) return true;
+    // (#197, RAFTSAIL) A raft's sail (Obj_RaftWoodSail_*) is attached to the hull (Obj_RaftWood_*) by a Havok
+    // constraint. Syncing the sail as an independent physics object lets one player own the hull while the other owns
+    // the sail, stretching the constraint and catapulting the raft and rider into the sky. SAVAGEWIND_COOP_RAFTSAIL=0: off.
+    if (strstr(n, "Raft") && strstr(n, "Sail")) {
+        static int rs_c = -1;
+        if (sw_on_c(RAFTSAIL, &rs_c)) return false;
+    }
     if (strncmp(n, "Obj_", 4) && strncmp(n, "DgnObj_", 7)) return false;
     // (architecture, lights, water, the entrance/goal machinery, trees/plants/static rocks: they never move or must not be shared)
     static const char *const skip[] = {"DgnObj_Hrl_", "DgnObj_hrl_", "DgnObj_DungeonWater", "DgnObj_Pillar",
@@ -647,9 +654,12 @@ static bool raft_shared_ride(const float me[3], const float other[3]) {
         struct Obj *o = &objs[i];
         if (!o->body || !strstr(o->name, "Raft") || strstr(o->name, "Sail")) continue;
         const float *p = (const float *)(uintptr_t)(o->body + 0x1a0);
-        bool a = hypotf(me[0] - p[0], me[2] - p[2]) < 2.8f && me[1] - p[1] > -1.0f && me[1] - p[1] < 2.5f;
-        bool b = hypotf(other[0] - p[0], other[2] - p[2]) < 2.8f && other[1] - p[1] > -1.0f && other[1] - p[1] < 2.5f;
-        if (a && b) return true;
+        // (#197) Wooden rafts are ~6-7 m long: 2.8 m missed riders standing at opposite ends. Also, whenever the
+        // swinger stands on a raft and we are within 8 m of that raft, the gust is for the sail, not PvP.
+        bool a = hypotf(me[0] - p[0], me[2] - p[2]) < 4.5f && me[1] - p[1] > -1.5f && me[1] - p[1] < 3.5f;
+        bool b = hypotf(other[0] - p[0], other[2] - p[2]) < 4.5f && other[1] - p[1] > -1.5f && other[1] - p[1] < 3.5f;
+        bool near_sail = b && hypotf(me[0] - p[0], me[2] - p[2]) < 8.0f && me[1] - p[1] > -2.0f && me[1] - p[1] < 4.0f;
+        if ((a && b) || near_sail) return true;
     }
     return false;
 }
@@ -1631,8 +1641,8 @@ static void objects_frame(Cpu *c) {
         static int raft_c = -1;
         // (2026-11-21 RAFTGUST) Both on it: it stays with its owner (no claim of ours while it is theirs and their
         // player is on it); our Leaf gusts reach their copy through our avatar's swing (raft_gust in their game).
-        if (calm && strstr(o->name, "Raft") && sw_on_c(RAFTRIDER, &raft_c) && col_near_avatar(pos, 3.5f) &&
-            (dist3(pos, me) > 3.5f || o->owner == 2))
+        if (calm && strstr(o->name, "Raft") && sw_on_c(RAFTRIDER, &raft_c) && col_near_avatar(pos, 4.5f) &&
+            (dist3(pos, me) > 4.5f || o->owner == 2))
             calm = false;
         if (calm && hinged && col_near_avatar(pos, OBJ_HINGE_AVATAR_M) && dist3(pos, me) > OBJ_HINGE_AVATAR_M) calm = false;
         float move_m = hinged ? OBJ_HINGE_MOVE_M : OBJ_MOVE_M, claim_m = hinged ? OBJ_HINGE_CLAIM_M : OBJ_CLAIM_M;
@@ -1988,7 +1998,12 @@ static void objects_frame(Cpu *c) {
                 o->driven_ns = now;
                 // (MAGKEEP) Steered like CHAINED things: Magnesis presses the cart ~0.3 m into its rails, and a copy set in place
                 // there is squeezed out again by our physics each frame, which threw a rider 10 m (seen 2026-12-21).
-                if ((chained || mag_there) && dist3(pos, to) < OBJ_CHAIN_JUMP_M) {  // (CHAINED)
+                // (#197, RAFTDRIVE) Same for followed rafts: teleporting with rb_set_transform leaves a riding partner behind
+                // in mid-air/water; steering by velocity lets Havok's CharacterController carry the rider along with the raft.
+                // SAVAGEWIND_COOP_RAFTDRIVE=0: off.
+                static int raftdrive_c = -1;
+                bool raft_steer = strstr(o->name, "Raft") && !strstr(o->name, "Sail") && sw_on_c(RAFTDRIVE, &raftdrive_c);
+                if ((chained || mag_there || raft_steer) && dist3(pos, to) < OBJ_CHAIN_JUMP_M) {  // (CHAINED / RAFTDRIVE)
                     float v[3], w[3];
                     for (int k = 0; k < 3; k++) v[k] = dvel[k] + (to[k] - pos[k]) * OBJ_CHAIN_GAIN;
                     float sp = dist3(v, zero);

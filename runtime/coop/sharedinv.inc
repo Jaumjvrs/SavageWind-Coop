@@ -1518,10 +1518,15 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
     }
     static const char *const remains[] = {
         "Clear_RemainsWater", "Clear_RemainsFire", "Clear_RemainsWind", "Clear_RemainsElectric",
+        "IsGet_PlayerStole2",
     };
-    for (unsigned i = 0; i < sizeof remains / sizeof *remains && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
+    static int para_snap_c = -1;
+    bool para_snap = sw_on_c(PARASHARE, &para_snap_c);
+    for (unsigned i = 0; i < sizeof remains / sizeof *remains && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++) {
+        if (!strcmp(remains[i], "IsGet_PlayerStole2") && !para_snap) continue;
         if (gdt_get_bool(remains[i]) == 1)
             snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", remains[i]);
+    }
     sinv.last_prog_snap_ns = now;
     if (req_peer) sinv.send_sync_req |= 2;
     LOG("[coop] sharedinv: queued progression reconciliation (%d completed flags)\n", sinv.prog_flag_n);
@@ -1837,18 +1842,18 @@ static void sharedinv_frame(Cpu *c) {
     sinv_reload_watch();
     uint64_t now = plat_now_ns();
     bool placed = last_local.placed_since_ns && now - last_local.placed_since_ns > 3000000000ull;
-    // (#195, LOADSNAP) After a manual or host save load finishes (not just Game Over), re-reconcile progression
-    // floors (max_hearts, max_stamina, flags) so a player whose autosave missed a recent upgrade catches up.
-    // SAVAGEWIND_COOP_LOADSNAP=0: off.
+    // (#195, LOADSNAP / #198, LOADBASE) Pause local delta polling while a save is loading (reload_guard), so
+    // loading an older save never sends fake item/stat deltas (e.g. +4 Spirit Orbs) to partners. Once the load
+    // finishes (and any Game Over death restore has run), re-take local baselines and reconcile progression floors.
+    // SAVAGEWIND_COOP_LOADSNAP=0 / SAVAGEWIND_COOP_LOADBASE=0: off.
     static bool sinv_was_reloading;
-    static int loadsnap_c = -1;
+    static int loadsnap_c = -1, loadbase_c = -1;
+    bool loadbase_on = sw_on_c(LOADBASE, &loadbase_c);
     if (reload_guard()) {
         sinv_was_reloading = true;
-    } else if (sinv_was_reloading && local_in_world() && placed) {
-        sinv_was_reloading = false;
-        if (shared_prog_on() && coop_net_on() && sw_on_c(LOADSNAP, &loadsnap_c)) {
-            sinv.want_prog_snap = true;
-            LOG("[coop] sharedinv: save load finished: queuing progression reconciliation (LOADSNAP)\n");
+        if (loadbase_on) {
+            sinv.calm_ns = 0;
+            return;
         }
     }
     // (#195, PARASHARE) If IsGet_PlayerStole2 is set (shared King Rhoam cutscene or progression sync) without
@@ -1871,6 +1876,25 @@ static void sharedinv_frame(Cpu *c) {
         return;
     }
     if (sinv_reload_restore(c)) return;
+    if (sinv_was_reloading) {
+        sinv_was_reloading = false;
+        if (loadbase_on) {
+            sinv.prev_n = -1;
+            sinv.inv_was_on = false;
+            sinv.prev_life = 0;
+            sinv.prev_stam = 0;
+            sinv.prev_orbs = -1;
+            sinv.orb_drop = 0;
+            sinv.prog_was_on = false;
+            sinv.prev_rupees = -1;
+            sinv.rupees_was_on = false;
+            LOG("[coop] sharedinv: save load finished: re-taking local baselines (LOADBASE)\n");
+        }
+        if (shared_prog_on() && coop_net_on() && sw_on_c(LOADSNAP, &loadsnap_c)) {
+            sinv.want_prog_snap = true;
+            LOG("[coop] sharedinv: save load finished: queuing progression reconciliation (LOADSNAP)\n");
+        }
+    }
 
     sinv_drain_in(c, now);
     sinv_orbcatch_frame(c, now);

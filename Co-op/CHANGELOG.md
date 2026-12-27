@@ -1,5 +1,32 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.5 (2026-12-27)
+
+For Savage Wind 0.7.2-beta.1. Raft sync fixes and Paraglider / Spirit Orb fixes from player reports. The co-op protocol stays 129:
+0.7.8.5 plays with 0.7.1 to 0.7.8.4. No rebuild of the co-op files.
+
+#### Fixed
+- **Raft launching P1 into the air, Korok Leaf blowing P2 off, and P2 not moving with the raft** (#197, reported by mrmraz24):
+  - Stopped syncing raft sails (`Obj_RaftWoodSail*`) separately from the raft hull so split ownership can no longer stretch the sail-hull
+    constraint and catapult the raft (`SAVAGEWIND_COOP_RAFTSAIL=0` to turn off).
+  - Widened the shared-raft Korok Leaf protection (`RAFTCALM`) so fanning a raft's sail no longer knocks a partner off when standing on or
+    near the raft.
+  - Follower rafts are now steered smoothly by velocity instead of teleported each frame so partners standing on the raft ride along with
+    it (`SAVAGEWIND_COOP_RAFTDRIVE=0` to turn off).
+- **Player 2 still missing the Paraglider when far from King Rhoam, and Spirit Orbs doubling after loading a save** (#198, reported by
+  Hatic733):
+  - `IsGet_PlayerStole2` now syncs globally whenever Shared progression is on (both live and on reconnect/load), so player 2 gets the
+    Paraglider even if they were away from the Temple of Time roof.
+  - Shared inventory now pauses delta polling while a save is loading (`Demo025_2`) and re-takes local baselines afterward so loading an
+    older save no longer duplicates Spirit Orbs (`4 -> 8`) or sends old stamina values (`SAVAGEWIND_COOP_LOADBASE=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (`test_raft.sh` 6/6 PASS with `0.00 m` raft drift and screenshot verified; `probe_198_para.sh`
+  verified player 2 receiving `PlayerStole2` 325 m away with 0 crashes; plus `test-launch-flags`, `test_coop_objects`, and
+  `test_coop_share_idempotency`).
+- Not live-tested in this release: a long open-water raft crossing (`#197`) and a live manual `Demo025_2` save reload (`#198`, diagnosed
+  from player log and unit-tested).
+
 ## 0.7.8.4 (2026-12-27)
 
 For Savage Wind 0.7.2-beta.1. Three bug fixes from player reports. The co-op protocol stays 129: 0.7.8.4 plays with 0.7.1 to 0.7.8.3.
