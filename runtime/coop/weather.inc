@@ -387,9 +387,36 @@ static void coop_weather_frame(Cpu *c) {
     double age;
     uint64_t session;
     uint8_t want = 0;
+    float host_dist = -1.0f;
     if (wm && !g_settings.weather && !LD8(wm + WORLD_WEATHER_DEMO) &&
-        local_in_world() && weather_overworld() && coop_net_get_host(&host, &age, &session) && age < 1.0 && host.weather)
-        want = weather_for_local_temperature(c, wm, host.weather - 1) + 1;
+        local_in_world() && weather_overworld() && coop_net_get_host(&host, &age, &session) && age < 1.0 && host.weather) {
+        // (#200, WEATHERNEAR) Only follow the host's weather when near the host in the same overworld area;
+        // distant players keep their own region's native climate (e.g. Death Mountain stays volcanic/dry instead of
+        // getting rain from a host in another region, and Hateno blue flame isn't ruined by a host in Hebra).
+        // SAVAGEWIND_COOP_WEATHERNEAR=0: global (as before); SAVAGEWIND_COOP_WEATHERNEAR_M=<m>: radius (default 300 m).
+        static int wnear_c = -1;
+        static float wnear_m = -1.0f;
+        bool near_ok = true;
+        if (sw_on_c(WEATHERNEAR, &wnear_c)) {
+            if (wnear_m < 0.0f) {
+                const char *e = sw_text(WEATHERNEAR_M);
+                wnear_m = e && atof(e) > 0 ? (float)atof(e) : 300.0f;
+            }
+            uint64_t pinfo = player_info_ptr();
+            char area[96];
+            uint32_t here_area = local_area(area, sizeof area);
+            if (!(host.flags & COOP_FLAG_IN_WORLD) || host.area != here_area || !in_guest(pinfo + 0x94)) {
+                near_ok = false;
+            } else {
+                float me[3];
+                memcpy(me, (const void *)(uintptr_t)(pinfo + 0x88), 12);
+                host_dist = hypotf(me[0] - host.pos[0], me[2] - host.pos[2]);
+                float lim = weather_followed ? wnear_m * 1.2f : wnear_m;
+                if (host_dist > lim) near_ok = false;
+            }
+        }
+        if (near_ok) want = weather_for_local_temperature(c, wm, host.weather - 1) + 1;
+    }
     if (want) {
         // Use the native weather request for the sky/light and WeatherMgr's current condition.
         // Its short lifetime lets native weather resume when we stop refreshing it.
@@ -406,7 +433,10 @@ static void coop_weather_frame(Cpu *c) {
             LOG("[coop] weather: guest applied type %u from host type %u (local climate %u)\n",
                 want - 1, host.weather - 1, LD32(wm + WORLD_CLIMATE));
     } else if (weather_followed) {
-        LOG("[coop] weather: released host weather\n");
+        if (host_dist >= 0.0f)
+            LOG("[coop] weather: released host weather (%.0f m from host, WEATHERNEAR)\n", host_dist);
+        else
+            LOG("[coop] weather: released host weather\n");
     }
     weather_followed = want;
     weather_source = want ? host.weather : 0;

@@ -600,6 +600,24 @@ static void test_downedhand(void) {
     printf("PASS test_downedhand (#194)\n");
 }
 
+static void test_bosspart(void) {
+    assert(!enemy_name("Enemy_Golem_WeakPoint"));
+    assert(!enemy_name("Enemy_Golem_WeakPoint_02"));
+    assert(!enemy_name("Enemy_Golem_R_WeakPoint"));
+    assert(!enemy_name("Enemy_Golem_Upper_Arm_L"));
+    assert(!enemy_name("Enemy_Golem_Lower_Arm_R"));
+    assert(!enemy_name("Enemy_Golem_Fire_Upper_Arm_L"));
+    assert(!enemy_name("Enemy_Golem_Ice_Lower_Arm_R"));
+    assert(!enemy_name("Enemy_Giant_WeakPoint"));
+    assert(!enemy_name("Enemy_GanonBeast_WeakPoint"));
+    // Parent bosses and Pebblits stay synced
+    assert(enemy_name("Enemy_Golem_Junior"));
+    assert(enemy_name("Enemy_Golem_Fire"));
+    assert(enemy_name("Enemy_Golem_Little"));
+    assert(enemy_name("Enemy_Giant_Junior"));
+    printf("PASS test_bosspart (#199)\n");
+}
+
 int main(void) {
     test_b1_local_event_releases_ai_and_restores_as();
     test_b2_host_busy_yields_and_avoids_false_handfail();
@@ -607,6 +625,7 @@ int main(void) {
     test_b2_send_pos_guard_and_frame_wiring();
     test_dragonskip();
     test_downedhand();
+    test_bosspart();
     printf("PASS all enemy event/pause tests\n");
     return 0;
 }

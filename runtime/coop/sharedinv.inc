@@ -382,7 +382,7 @@ static struct {
     bool send_korok_count;
     char prog_flags[SINV_PROG_FLAGS_MAX][40];
     int prog_flag_n, prog_flag_pos;
-    bool send_prog_stats, want_inv_snap, want_prog_snap;
+    bool send_prog_stats, want_inv_snap, want_prog_snap, want_prog_snap_req;
     uint8_t send_sync_req;
     uint64_t last_inv_snap_ns, last_prog_snap_ns, pace_ns;
 
@@ -1535,6 +1535,27 @@ static void sinv_start_prog_snapshot(uint64_t now, bool req_peer) {
         if (gdt_get_bool(remains[i]) == 1)
             snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", remains[i]);
     }
+    // (#198, QUESTSNAP) Reconcile core main-story quest flags on join and after save reloads so a partner
+    // loading an older save catches up on Destroy Ganon / Seek Out Impa / Isolated Plateau / Divine Beasts.
+    // SAVAGEWIND_COOP_QUESTSNAP=0: off.
+    static const char *const main_quests[] = {
+        "FirstTower_Activated", "FirstTower_Finish",
+        "FindDungeon_Ready", "FindDungeon_Activated", "FindDungeon_1stClear", "FindDungeon_AllClear", "FindDungeon_Finish",
+        "Find_Impa_Ready", "Find_Impa_Activated", "Find_Impa_Finish",
+        "GanonQuest_Ready", "GanonQuest_Activated", "GanonQuest_Finished",
+        "Find_4Relic_Ready", "Find_4Relic_Activated", "Find_4Relic_1stClear", "Find_4Relic_2ndClear",
+        "Find_4Relic_3rdClear", "Find_4Relic_4thClear", "Find_4Relic_Finish",
+        "Water_Relic_Activated", "Water_Relic_Finished",
+        "Fire_Relic_Activated", "Fire_Relic_Finished",
+        "Wind_Relic_Activated", "Wind_Relic_Finished",
+        "Electric_Relic_Activated", "Electric_Relic_Finished",
+    };
+    static int qsnap_c = -1;
+    if (sw_on_c(QUESTSNAP, &qsnap_c)) {
+        for (unsigned i = 0; i < sizeof main_quests / sizeof *main_quests && sinv.prog_flag_n < SINV_PROG_FLAGS_MAX; i++)
+            if (gdt_get_bool(main_quests[i]) == 1)
+                snprintf(sinv.prog_flags[sinv.prog_flag_n++], sizeof sinv.prog_flags[0], "%s", main_quests[i]);
+    }
     sinv.last_prog_snap_ns = now;
     if (req_peer) sinv.send_sync_req |= 2;
     LOG("[coop] sharedinv: queued progression reconciliation (%d completed flags)\n", sinv.prog_flag_n);
@@ -1910,7 +1931,8 @@ static void sharedinv_frame(Cpu *c) {
         }
         if (shared_prog_on() && coop_net_on() && sw_on_c(LOADSNAP, &loadsnap_c)) {
             sinv.want_prog_snap = true;
-            LOG("[coop] sharedinv: save load finished: queuing progression reconciliation (LOADSNAP)\n");
+            sinv.want_prog_snap_req = true;  // (#198) also ask partner to send their progression snapshot back
+            LOG("[coop] sharedinv: save load finished: queuing progression reconciliation + peer request (LOADSNAP)\n");
         }
     }
 
@@ -1923,8 +1945,10 @@ static void sharedinv_frame(Cpu *c) {
         sinv_start_inv_snapshot(now, false);
     }
     if (sinv.want_prog_snap && shared_prog_on() && (!sinv.last_prog_snap_ns || now - sinv.last_prog_snap_ns > SINV_SNAP_COOLDOWN_NS)) {
+        bool req = sinv.want_prog_snap_req;
         sinv.want_prog_snap = false;
-        sinv_start_prog_snapshot(now, false);
+        sinv.want_prog_snap_req = false;
+        sinv_start_prog_snapshot(now, req);
     }
     sinv_pace_out(now);
     sinv_loc_frame(c);  // (SHARELOC)

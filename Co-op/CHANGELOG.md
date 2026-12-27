@@ -1,5 +1,30 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.7 (2026-12-27)
+
+For Savage Wind 0.7.2-beta.1. Three fixes from player reports: Stone Talus weak points on P2, proximity-based weather sync, and quest/Paraglider
+reconciliation after save reloads. The co-op protocol stays 129: 0.7.8.7 plays with 0.7.1 to 0.7.8.6. No rebuild of the co-op files.
+
+#### Fixed
+- **Stone Talus weak point invisible on Player 2** (#199, reported by mrmraz24): excluded boss weak points (`Enemy_Golem_WeakPoint*`,
+  `Enemy_Giant_WeakPoint`, `Enemy_GanonBeast_WeakPoint`) and Talus arms (`Enemy_Golem_*_Upper/Lower_Arm_*`) from independent enemy sync so
+  each game keeps its own attached weak point and arms visible while damage and HP continue to sync on the parent boss
+  (`SAVAGEWIND_COOP_BOSSPART=0` to turn off).
+- **Host rain/snow copied globally onto Death Mountain and distant regions** (#200, reported by rvsting): weather sync is now
+  proximity-gated to 300 m in the same overworld area (releasing at 360 m), so players in different regions keep their own native climate
+  and forecast (`SAVAGEWIND_COOP_WEATHERNEAR=0` for global weather, `SAVAGEWIND_COOP_WEATHERNEAR_M=<m>` to change the radius).
+- **Main quests and Paraglider missing on Player 2 after reloading an older save** (#198, reported by Hatic733): reloading a save now
+  requests the partner's progression snapshot right away (`LOADSNAP`), and progression reconciliation now includes core main-story quest
+  flags (*Destroy Ganon*, *Seek Out Impa*, *The Isolated Plateau*, *Free the Divine Beasts*, etc.; `SAVAGEWIND_COOP_QUESTSNAP=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (`probe_199_talus.sh` verified both Host and Guest keeping native `Enemy_Golem_WeakPoint`
+  alive at the Great Plateau Stone Talus with 0 subpart sync lines and 0 crashes; `probe_198_200.sh` verified `WEATHERNEAR` releasing host
+  weather at 503 m and `QUESTSNAP` syncing `GanonQuest_Activated` + `Find_Impa_Activated` at 504 m with 0 crashes; plus `test-launch-flags`,
+  `test_coop_enemy_event`, and `test_coop_share_idempotency`).
+- Not live-tested in this release: visual framing of the Talus weak point from above (verified via live actor query) and a live manual
+  save reload for the `LOADSNAP` peer-request path (verified by code and unit tests).
+
 ## 0.7.8.6 (2026-12-27)
 
 For Savage Wind 0.7.2-beta.1. Follow-up fixes for Spirit Orb HUD display and quest progression during shared cutscenes.

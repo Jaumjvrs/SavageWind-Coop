@@ -395,8 +395,26 @@ static bool dragonskip_on(void) {
     static int on = -1;
     return sw_on_c(DRAGONSKIP, &on);
 }
+// (BOSSPART, 2026-12-27, GitHub #199: "Stone Talus: Player 2 cannot see the boss weak point")
+// Boss subparts (Enemy_Golem_WeakPoint*, Enemy_Golem_*_Upper_Arm_*, Enemy_Golem_*_Lower_Arm_*, Enemy_Giant_WeakPoint,
+// Enemy_GanonBeast_WeakPoint) are spawned and bone-attached by their parent boss actor. Syncing them as independent
+// run-time enemies makes SPAWNDEDUP delete P2's own attached weak point and spawn a detached copy that self-destructs,
+// leaving the weak point invisible on P2. Exclude them so each game's boss keeps its own subparts (HP syncs on the boss).
+// SAVAGEWIND_COOP_BOSSPART=0: off.
+static bool bosspart_on(void) {
+    static int on = -1;
+    return sw_on_c(BOSSPART, &on);
+}
+static bool enemy_is_boss_subpart(const char *name) {
+    if (strstr(name, "_WeakPoint") != NULL) return true;
+    if (!strncmp(name, "Enemy_Golem_", 12) &&
+        (strstr(name, "_Upper_Arm_") != NULL || strstr(name, "_Lower_Arm_") != NULL))
+        return true;
+    return false;
+}
 static bool enemy_name(const char *name) {
     if (dragonskip_on() && !strncmp(name, "Enemy_Dragon_", 13)) return false;
+    if (bosspart_on() && enemy_is_boss_subpart(name)) return false;
     return !strncmp(name, "Enemy_", 6) || (animals_on() && animal_name(name));
 }
 
