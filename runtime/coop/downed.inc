@@ -103,6 +103,7 @@ static bool downed_active(void) { return dn.phase == DN_DOWN || dn.phase == DN_U
 static bool downed_is_alive(void) { return dn.phase == DN_ALIVE; }
 // (ragdoll.inc) our Link lies in the revive window: its Havok ragdoll (when it has one) keeps being streamed
 static bool downed_is_down(void) { return dn.phase == DN_DOWN; }
+static bool downed_peer_is_down(int pid) { return pid > 0 && pid < COOP_MAX_PLAYERS && dn.other[pid].on; }
 static bool dn_solo_mode(int mode) { return mode == COOP_REVIVE_WINDOW_SOLO; }
 // (looks.inc) seconds left to revive player pid (0: not downed)
 static float downed_partner_secs(int pid) {

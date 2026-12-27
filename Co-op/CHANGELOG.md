@@ -1,5 +1,27 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.4 (2026-12-27)
+
+For Savage Wind 0.7.2-beta.1. Three bug fixes from player reports. The co-op protocol stays 129: 0.7.8.4 plays with 0.7.1 to 0.7.8.3.
+No rebuild of the co-op files.
+
+#### Fixed
+- **Boss stands still while a player is downed** (#194, reported by CarlosEvCode): when the player whose game is running a boss is downed
+  in the revive window, the boss now hands over to the standing player so it keeps attacking them instead of idling (`SAVAGEWIND_COOP_DOWNEDHAND=0` to turn off).
+- **Player 2 missing the Paraglider after the King Rhoam cutscene, or missing a stamina upgrade after loading a save** (#195, reported by
+  Hatic733): if the Paraglider flag (`IsGet_PlayerStole2`) is set without the Paraglider item in the pouch, the item is now granted
+  automatically (`SAVAGEWIND_COOP_PARASHARE=0`); after loading a save with Shared progression on, heart/stamina upgrades now reconcile again
+  automatically (`SAVAGEWIND_COOP_LOADSNAP=0`).
+- **Hearing your friend's item pickup sound** (#196, reported by Levitate1248): the partner item pickup chime is now off by default
+  (`SAVAGEWIND_COOP_GETSND=1` to turn it back on), and partner action sounds only play when nearby.
+
+#### Known
+- Tested on Windows with two games on one PC (live two-player probe verifying `PARASHARE` granting `PlayerStole2` on both Host and Guest
+  with 0 pickup sounds and 0 crashes, plus all 14 co-op unit tests including new `test_downedhand` for `#194`, `test-launch-flags`,
+  `test-output-scale`, and `test-split-join`).
+- Not live-tested in this release: a real Waterblight Ganon revive-window fight (`#194`, unit-tested only) and a full `hostsave` manual
+  load cycle with mismatched stamina (`#195`, log-diagnosed only).
+
 ## 0.7.8.3 (2026-12-26)
 
 For Savage Wind 0.7.2-beta.1. Separates heart container and stamina vessel upgrades into their own toggle under Shared progression.

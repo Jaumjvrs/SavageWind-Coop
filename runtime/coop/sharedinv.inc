@@ -1837,6 +1837,35 @@ static void sharedinv_frame(Cpu *c) {
     sinv_reload_watch();
     uint64_t now = plat_now_ns();
     bool placed = last_local.placed_since_ns && now - last_local.placed_since_ns > 3000000000ull;
+    // (#195, LOADSNAP) After a manual or host save load finishes (not just Game Over), re-reconcile progression
+    // floors (max_hearts, max_stamina, flags) so a player whose autosave missed a recent upgrade catches up.
+    // SAVAGEWIND_COOP_LOADSNAP=0: off.
+    static bool sinv_was_reloading;
+    static int loadsnap_c = -1;
+    if (reload_guard()) {
+        sinv_was_reloading = true;
+    } else if (sinv_was_reloading && local_in_world() && placed) {
+        sinv_was_reloading = false;
+        if (shared_prog_on() && coop_net_on() && sw_on_c(LOADSNAP, &loadsnap_c)) {
+            sinv.want_prog_snap = true;
+            LOG("[coop] sharedinv: save load finished: queuing progression reconciliation (LOADSNAP)\n");
+        }
+    }
+    // (#195, PARASHARE) If IsGet_PlayerStole2 is set (shared King Rhoam cutscene or progression sync) without
+    // PlayerStole2 in the pouch (key items are excluded from sharedinv pouch deltas), grant PlayerStole2 so the
+    // player can use the Paraglider. SAVAGEWIND_COOP_PARASHARE=0: off.
+    static uint64_t para_chk_ns;
+    static int parashare_c = -1;
+    if (local_in_world() && placed && !local_paused() && !spawn_hold() && !reload_guard() &&
+        now - para_chk_ns >= 1000000000ull && sw_on_c(PARASHARE, &parashare_c)) {
+        para_chk_ns = now;
+        if (gdt_get_bool("IsGet_PlayerStole2") == 1 && pouch_count_of("PlayerStole2") <= 0) {
+            give_shared_item(c, "PlayerStole2", 1);
+            int32_t after = pouch_count_of("PlayerStole2");
+            LOG("[coop] parashare: IsGet_PlayerStole2 set without PlayerStole2 in pouch -> granted (0 -> %d) (PARASHARE)\n",
+                after);
+        }
+    }
     if (!local_in_world() || !placed) {  // (108) keep the baselines and peer sessions: a short pause or reload is no resync
         sinv.calm_ns = 0;
         return;

@@ -2883,6 +2883,8 @@ static bool stuck_oneshot(const char *as) {
            strstr(as, "PullOut") || !strcmp(as, "Catch") || !strcmp(as, "SmallDamage");
 }
 static bool boss_on(const struct Enemy *e);  // (BOSSHOLD, below)
+static bool downed_active(void);  // (downed.inc, #194 DOWNEDHAND)
+static bool downed_peer_is_down(int pid);  // (downed.inc, #194 DOWNEDHAND)
 static void enemy_stuck_start(Cpu *c, struct Enemy *e, uint64_t now) {
     char cur[64];
     e->stuck_as[0] = 0;
@@ -3823,7 +3825,25 @@ static void enemy_owner(Cpu *c, struct Enemy *e, uint64_t now, bool host_busy) {
         // SAVAGEWIND_COOP_GUARDLOCK=0: off.
         if (!stal_lock && guardlock_active(e))
             stal_lock = true;
-        if (!stal_lock && boss_hold(e, e->guest_runs ? dg : dh)) stal_lock = true;  // (BOSSHOLD)
+        // (#194, DOWNEDHAND) If the player running this enemy/boss is downed (revive window) and the other player is
+        // standing, release BOSSHOLD/STALWAIT and hand over to the standing player so bosses keep fighting instead of
+        // freezing in Wait_Down. While the other player is downed, keep ownership on the standing player.
+        // SAVAGEWIND_COOP_DOWNEDHAND=0: off.
+        static int downedhand_c = -1;
+        bool h_down = downed_active(), g_down = downed_peer_is_down(gid);
+        bool dh_on = sw_on_c(DOWNEDHAND, &downedhand_c) && (h_down != g_down);
+        if (dh_on && (e->guest_runs ? g_down : h_down)) {
+            if (e->guest_runs || body || e->animal) {
+                e->guest_runs = !e->guest_runs;
+                e->aggro_handoff = e->guest_runs;
+                e->busy_take = !e->guest_runs;
+                LOG("[coop] enemy %s %u: runner is downed: hand-over to the %s (DOWNEDHAND)\n",
+                    e->name, e->hash, e->guest_runs ? "guest" : "host");
+            }
+            stal_lock = true;
+        } else if (dh_on) {
+            stal_lock = true;  // (standing player already runs it: do not hand to the downed player)
+        } else if (!stal_lock && boss_hold(e, e->guest_runs ? dg : dh)) stal_lock = true;  // (BOSSHOLD)
         int want = -1;  // aggro: -1 no recent hit, 0 host, 1 guest
         // (NOTICE) the following side's copy noticed its Link while the running side's is not fighting: theirs now.
         // (want set: no distance / fight rule moves it back this frame; then BATTLE_HOLD keeps it while it fights)

@@ -228,6 +228,9 @@ bool coop_net_enemy_pos_of(int pid, uint32_t hash, float pos[3], float rot[4], d
 #ifndef RT_ON_RESET
 #define RT_ON_RESET(fn) __attribute__((unused)) static void fn(void)
 #endif
+static bool fake_host_down, fake_guest_down;
+static bool downed_active(void) { return fake_host_down; }
+static bool downed_peer_is_down(int pid) { return pid > 0 && fake_guest_down; }
 #include "coop/bootmem.inc"
 #include "coop/enemies.inc"
 
@@ -552,12 +555,58 @@ static void test_dragonskip(void) {
     printf("PASS test_dragonskip (#182)\n");
 }
 
+// #194 (DOWNEDHAND): when the player running a boss is downed (revive window), release BOSSHOLD and hand over to the
+// standing player, and keep ownership on the standing player until the downed player is revived.
+static void test_downedhand(void) {
+    reset_env();
+    fake_host_down = false;
+    fake_guest_down = false;
+    Cpu cpu = {0};
+    struct Enemy boss = {0};
+    snprintf(boss.name, sizeof boss.name, "Enemy_SiteBoss_Spear");
+    boss.hash = 781518966u;
+    boss.actor = make_actor("Enemy_SiteBoss_Spear", 2.0f, 0.0f, 0.0f, 800, true);
+    boss.base = boss.last = 800;
+    boss.mine = true;
+    boss.guest_runs = false;
+    boss.owner_ns = fake_now_ns - 10000000000ull;
+
+    // Host runs Waterblight Ganon, then Host gets downed -> hands over to standing Guest despite BOSSHOLD
+    fake_host_down = true;
+    enemy_owner(&cpu, &boss, fake_now_ns, false);
+    assert(boss.guest_runs && !boss.mine);
+
+    // Standing Guest keeps it even if downed Host is closer (2 m vs 13 m)
+    fake_now_ns += 5000000000ull;
+    enemy_owner(&cpu, &boss, fake_now_ns, false);
+    assert(boss.guest_runs && !boss.mine);
+
+    // Now Host is revived and Guest gets downed -> hands back to standing Host despite BOSSHOLD
+    fake_host_down = false;
+    fake_guest_down = true;
+    fake_now_ns += 5000000000ull;
+    enemy_owner(&cpu, &boss, fake_now_ns, false);
+    assert(!boss.guest_runs && boss.mine);
+
+    // If BOTH are downed, keep current owner (no thrashing)
+    fake_host_down = true;
+    fake_guest_down = true;
+    fake_now_ns += 5000000000ull;
+    enemy_owner(&cpu, &boss, fake_now_ns, false);
+    assert(!boss.guest_runs && boss.mine);
+
+    fake_host_down = false;
+    fake_guest_down = false;
+    printf("PASS test_downedhand (#194)\n");
+}
+
 int main(void) {
     test_b1_local_event_releases_ai_and_restores_as();
     test_b2_host_busy_yields_and_avoids_false_handfail();
     test_b3_busy_guest_is_not_blocked();
     test_b2_send_pos_guard_and_frame_wiring();
     test_dragonskip();
+    test_downedhand();
     printf("PASS all enemy event/pause tests\n");
     return 0;
 }

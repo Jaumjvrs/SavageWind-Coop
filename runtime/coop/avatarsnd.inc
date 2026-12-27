@@ -598,9 +598,17 @@ static bool avatar_snd_live(Cpu *c, const char *key, uint64_t h) {
 }
 enum { AC_GET, AC_PARA_ON, AC_PARA_OFF, AC_N };
 static void actsnd_frame(Cpu *c, const CoopState *rs, bool have) {
-    bool on = actsnd_on() && rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 30 && local_in_world() && have && rp->astree.active;
+    bool near = have && last_local.have && dist3(last_local.pos, rs->pos) <= STEP_NEAR_M;
+    bool on = actsnd_on() && rp->avatar.actor && avatar_alive() && rp->avatar.frames >= 30 && local_in_world() && near && rp->astree.active;
     if (!actsnd_h) actsnd_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
     if (!rp->avl.glide_h) rp->avl.glide_h = (uint64_t)(uintptr_t)hle_alloc(0x20);
+    // (GETSND, GitHub #196) Partner item pickup sound ("Get") is OFF by default: players heard a loud pickup chime
+    // whenever their friend picked up items. SAVAGEWIND_COOP_GETSND=1: on.
+    static int getsnd_c = -1;
+    if (getsnd_c < 0) {
+        const char *v = sw_text(GETSND);
+        getsnd_c = v && !strcmp(v, "1");
+    }
     static unsigned said;
     uint64_t now = plat_now_ns();
     bool glide = false, want[AC_N] = {false, false, false};
@@ -611,7 +619,7 @@ static void actsnd_frame(Cpu *c, const CoopState *rs, bool have) {
             const char *n = a && a < COOP_AS_NAME_COUNT ? coop_as_names[a] : "";
             if (!strcmp(n, "ParashawlGlide")) glide = true;
             if (n[0] && (a != rp->avl.ac_was[i] || s != rp->avl.ac_was_seq[i])) {
-                if (!strcmp(n, "Get")) want[AC_GET] = true;
+                if (!strcmp(n, "Get") && getsnd_c) want[AC_GET] = true;
                 else if (!strcmp(n, "ParaEquipOn")) want[AC_PARA_ON] = true;
                 else if (!strcmp(n, "ParaEquipOff")) want[AC_PARA_OFF] = true;
             }
