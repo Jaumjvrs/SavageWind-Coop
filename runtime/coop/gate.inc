@@ -351,6 +351,7 @@ static void sharedinv_note_applied(const char *name, int32_t delta);
 static void sharedinv_ev(const uint8_t *data, int len, int origin);
 static void rest_ev(const uint8_t *data, int len, int origin);  // (107, REST: rest.inc)
 static void korok_ev(const uint8_t *data, int len, int origin);  // (110, KOROKAPPEAR: korok.inc)
+static void prog_q_push(const char *flag, uint32_t area);  // (#198, PROGQUEUE)
 static void bullet_ev(const uint8_t *data, int len, int origin);  // (113, BULLETTIME: bullet.inc)
 static void party_ev(const uint8_t *data, int len, int origin);  // (114, PARTYHUD: party.inc)
 static void arrow_fly_ev(const uint8_t *data, int len);  // (COOP_EV_ARROW_FLY 22: arrows.inc)
@@ -1060,6 +1061,12 @@ static void world_event(Cpu *c, uint16_t type, const uint8_t *data, int len) {
         peer_world_taken = local_in_world() &&
                            (global_prog || (same_area && (dist_check < eff_radius || whole_shrine || whole_beast || whole_castle)));
         if (!peer_world_taken) {
+            static int pq_c = -1;
+            if (global_prog && !local_in_world() && !w.hashid && sw_on_c(PROGQUEUE, &pq_c)) {
+                prog_q_push(w.flag, w.area);
+                LOG("[coop] share from the other player: %s - loading/cutscene: queued until in world (PROGQUEUE)\n", w.flag);
+                return;
+            }
             // Leave far chests closed here when items are not given so the partner can still open them upon arrival.
             // (2026-11-17, play report: "the other players must not be able to open the chest once one player opened
             // it".) A chest opened by a player too far away for its items: still opened here (flag set, our copy
@@ -1758,9 +1765,44 @@ static void chest_shut_ev(Cpu *c, const uint8_t *data, int len) {
 
 static volatile int pouch_dump;  // `coop pouch [filter]` (dev)
 static char pouch_dump_filter[64];
+// (#198, PROGQUEUE) Global progression/quest flags (FindDungeon_Finish, Find_Impa_Activated, GanonQuest_Activated,
+// IsGet_PlayerStole2, etc.) arriving while the partner is still finishing a shared cutscene/movie (!local_in_world())
+// were dropped permanently. Queue up to 32 of them and apply once local_in_world() returns. SAVAGEWIND_COOP_PROGQUEUE=0: off.
+#define PROG_Q_MAX 32
+static struct { char flag[64]; uint32_t area; } prog_q[PROG_Q_MAX];
+static int prog_q_n;
+static void prog_q_push(const char *flag, uint32_t area) {
+    if (!flag || !flag[0]) return;
+    for (int i = 0; i < prog_q_n; i++)
+        if (!strcmp(prog_q[i].flag, flag)) return;
+    if (prog_q_n >= PROG_Q_MAX) return;
+    snprintf(prog_q[prog_q_n].flag, sizeof prog_q[0].flag, "%s", flag);
+    prog_q[prog_q_n].area = area;
+    prog_q_n++;
+}
+static void prog_q_drain(Cpu *c) {
+    if (!prog_q_n || !local_in_world()) return;
+    char area[96];
+    local_area(area, sizeof area);
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < prog_q_n; i++) {
+        const char *f = prog_q[i].flag;
+        if (gdt_get_bool(f) == 1) continue;
+        gdt_set_bool(c, f, true);
+        orbcatch_flag(f, area, now);
+        quest_take_note(f);
+        session_flag_record(f, 0, prog_q[i].area);
+        applied[applied_next].crc = crc_of(f), applied[applied_next].at_ns = now;
+        applied_next = (applied_next + 1) % 64;
+        LOG("[coop] share from the other player: %s - applied from queue (PROGQUEUE)\n", f);
+    }
+    prog_q_n = 0;
+}
 static void world_flags(uint64_t now, const float *me);
 static void world_frame(Cpu *c) {
     static uint64_t next_ns, named_ns;
+    if (!coop_net_on()) prog_q_n = 0;
+    else prog_q_drain(c);
     if (local_in_world()) wb_dev_frame(c);
     chest_early_frame(c);
     chest_lid_frame(c);

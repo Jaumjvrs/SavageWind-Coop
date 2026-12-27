@@ -1184,6 +1184,14 @@ static void sinv_drain_in(Cpu *c, uint64_t now) {
             if (delta < 0 && now_has > 0 && now_has > had + delta && armor_lose_worn(c, ev->name, now)) now_has = pouch_count_of(ev->name);
             if (delta > 0 && now_has > had) armor_gained(c, ev->name, now);
             sinv_sync_other_baselines(ev->name, now_has);
+            if (!strcmp(ev->name, "Obj_DungeonClearSeal") && now_has >= 0) {
+                static int sn_c = -1;
+                int32_t sn = 0;
+                if (sw_on_c(SEALNUM, &sn_c) && gdt_get_s32("DungeonClearSealNum", &sn) && sn != now_has) {
+                    gdt_set_s32(c, "DungeonClearSealNum", now_has);
+                    LOG("[coop] sealnum: DungeonClearSealNum %d -> %d (SEALNUM)\n", sn, now_has);
+                }
+            }
             if (delta > 0 && now_has > had && pickup_toast_on() && getdemo_mode() >= 0)
                 getdemo_push(ev->name);
             LOG("[coop] sharedinv: applied %s %+d (pouch %d -> %d)\n", ev->name, delta, had, now_has);
@@ -1869,6 +1877,16 @@ static void sharedinv_frame(Cpu *c) {
             int32_t after = pouch_count_of("PlayerStole2");
             LOG("[coop] parashare: IsGet_PlayerStole2 set without PlayerStole2 in pouch -> granted (0 -> %d) (PARASHARE)\n",
                 after);
+        }
+        // (#198, SEALNUM) Keep the Goddess Statue HUD Spirit Orb counter (DungeonClearSealNum) in sync with the
+        // actual pouch count (Obj_DungeonClearSeal) after partner-driven orb deductions/grants. SAVAGEWIND_COOP_SEALNUM=0: off.
+        static int sealnum_c = -1;
+        if (sw_on_c(SEALNUM, &sealnum_c)) {
+            int32_t pouch_orbs = pouch_count_of("Obj_DungeonClearSeal"), sn = 0;
+            if (pouch_orbs >= 0 && gdt_get_s32("DungeonClearSealNum", &sn) && sn != pouch_orbs) {
+                gdt_set_s32(c, "DungeonClearSealNum", pouch_orbs);
+                LOG("[coop] sealnum: DungeonClearSealNum %d -> %d (SEALNUM)\n", sn, pouch_orbs);
+            }
         }
     }
     if (!local_in_world() || !placed) {  // (108) keep the baselines and peer sessions: a short pause or reload is no resync

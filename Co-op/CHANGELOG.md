@@ -1,5 +1,25 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.8.6 (2026-12-27)
+
+For Savage Wind 0.7.2-beta.1. Follow-up fixes for Spirit Orb HUD display and quest progression during shared cutscenes.
+The co-op protocol stays 129: 0.7.8.6 plays with 0.7.1 to 0.7.8.5. No rebuild of the co-op files.
+
+#### Fixed
+- **Goddess Statue Spirit Orb counter stuck at 4 after partner spends orbs** (#198, reported by Hatic733): synced the HUD counter
+  (`DungeonClearSealNum`) with the actual `Obj_DungeonClearSeal` pouch count after partner-driven orb changes (`SAVAGEWIND_COOP_SEALNUM=0`
+  to turn off).
+- **Quest progression missed by player 2 when player 1 initiates a shared cutscene** (#198, reported by Hatic733): when global
+  progression/quest flags (such as `FindDungeon_Finish`, `Find_Impa_Activated`, `GanonQuest_Activated`, or `IsGet_PlayerStole2`) arrive
+  while a partner is still finishing a shared cutscene or movie (`!local_in_world()`), they are now queued and applied as soon as the
+  partner returns to the world instead of being dropped (`SAVAGEWIND_COOP_PROGQUEUE=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (`probe_198_sealnum.sh` verified `SEALNUM` correcting `DungeonClearSealNum 4 -> 0` after
+  pouch orb removal with 0 crashes, plus `test-launch-flags` and `test_coop_share_idempotency`).
+- Not live-tested in this release: a full shared King Rhoam `Demo154_1` cutscene with movie playback for `PROGQUEUE` (diagnosed from
+  player log and verified via unit tests).
+
 ## 0.7.8.5 (2026-12-27)
 
 For Savage Wind 0.7.2-beta.1. Raft sync fixes and Paraglider / Spirit Orb fixes from player reports. The co-op protocol stays 129:
