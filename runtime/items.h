@@ -41,14 +41,17 @@ const GameItem *items_at(int i);
 const char *items_dish_name(const char *actor);  // localized name of a known cooked dish, or NULL
 uint32_t items_ingredient_id(const char *actor); // 0: empty or unknown
 const char *items_ingredient_name(uint32_t id); // actor name for an unambiguous ActorInfo hash
+int items_armor_looks(int slot, const GameItem **out, int max);  // slot: 0 head, 1 body, 2 legs
 // Does item i match a search text: its name, its actor, or the pinyin of its name ("luyu" finds 烤鲈鱼 - the menu's
 // search is typed on a controller's ASCII keyboard, which has no IME, so a Chinese name needs the reading)
 bool items_matches(int i, const char *text);
 bool items_available(void);  // the game code has the item get (its sites were found)
+bool items_remove_available(void);  // the game code can remove unequipped armor pieces
 // Puts `count` of item i in the pouch on the game thread's next frame in play (a stack takes them at once, anything
 // else one entry each, at most ITEMS_MAX_EACH). false: the queue is full.
 #define ITEMS_MAX_EACH 99
 bool items_request(int i, int count);
+bool items_request_remove(int i);  // removes one unequipped armor copy on the next frame in play
 unsigned items_request_seq(int i, int count);  // the same, returning the request's number (0: the queue is full)
 // The item whose actor that is, even one the list leaves out for sharing its name (a Divine Helm's upgrades), and a
 // request for it (0: no such item, or the queue is full)

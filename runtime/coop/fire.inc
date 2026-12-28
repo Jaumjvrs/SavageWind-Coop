@@ -59,7 +59,7 @@ struct Fire {
 };
 static struct Fire fires[FIRE_MAX];
 static int fire_n;
-static struct { uint32_t hash, area; float pos[3]; bool want, blue; uint8_t tries; uint64_t until_ns, try_ns; } fire_pend[FIRE_PEND];
+static struct { uint32_t hash, area; float pos[3]; bool want, blue, gdt_done; uint8_t tries; uint64_t until_ns, try_ns; } fire_pend[FIRE_PEND];
 static uint64_t fire_area_since;
 enum { FIRE_LIST, FIRE_ON, FIRE_ON_BLUE, FIRE_OFF, FIRE_HELD_ON, FIRE_HELD_OFF, FIRE_HELD_BLUE, FIRE_HELD_STATUS };
 static struct { volatile int pending; int mode; uint32_t hash; } fire_dev;
@@ -162,6 +162,22 @@ static void fire_pending_frame(Cpu *c, uint32_t here, uint64_t now) {
             continue;
         }
         if (fire_pend[k].area != here) continue;
+        // (#203, FIRELANTERN) All 48 Hateno blue-flame lanterns (TwnObj_AncientCandlePoleRoofOff_A_01) persist via
+        // GDT bool MainField_TwnObj_AncientCandlePoleRoofOff_A_01_<hash>. Set it immediately even when the lantern
+        // actor is unloaded / 2,500 m away so the lantern stays lit when the partner later arrives in Hateno.
+        if (fire_pend[k].want && fire_pend[k].blue && fire_pend[k].hash && !fire_pend[k].gdt_done) {
+            fire_pend[k].gdt_done = true;
+            static int fl_c = -1;
+            if (sw_on_c(FIRELANTERN, &fl_c)) {
+                char flag[80];
+                snprintf(flag, sizeof flag, "MainField_TwnObj_AncientCandlePoleRoofOff_A_01_%u", fire_pend[k].hash);
+                if (gdt_get_bool(flag) == 0) {
+                    bool ok = gdt_set_bool(c, flag, true);
+                    LOG("[coop] fire: lantern %u GDT flag %s set here (%s) (FIRELANTERN)\n",
+                        fire_pend[k].hash, flag, ok ? "ok" : "failed");
+                }
+            }
+        }
         struct Fire *f = fire_match(fire_pend[k].hash, fire_pend[k].pos);
         if (!f) continue;
         bool cur = fire_burning(fire_chem(c, f->actor));
@@ -408,6 +424,7 @@ static void fire_ev(Cpu *c, const uint8_t *data, int len) {
     }
     fire_pend[k].hash = e.hash, fire_pend[k].area = e.area, fire_pend[k].want = e.on, fire_pend[k].tries = 0;
     fire_pend[k].blue = e.on && (e.flags & COOP_FIRE_BLUE);
+    fire_pend[k].gdt_done = false;
     memcpy(fire_pend[k].pos, e.pos, 12);
     fire_pend[k].try_ns = 0, fire_pend[k].until_ns = now + (e.hash ? FIRE_WAIT_NS : FIRE_WAIT_RT_NS);
     LOG("[coop] fire: the other player's %u at %.1f %.1f %.1f is %s (applied when it is here)\n", e.hash, e.pos[0],

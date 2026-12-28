@@ -1,5 +1,25 @@
 # Savage Wind Co-op - changelog
 
+## 0.7.9 (2026-12-27)
+
+**For Savage Wind 0.7.3-beta.1.** Update your normal Savage Wind to **0.7.3-beta.1** and let it finish updating its game
+files once before starting Co-op (the game library id changed with 0.7.3-beta.1). The co-op protocol stays 129:
+0.7.9 plays with 0.7.1 to 0.7.8.7.1. No rebuild of the co-op overlay files.
+
+#### Added
+- **Savage Wind 0.7.3-beta.1 support** (#201, requested by Levitate1248): merged upstream Savage Wind `v0.7.3-beta.1`
+  (screen filters, volumetric fog, debanding, Arabic language, interactive map pins/strip, armor look, and all upstream
+  fixes) with full co-op compatibility.
+
+#### Fixed
+- **Hateno Village blue-flame lanterns not syncing across distance** (#203, reported by Levitate1248): lighting a
+  Hateno blue-flame lantern (`TwnObj_AncientCandlePoleRoofOff_A_01`) now also sets its permanent world flag on partners
+  immediately, so lanterns stay lit when your partner travels to Hateno later (`SAVAGEWIND_COOP_FIRELANTERN=0` to turn off).
+
+#### Known
+- Tested on Windows with two games on one PC (`probe_073_203.sh`: `0.7.3-beta.1` boot + avatar + Hateno lantern `1975601821`
+  synced `0 -> 1` from 4.4 km away, screenshot checked, 0 FATAL). Not yet tested online across two PCs.
+
 ## 0.7.8.7.1 (2026-12-27)
 
 For Savage Wind 0.7.2-beta.1. Small hotfix closing the save-reload infinite Spirit Orb upgrade loophole.
